@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+import mujoco
 from coraplex.datastructures.enums import WipingTechnique
 from coraplex.plans.context_extensions import RobotAccess
 from coraplex.plans.executors import PhysicallySimulatedPlanExecutor, PlanExecutor
@@ -24,6 +25,7 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import Press
 from cramph.context import StatechartContext
 from cramph.statechart import Statechart
 from experiments.wipe_table_demo.demo import WipingDemonstration
+from semantic_digital_twin.adapters.multi_sim import MujocoSim
 from semantic_digital_twin.datastructures.definitions import StaticJointState
 from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.specifications.worlds import WorldSpecification
@@ -91,6 +93,20 @@ class TracyWipeTableDemonstration(WipingDemonstration):
 
     def robot_specification(self) -> RobotSpecification:
         return RobotSpecification(semantic_annotation_type=self.used_robot)
+
+    def build_simulation(self, world: World) -> MujocoSim:
+        """
+        Integrates implicitly, see
+        :meth:`~coraplex.demonstrations.RobotDemonstration.build_simulation`.
+
+        .. note:: Explicit RK4 at a 1 ms step cannot carry the arm's servo damping on
+            the light wrist joints: the hand rings and slams the sponge onto the bench.
+        """
+        return MujocoSim(
+            world=world,
+            headless=self.headless,
+            integrator=mujoco.mjtIntegrator.mjINT_IMPLICITFAST,
+        )
 
     def build_simulated_world(self) -> World:
         """

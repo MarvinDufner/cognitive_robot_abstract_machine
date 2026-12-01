@@ -13,6 +13,9 @@ from coraplex.robot_plans.actions.composite.tool_based import (
     WipingAction,
 )
 from coraplex.robot_plans.actions.core.robot_body import MoveManipulatorAction
+from giskardpy.motion_statechart.tasks.admittance_tasks import (
+    AdmittanceCartesianTrajectory,
+)
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     CartesianPositionVelocityLimit,
 )
@@ -250,6 +253,36 @@ def test_the_wipe_presses_into_the_bench_and_travels_across_it():
     # a tool above the surface while the press holds it there.
     face_below_the_frame = float(demonstration.sponge_scale.z) / 2
     assert end[2] - bench_height == pytest.approx(face_below_the_frame, abs=0.01)
+
+
+@pytest.mark.skipif(
+    not runs_in_continuous_integration(), reason="MuJoCo tests only run in CI"
+)
+def test_the_press_keeps_the_sponge_on_the_bench(monkeypatch):
+    """
+    Integrated by RK4, the arm rang on its servos, slammed the sponge onto the bench at
+    up to 190 N and was thrown off again: 88 % of the readings in the air while their
+    mean still read as asked. Held steadily, only the first stretch to the path's start
+    is spent seeking the bench, about 3 % of the wipe.
+    """
+    touching = []
+    on_tick = AdmittanceCartesianTrajectory.on_tick
+
+    def recording_on_tick(task: AdmittanceCartesianTrajectory):
+        """
+        Count whether the sensor feels the bench, then press on as usual.
+        """
+        sensor = task._force_torque_sensor
+        touching.append(
+            np.linalg.norm(sensor.measured_wrench.force) > sensor.contact_threshold
+        )
+        return on_tick(task)
+
+    monkeypatch.setattr(AdmittanceCartesianTrajectory, "on_tick", recording_on_tick)
+
+    TracyWipeTableDemonstration(used_robot=Tracy).run()
+
+    assert np.mean(touching) > 0.95
 
 
 # %% feeling for the bench
