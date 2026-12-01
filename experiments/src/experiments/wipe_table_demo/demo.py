@@ -247,9 +247,8 @@ class WipingDemonstration(RobotDemonstration, ABC):
         How much further from the hand the sponge really sits than the robot description
         says, in m. Zero when the description is complete.
 
-        .. warning:: The press can only yield by
-            :attr:`AdmittanceCartesianTrajectory.maximum_offset`, so a description short
-            by more than that drives the tool through the surface.
+        .. warning:: The press can only yield by twice :attr:`Press.maximum_offset`, so
+            a description short by more than that drives the tool through the surface.
         """
         return 0.0
 

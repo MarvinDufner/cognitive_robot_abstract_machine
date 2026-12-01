@@ -108,6 +108,28 @@ class NonPositiveVirtualMassError(NodeInitializationError):
 
 
 @dataclass
+class NonPositiveContactSettlingTimeError(NodeInitializationError):
+    """
+    Raised when an admittance is given a contact settling time that is not positive,
+    with which where it has found contact would not follow the offset.
+    """
+
+    contact_settling_time: float
+    """
+    The rejected time, in s.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'Admittance "{self.node.unique_name}" was given the contact settling time '
+            f"{self.contact_settling_time} s, which is not positive."
+        )
+
+    def suggest_correction(self) -> str:
+        return "Give the contact settling time a value greater than zero."
+
+
+@dataclass
 class UnexpectedWorldEntityCountError(NodeInitializationError):
     """
     Raised when a node searches the world for entities and finds a different number than

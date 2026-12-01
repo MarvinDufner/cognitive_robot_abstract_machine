@@ -11,6 +11,7 @@ from krrood.ormatic.utils import classproperty
 
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.exceptions import (
+    NonPositiveContactSettlingTimeError,
     NonPositiveVirtualMassError,
     SilentForceTorqueSensorError,
 )
@@ -23,6 +24,7 @@ from krrood.symbolic_math.symbolic_math import (
     CompiledFunction,
     FloatVariable,
     VariableParameters,
+    if_greater,
     limit,
     vstack,
 )
@@ -43,7 +45,7 @@ class CartesianAxis(IntEnum):
 # %% how hard a tool is held against what it works on
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Press:
     """
     The force a motion holds against what it works on, and how it may yield to reach
@@ -68,17 +70,19 @@ class Press:
 
     stiffness: Vector3 = field(default_factory=Vector3)
     """
-    Virtual stiffness the press yields with, per axis, in N/m.
+    Virtual stiffness the press yields with, per axis, in N/m, pulling the offset back
+    to where the press has found contact.
 
-    Zero lets the offset persist once the force is balanced, instead of pulling it back
-    to the nominal trajectory.
+    Zero lets the offset persist once the force is balanced.
     """
 
     maximum_offset: Vector3 = field(
         default_factory=lambda: Vector3(x=0.02, y=0.02, z=0.02)
     )
     """
-    How far the press may yield from the trajectory, per axis, in m.
+    How far the press may move the tool beyond where it has found contact, per axis,
+    in m. That place may itself lie up to this far off the trajectory, so the press
+    reaches its force on any surface it can reach within twice this distance.
 
     .. warning:: Zero on an axis keeps the tip rigid along it, which an axis that only
         feels friction needs. Without a bound the offset is a pure integrator: an
@@ -91,6 +95,13 @@ class Press:
     before the arm reaches a commanded pose.
     """
 
+    contact_settling_time: float = 1.5
+    """
+    How long, in s, an offset has to hold while the tool touches before the press
+    counts it as where it has found contact: the time constant at which that place
+    follows the offset. A bounce lasts too short to move it.
+    """
+
 
 # %% yielding to contact force
 
@@ -100,9 +111,9 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
     """
     Follow a trajectory while yielding to contact force.
 
-    The tip is pulled towards the trajectory point offset by a virtual
-    mass-damper-spring, driven by the measured force against the pressed one. Without
-    stiffness the offset seeks contact itself, so the surface height may be inexact.
+    Without virtual stiffness the offset seeks contact itself, and its bound counts from
+    where the press has found contact, so neither the surface height nor the tool's
+    give need be known.
     """
 
     press: Press = field(default_factory=Press, kw_only=True)
@@ -129,6 +140,13 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
     _state: np.ndarray = field(init=False, default_factory=lambda: np.zeros(6))
     """
     Live offset and its rate: the input and the output of :attr:`_compiled_step`.
+    """
+
+    _contact_offset: np.ndarray = field(init=False, default_factory=lambda: np.zeros(3))
+    """
+    Offset from the trajectory at which the press has found contact, as far as
+    :attr:`Press.maximum_offset` reaches, in the goal frame: an input and an output of
+    :attr:`_compiled_step`.
     """
 
     _compiled_step: CompiledFunction | None = field(init=False, default=None)
@@ -200,12 +218,15 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
             :attr:`maximum_silence`.
         """
         if self._has_a_new_reading():
-            # Copies, because the compiled function hands back its own output buffer.
-            self._state[:] = self._compiled_step(
+            stepped = self._compiled_step(
                 self.context.world.state.positions,
                 self._force_torque_sensor.wrench_data.data,
                 self._state,
+                self._contact_offset,
             )
+            # Copies, because the compiled function hands back its own output buffer.
+            self._state[:] = stepped[:6]
+            self._contact_offset[:] = stepped[6:]
             self.context.float_variable_data.set_value(
                 self._admittance_position, self.offset_from_trajectory
             )
@@ -233,7 +254,12 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         return False
 
     def on_reset(self) -> None:
+        """
+        Forgets the offset and where the press has found contact, see
+        :meth:`~cramph.node.StatechartNode.on_reset`.
+        """
         self._state[:] = 0.0
+        self._contact_offset[:] = 0.0
         self._readings_integrated = self._force_torque_sensor.readings_received
         self._silent_ticks = 0
         self.context.float_variable_data.set_value(
@@ -249,18 +275,27 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
             it stays independent of how many nodes the chart holds.
 
         :raises NonPositiveVirtualMassError: If any axis has a non-positive mass.
+        :raises NonPositiveContactSettlingTimeError: If the contact settling time is not
+            positive.
         """
         if any(float(self.press.mass[axis]) <= 0 for axis in CartesianAxis):
             raise NonPositiveVirtualMassError(node=self, mass=self.press.mass)
+        if self.press.contact_settling_time <= 0:
+            raise NonPositiveContactSettlingTimeError(
+                node=self, contact_settling_time=self.press.contact_settling_time
+            )
 
-        position_variables = [
-            FloatVariable(name=f"{self.name}/admittance_position.{axis.name.lower()}")
-            for axis in CartesianAxis
-        ]
-        velocity_variables = [
-            FloatVariable(name=f"{self.name}/admittance_velocity.{axis.name.lower()}")
-            for axis in CartesianAxis
-        ]
+        position_variables, velocity_variables, contact_variables = (
+            [
+                FloatVariable(name=f"{self.name}/{quantity}.{axis.name.lower()}")
+                for axis in CartesianAxis
+            ]
+            for quantity in (
+                "admittance_position",
+                "admittance_velocity",
+                "contact_offset",
+            )
+        )
         self._admittance_position = Vector3(
             *position_variables, reference_frame=self.goal_reference_frame
         )
@@ -275,12 +310,14 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
             pressed_force=self._pressed_force_in_goal_frame(),
             positions=position_variables,
             velocities=velocity_variables,
+            contact_offsets=contact_variables,
             control_dt=self._control_time_step.total_seconds(),
         ).compile(
             parameters=VariableParameters.from_lists(
                 self.context.world.state.position_float_variables,
                 self._force_torque_sensor.wrench_data.variables,
                 position_variables + velocity_variables,
+                contact_variables,
             ),
             sparse=False,
         )
@@ -299,41 +336,66 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
 
     def _yielding_step(
         self,
+        *,
         measured_force: Vector3,
         pressed_force: Vector3,
         positions: list[FloatVariable],
         velocities: list[FloatVariable],
+        contact_offsets: list[FloatVariable],
         control_dt: float,
     ) -> sm.Vector:
         """
         One step of the virtual dynamics, per axis: ``mass * acceleration + damping *
-        velocity + stiffness * position = measured_force - pressed_force``.
+        velocity + stiffness * (position - contact_offset) = measured_force -
+        pressed_force``, within :attr:`Press.maximum_offset` of the contact offset.
 
         .. warning:: The damping and stiffness terms are taken implicitly, which is
             stable for any positive parameters; taken explicitly the integration
             diverges once ``control_dt * damping / mass`` exceeds 2.
 
-        :return: The next offsets followed by the next rates, stacked.
+        :return: The next offsets, rates and contact offsets, stacked.
         """
         press = self.press
-        next_positions, next_velocities = [], []
+        # Both scaled by the pressed force's size, so a press asking for none never
+        # counts as touching.
+        pushed_back = measured_force.dot(pressed_force)
+        pushed_back_on_contact = (
+            self._force_torque_sensor.contact_threshold * pressed_force.norm()
+        )
+        share_settled = min(1.0, control_dt / press.contact_settling_time)
+        next_positions, next_velocities, next_contact_offsets = [], [], []
         for axis in CartesianAxis:
             position, velocity = positions[axis], velocities[axis]
+            contact_offset = contact_offsets[axis]
+            travel = press.maximum_offset[axis]
             error = measured_force[axis] - pressed_force[axis]
             next_velocity = (
                 press.mass[axis] * velocity
-                + (error - press.stiffness[axis] * position) * control_dt
+                + (error - press.stiffness[axis] * (position - contact_offset))
+                * control_dt
             ) / (
                 press.mass[axis]
                 + press.damping[axis] * control_dt
                 + press.stiffness[axis] * control_dt**2
             )
-            next_positions.append(
-                limit(
-                    position + next_velocity * control_dt,
-                    -press.maximum_offset[axis],
-                    press.maximum_offset[axis],
+            next_position = limit(
+                position + next_velocity * control_dt,
+                contact_offset - travel,
+                contact_offset + travel,
+            )
+            next_positions.append(next_position)
+            next_velocities.append(next_velocity)
+            next_contact_offsets.append(
+                if_greater(
+                    pushed_back,
+                    pushed_back_on_contact,
+                    limit(
+                        contact_offset
+                        + share_settled * (next_position - contact_offset),
+                        -travel,
+                        travel,
+                    ),
+                    contact_offset,
                 )
             )
-            next_velocities.append(next_velocity)
-        return vstack(next_positions + next_velocities)
+        return vstack(next_positions + next_velocities + next_contact_offsets)

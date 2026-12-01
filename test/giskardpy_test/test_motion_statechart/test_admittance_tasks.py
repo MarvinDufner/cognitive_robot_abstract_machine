@@ -7,6 +7,7 @@ from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.exceptions import (
+    NonPositiveContactSettlingTimeError,
     NonPositiveVirtualMassError,
     SilentForceTorqueSensorError,
 )
@@ -111,11 +112,16 @@ def test_the_offset_survives_moving_to_the_next_waypoint(hsr_world_copy):
 
 
 def test_the_compiled_step_matches_the_dynamics_it_stands_for(hsr_world_copy):
+    """
+    Random states and readings cover both a tool that touches and one that does not, so
+    both ways where the press has found contact may go are compared.
+    """
     mass = Vector3(x=1.5, y=2.0, z=0.8)
     damping = Vector3(x=20.0, y=35.0, z=100.0)
     stiffness = Vector3(x=0.0, y=5.0, z=2000.0)
     pressed_force = Vector3(x=0.0, y=1.0, z=8.0)
     maximum_offset = Vector3(x=0.03, y=0.05, z=0.01)
+    contact_settling_time = 0.4
     task, context, _ = build_admittance(
         hsr_world_copy,
         mass=mass,
@@ -123,6 +129,7 @@ def test_the_compiled_step_matches_the_dynamics_it_stands_for(hsr_world_copy):
         stiffness=stiffness,
         force=pressed_force,
         maximum_offset=maximum_offset,
+        contact_settling_time=contact_settling_time,
     )
     sensor = sensor_of(hsr_world_copy)
     control_dt = context.require_extension(
@@ -134,35 +141,53 @@ def test_the_compiled_step_matches_the_dynamics_it_stands_for(hsr_world_copy):
     f_desired = pressed_force.to_np()[:3].flatten()
     travel = maximum_offset.to_np()[:3].flatten()
     generator = np.random.default_rng(0)
+    touching = []
 
     for _ in range(50):
         state = generator.normal(scale=0.05, size=6)
+        contact_offset = generator.normal(scale=0.01, size=3)
         wrench = generator.normal(scale=10.0, size=6)
         sensor.wrench_data.data[:] = wrench
 
         stepped = np.array(
             task._compiled_step(
-                hsr_world_copy.state.positions, sensor.wrench_data.data, state
+                hsr_world_copy.state.positions,
+                sensor.wrench_data.data,
+                state,
+                contact_offset,
             )
         ).flatten()
 
         goal_R_sensor = hsr_world_copy.compute_forward_kinematics_np(
             hsr_world_copy.root, sensor.root
         )[:3, :3]
-        force_error = goal_R_sensor @ wrench[:3] - f_desired
-        velocity = (m * state[3:] + (force_error - k * state[:3]) * control_dt) / (
-            m + d * control_dt + k * control_dt**2
+        measured_force = goal_R_sensor @ wrench[:3]
+        velocity = (
+            m * state[3:]
+            + (measured_force - f_desired - k * (state[:3] - contact_offset))
+            * control_dt
+        ) / (m + d * control_dt + k * control_dt**2)
+        offset = np.clip(
+            state[:3] + velocity * control_dt,
+            contact_offset - travel,
+            contact_offset + travel,
+        )
+        touching.append(
+            measured_force @ f_desired
+            > sensor.contact_threshold * np.linalg.norm(f_desired)
+        )
+        settled = contact_offset + control_dt / contact_settling_time * (
+            offset - contact_offset
+        )
+        next_contact_offset = (
+            np.clip(settled, -travel, travel) if touching[-1] else contact_offset
         )
         np.testing.assert_allclose(
             stepped,
-            np.concatenate(
-                [
-                    np.clip(state[:3] + velocity * control_dt, -travel, travel),
-                    velocity,
-                ]
-            ),
+            np.concatenate([offset, velocity, next_contact_offset]),
             atol=1e-12,
         )
+    assert any(touching) and not all(touching)
 
 
 def test_the_step_only_depends_on_fixed_size_inputs(hsr_world_copy):
@@ -343,6 +368,202 @@ def test_an_offset_at_its_allowed_travel_yields_again_on_contact(hsr_world_copy)
     )
 
     assert np.all(np.diff(offsets[:, 2]) > 0.0)
+
+
+# %% yielding from where the press has found contact
+
+
+def press_against_a_surface(task, context, sensor, push_back, seconds):
+    """
+    Close the loop around a surface lying on the trajectory.
+
+    :param push_back: The force the surface pushes back with, given how far below it the
+        commanded point lies.
+    :return: The force the surface pushed back with, tick by tick.
+    """
+    world = context.world
+    goal_R_sensor = world.compute_forward_kinematics_np(world.root, sensor.root)[:3, :3]
+    control_dt = context.require_extension(
+        MotionControlContext
+    ).qp_controller_config.control_time_step.total_seconds()
+    forces = []
+    for _ in range(int(seconds / control_dt)):
+        forces.append(push_back(max(0.0, -task.offset_from_trajectory[2])))
+        sensor.write_wrench(
+            Wrench(
+                force=goal_R_sensor.T @ np.array([0.0, 0.0, forces[-1]]),
+                torque=np.zeros(3),
+            )
+        )
+        task.on_tick()
+    return np.array(forces)
+
+
+def test_a_tool_softer_than_the_travel_still_reaches_the_force(hsr_world_copy):
+    """
+    On Tracy on 2026-10-28 the sponge gave 7.3 N where the press had yielded its full 20
+    mm (bag 1) and stiffened there by 1.4 kN/m (bag t4), and the press held 7.3 N
+    instead of the 15 N it was asked for.
+
+    Counted from where the press has found contact, the travel no longer holds it back.
+    """
+    travel = 0.02
+
+    def sponge(depth: float) -> float:
+        """
+        :return: What the sponge pushes back with, soft at first and stiffer where the
+            press sat.
+        """
+        if depth <= travel:
+            return 7.3 * depth / travel
+        return 7.3 + 1400.0 * (depth - travel)
+
+    tracys_press = dict(
+        force=Vector3(z=15.0),
+        mass=Vector3(x=2.0, y=2.0, z=2.0),
+        damping=Vector3(x=300.0, y=300.0, z=300.0),
+        lead_time=0.03,
+    )
+    task, context, _ = build_admittance(
+        hsr_world_copy,
+        maximum_offset=Vector3(x=0.0, y=0.0, z=travel),
+        **tracys_press,
+    )
+    sensor = sensor_of(hsr_world_copy)
+
+    forces = press_against_a_surface(task, context, sensor, sponge, seconds=20.0)
+
+    assert -task.offset_from_trajectory[2] > travel
+    assert forces[-1] == pytest.approx(float(task.press.force.z), abs=0.01)
+
+
+def test_out_of_contact_the_tool_seeks_only_its_travel_beyond_the_contact(
+    hsr_world_copy,
+):
+    """
+    Once the surface falls away the whole force asked for is an error, and the press
+    goes no further after it than its travel allows from where it has found contact.
+    """
+    task, context, _ = build_admittance(hsr_world_copy, force=Vector3(z=8.0))
+    sensor = sensor_of(hsr_world_copy)
+    press_against_a_surface(
+        task, context, sensor, push_back=lambda depth: 2000.0 * depth, seconds=10.0
+    )
+    found_contact_at = task._contact_offset[2]
+
+    press(task, context, sensor, np.zeros(3))
+
+    assert found_contact_at < 0.0
+    assert task._contact_offset[2] == found_contact_at
+    assert task.offset_from_trajectory[2] == pytest.approx(
+        found_contact_at - float(task.press.maximum_offset.z)
+    )
+
+
+def test_a_bounce_hardly_moves_where_the_press_has_found_contact(hsr_world_copy):
+    """
+    On the MuJoCo bench a touchdown spiked to about 120 N for a few readings and threw
+    the tool off.
+
+    Taken as where the surface is, every bounce would lift the contact and leave the
+    press too little travel to reach back down.
+    """
+    task, context, _ = build_admittance(hsr_world_copy, force=Vector3(z=15.0))
+    sensor = sensor_of(hsr_world_copy)
+    goal_R_sensor = hsr_world_copy.compute_forward_kinematics_np(
+        hsr_world_copy.root, sensor.root
+    )[:3, :3]
+    control_dt = context.require_extension(
+        MotionControlContext
+    ).qp_controller_config.control_time_step.total_seconds()
+
+    bounce = press(
+        task,
+        context,
+        sensor,
+        goal_R_sensor.T @ np.array([0.0, 0.0, 120.0]),
+        ticks=3,
+    )
+
+    share_settled = control_dt / task.press.contact_settling_time
+    assert 0.0 < task._contact_offset[2] < share_settled * 3 * bounce[-1][2]
+
+
+def test_a_contact_settling_time_that_cannot_be_integrated_is_rejected(
+    hsr_world_copy,
+):
+    """
+    Zero would take every bounce as where the surface is, and a negative time would move
+    that place away from the offset.
+    """
+    with pytest.raises(NonPositiveContactSettlingTimeError):
+        build_admittance(hsr_world_copy, contact_settling_time=0.0)
+
+
+def test_a_push_the_sensor_cannot_tell_from_noise_moves_no_contact(hsr_world_copy):
+    """
+    Otherwise every reading of noise would let the press seek its travel further.
+    """
+    task, context, _ = build_admittance(hsr_world_copy, force=Vector3(z=8.0))
+    sensor = sensor_of(hsr_world_copy)
+    goal_R_sensor = hsr_world_copy.compute_forward_kinematics_np(
+        hsr_world_copy.root, sensor.root
+    )[:3, :3]
+
+    press(
+        task,
+        context,
+        sensor,
+        goal_R_sensor.T @ np.array([0.0, 0.0, sensor.contact_threshold / 2]),
+    )
+
+    np.testing.assert_array_equal(task._contact_offset, np.zeros(3))
+    assert task.offset_from_trajectory[2] == pytest.approx(
+        -float(task.press.maximum_offset.z)
+    )
+
+
+def test_a_tool_that_never_reaches_the_force_goes_no_further_than_twice_the_travel(
+    hsr_world_copy,
+):
+    """
+    A surface that gives way pushes back without ever balancing the press.
+    """
+    task, context, _ = build_admittance(hsr_world_copy, force=Vector3(z=15.0))
+    sensor = sensor_of(hsr_world_copy)
+    goal_R_sensor = hsr_world_copy.compute_forward_kinematics_np(
+        hsr_world_copy.root, sensor.root
+    )[:3, :3]
+
+    press(
+        task,
+        context,
+        sensor,
+        goal_R_sensor.T @ np.array([0.0, 0.0, 5.0]),
+        ticks=4000,
+    )
+
+    assert task.offset_from_trajectory[2] == pytest.approx(
+        -2 * float(task.press.maximum_offset.z)
+    )
+
+
+def test_where_the_press_has_found_contact_is_forgotten_on_reset(hsr_world_copy):
+    """
+    A restarted press yields from the trajectory as planned, not from where a surface
+    pushed the last run to.
+    """
+    task, context, _ = build_admittance(hsr_world_copy, force=Vector3(z=15.0))
+    sensor = sensor_of(hsr_world_copy)
+    goal_R_sensor = hsr_world_copy.compute_forward_kinematics_np(
+        hsr_world_copy.root, sensor.root
+    )[:3, :3]
+    press(task, context, sensor, goal_R_sensor.T @ np.array([0.0, 0.0, 5.0]))
+    assert np.any(task._contact_offset != 0.0)
+
+    task.on_reset()
+
+    np.testing.assert_array_equal(task._contact_offset, np.zeros(3))
 
 
 # %% leading the offset
