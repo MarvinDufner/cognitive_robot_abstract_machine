@@ -24,6 +24,7 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import Press
 from cramph.context import StatechartContext
 from cramph.statechart import Statechart
 from experiments.wipe_table_demo.demo import WipingDemonstration
+from semantic_digital_twin.datastructures.definitions import StaticJointState
 from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.specifications.worlds import WorldSpecification
 from semantic_digital_twin.robots.tracy import Tracy, TracyFrame
@@ -93,12 +94,17 @@ class TracyWipeTableDemonstration(WipingDemonstration):
 
     def build_simulated_world(self) -> World:
         """
-        Spawns Tracy before the scene is populated, because the sponge is bolted into
-        its gripper, see
+        Spawns Tracy with its arms parked before the scene is populated, because the
+        sponge is bolted into its gripper, see
         :meth:`~coraplex.demonstrations.RobotDemonstration.build_simulated_world`.
+
+        .. note:: Parking from the pose every joint at zero swings the right hand
+            through the bench, which only physics notices.
         """
         world = World.create_with_root_body(root_body_name=self.floor_name)
-        self.robot_specification().spawn(world)
+        robot = self.robot_specification().spawn(world)
+        for arm in robot.all_arms:
+            arm.get_joint_state_by_type(StaticJointState.PARK).apply_to(world)
         self.populate_scene(world)
         return world
 

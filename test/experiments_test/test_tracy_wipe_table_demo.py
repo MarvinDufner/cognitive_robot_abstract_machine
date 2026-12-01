@@ -21,6 +21,7 @@ from experiments.tracy_wipe_table_demo.demo import TracyWipeTableDemonstration
 from semantic_digital_twin.adapters.sensors.force_torque import (
     PhysicallySimulatedContactWrench,
 )
+from semantic_digital_twin.datastructures.definitions import StaticJointState
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.robots.tracy import Tracy, TracyLeftForceTorqueSensor
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Sponge
@@ -44,6 +45,18 @@ def test_the_scene_counts_as_populated_once_the_sponge_is_attached():
     demonstration.populate_scene(world)
 
     assert demonstration.is_scene_populated(world)
+
+
+def test_tracy_starts_with_its_arms_parked():
+    """
+    Parking from the pose every joint at zero swings the right hand through the bench,
+    so a physically simulated plan stalls in its first step.
+    """
+    _, world = populated_demonstration()
+
+    [robot] = world.get_semantic_annotations_by_type(Tracy)
+    for arm in robot.all_arms:
+        assert arm.get_joint_state_by_type(StaticJointState.PARK).is_achieved()
 
 
 def test_the_sponge_hangs_off_the_wiping_hand():
