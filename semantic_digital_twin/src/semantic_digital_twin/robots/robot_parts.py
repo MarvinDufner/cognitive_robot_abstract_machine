@@ -910,6 +910,14 @@ class ForceTorqueSensor(Sensor, AbstractRobotPart, HasInputSource[WrenchSource],
         """
         return None
 
+    @classproperty
+    def contact_threshold(cls) -> float:
+        """
+        Force, in N, a reading has to exceed to mean that the tool touches something:
+        above the noise of carrying the tool and below the force a press holds.
+        """
+        return 2.0
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
