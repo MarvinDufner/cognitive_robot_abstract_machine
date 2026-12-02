@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import logging
+import math
+import time
 from abc import ABC
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 
 from coraplex.exceptions import NoFloorBelowRobot, NotOnASingleLevelException
@@ -41,6 +45,8 @@ from krrood_spatial_math.spatial_types import (
     Vector3,
 )
 from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
+
+logger = logging.getLogger(__name__)
 
 # %% driving the base
 
@@ -83,6 +89,88 @@ class NavigateAction(DrivesBase, GoalAction):
             self.robot,
             self.robot.mobile_base.pose_facing(self.target_location),
             self.base_pose_threshold,
+        )
+
+    # %% reporting the drive, to debug real runs
+
+    _progress_report_period: timedelta = field(
+        init=False, default=timedelta(seconds=1), repr=False
+    )
+    """
+    How often the drive's progress is logged while it runs.
+    """
+
+    _last_progress_report: float = field(init=False, default=0.0, repr=False)
+    """
+    When the drive's progress was last logged, in seconds of :func:`time.monotonic`.
+    """
+
+    def on_start(self) -> None:
+        """
+        :meth:`GoalAction.on_start`, logging where the drive starts and where it goes.
+        """
+        super().on_start()
+        self._last_progress_report = time.monotonic()
+        logger.info(f"Navigation started: {self._describe_drive()}")
+
+    def on_tick(self) -> None:
+        """
+        Log the drive's progress every :attr:`_progress_report_period`.
+        """
+        now = time.monotonic()
+        if (
+            now - self._last_progress_report
+            < self._progress_report_period.total_seconds()
+        ):
+            return None
+        self._last_progress_report = now
+        logger.info(f"Navigation running: {self._describe_drive()}")
+        return None
+
+    def on_end(self) -> None:
+        """
+        :meth:`GoalAction.on_end`, logging how far from the goal the drive ended.
+        """
+        logger.info(
+            f"Navigation ended {self.life_cycle_state.name}: {self._describe_drive()}"
+        )
+        super().on_end()
+
+    def _describe_drive(self) -> str:
+        """
+        :return: Where the base and its goal are now in the world's root frame, where the
+            goal lies from the base, and where the localization puts the drive's parent.
+        """
+        world = self.world
+        target_frame = self.target_location.reference_frame or world.root
+        world_T_goal = world.transform(
+            self.robot.mobile_base.pose_facing(self.target_location), world.root
+        )
+        base_T_goal = world.transform(world_T_goal, self.robot.root)
+        drive = self.robot.mobile_base.drive
+        return (
+            f"base {self._planar_pose_text(self.robot.root.global_pose)} "
+            f"(in {drive.parent.name}: "
+            f"{self._planar_pose_text(world.transform(self.robot.root.global_pose, drive.parent))}), "
+            f"goal {self._planar_pose_text(world_T_goal)} in {world.root.name}, "
+            f"given in {target_frame.name} at "
+            f"{self._planar_pose_text(target_frame.global_pose)}; "
+            f"goal from base: {float(base_T_goal.x):+.2f} m ahead, "
+            f"{float(base_T_goal.y):+.2f} m left, "
+            f"{math.hypot(float(base_T_goal.x), float(base_T_goal.y)):.2f} m away, "
+            f"turn {math.degrees(float(base_T_goal.yaw)):+.0f} deg; "
+            f"{drive.parent.name} in {world.root.name} at "
+            f"{self._planar_pose_text(drive.parent.global_pose)}"
+        )
+
+    @staticmethod
+    def _planar_pose_text(pose: Pose) -> str:
+        """
+        :return: The position and heading of `pose` on the floor, readable in a log line.
+        """
+        return (
+            f"x={float(pose.x):.2f} y={float(pose.y):.2f} "
+            f"yaw={math.degrees(float(pose.yaw)):.0f} deg"
         )
 
 

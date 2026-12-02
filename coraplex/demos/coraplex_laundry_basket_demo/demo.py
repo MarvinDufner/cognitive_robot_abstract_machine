@@ -717,11 +717,22 @@ class LaundryBasketDemonstration(RobotDemonstration):
             reference_frame=world.root,
         )
         basket.root.parent_connection.origin = self.basket_root_pose
+        world_T_standing_pose = (
+            self.basket_pose
+            @ HomogeneousTransformationMatrix.from_xyz_rpy(x=self.standing_distance)
+        )
+        odom_pose = robot.mobile_base.drive.parent.global_pose
         logger.info(
             f"The robot is localized at x={base_x:.2f} y={base_y:.2f} "
-            f"yaw={math.degrees(base_yaw):.0f} deg in {world.root.name}; assuming the "
-            f"basket {self.basket_distance_ahead_of_robot:.2f} m ahead at "
-            f"x={float(self.basket_pose.x):.2f} y={float(self.basket_pose.y):.2f}."
+            f"yaw={math.degrees(base_yaw):.0f} deg in {world.root.name}, its "
+            f"{robot.mobile_base.drive.parent.name} at x={float(odom_pose.x):.2f} "
+            f"y={float(odom_pose.y):.2f} yaw={math.degrees(float(odom_pose.yaw)):.0f} deg; "
+            f"assuming the basket {self.basket_distance_ahead_of_robot:.2f} m ahead at "
+            f"x={float(self.basket_pose.x):.2f} y={float(self.basket_pose.y):.2f}, "
+            f"where the robot would stand at x={float(world_T_standing_pose.x):.2f} "
+            f"y={float(world_T_standing_pose.y):.2f}, "
+            f"{self.basket_distance_ahead_of_robot - self.standing_distance:.2f} m ahead "
+            f"of where it is now. Each basket RoboKudo finds moves that spot along."
         )
 
     def acquire_world(self) -> World:
