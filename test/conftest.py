@@ -72,7 +72,7 @@ from semantic_digital_twin.predefined_maps.apartment_environment import (
     ApartmentEnvironment,
 )
 from semantic_digital_twin.robots.robot_parts import AbstractRobot
-from semantic_digital_twin.robots.hsrb import HSRB
+from semantic_digital_twin.robots.hsrb import HSRB, HSRBArm
 from semantic_digital_twin.robots.minimal_robot import MinimalRobot
 from semantic_digital_twin.robots.pr2 import PR2
 from semantic_digital_twin.robots.stretch import Stretch
@@ -574,6 +574,15 @@ def _hsr_world_setup():
 @pytest.fixture(scope="function")
 def hsr_world_copy(_hsr_world_setup):
     return deepcopy(_hsr_world_setup)
+
+
+@pytest.fixture
+def hsr_tool_frame(hsr_world_copy: World) -> Body:
+    """
+    :return: The tool frame of the HSR's hand, in :func:`hsr_world_copy`.
+    """
+    arm = hsr_world_copy.get_semantic_annotations_by_type(HSRBArm)[0]
+    return arm.end_effector.tool_frame
 
 
 @pytest.fixture(scope="session")

@@ -1,42 +1,58 @@
+"""
+Tests of the force/torque sensors robots carry: finding the one that measures for a tip,
+writing readings into it, and what it declares about its topics and compensation.
+"""
+
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 import numpy as np
 import pytest
+from rclpy.node import Node
+from typing_extensions import Iterator
 
-from semantic_digital_twin.datastructures.joint_state import JointState
-from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
-from semantic_digital_twin.exceptions import NoForceTorqueSensorForTipError
+from krrood.ormatic.utils import classproperty
 from semantic_digital_twin.adapters.ros.input_synchronization import (
     SubscribedWrenchSource,
 )
-from semantic_digital_twin.robots.exceptions import UnexpectedInputSourceError
-from semantic_digital_twin.robots.hsrb import HSRB, HSRBWristForceTorqueSensor
+from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
+from semantic_digital_twin.datastructures.wrench import Wrench
+from semantic_digital_twin.robots.exceptions import (
+    AmbiguousForceTorqueSensorError,
+    NoForceTorqueSensorForTipError,
+    UnexpectedInputSourceError,
+)
+from semantic_digital_twin.robots.hsrb import (
+    HSRB,
+    HSRBFrame,
+    HSRBNeck,
+    HSRBService,
+    HSRBTopic,
+    HSRBWristForceTorqueSensor,
+)
 from semantic_digital_twin.robots.input_source import (
     SimulatedBasePoseSource,
     SimulatedWrenchSource,
 )
-from krrood.ormatic.utils import classproperty
-from semantic_digital_twin.datastructures.wrench import Wrench
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.robots.tracy import (
+    TracyLeftArm,
     TracyLeftForceTorqueSensor,
+    TracyRightArm,
     TracyRightForceTorqueSensor,
-    TracyWrenchTopic,
 )
-from semantic_digital_twin.world_description.world_entity import (
-    KinematicStructureEntity,
-)
+from semantic_digital_twin.world import World
+from semantic_digital_twin.world_description.world_entity import Body
 
-TOOL_FRAME = "hand_gripper_tool_frame"
-LEFT_TOOL_FRAME = "l_gripper_tool_frame"
-RIGHT_TOOL_FRAME = "r_gripper_tool_frame"
+# %% further sensors on the HSR's arm
 
 
 @dataclass(eq=False)
-class SensorClosestToTip(ForceTorqueSensor):
+class SensorFartherUpTheChain(ForceTorqueSensor):
     """
-    Minimal concrete force/torque sensor, to place a second sensor on a chain that
-    already carries one.
+    A force/torque sensor rooted at the HSR's arm lift, farther from the hand than the
+    wrist sensor.
     """
 
     @classproperty
@@ -44,7 +60,39 @@ class SensorClosestToTip(ForceTorqueSensor):
         return "arm_lift_link"
 
 
-def test_the_hsrb_annotates_a_sensor_at_its_wrist(hsr_world_copy):
+@dataclass(eq=False)
+class SecondWristSensor(ForceTorqueSensor):
+    """
+    A force/torque sensor rooted in the same frame as the HSR's wrist sensor.
+    """
+
+    @classproperty
+    def frame_name(cls) -> str:
+        return HSRBWristForceTorqueSensor.frame_name
+
+
+def add_sensor_farther_up_the_chain(world: World) -> SensorFartherUpTheChain:
+    """
+    :param world: A world holding the HSR.
+    :return: A sensor added at the HSR's arm lift.
+    """
+    sensor = SensorFartherUpTheChain(
+        name=PrefixedName("farther_up", prefix="test"),
+        root=world.get_body_by_name(SensorFartherUpTheChain.frame_name),
+        _world=world,
+    )
+    with world.modify_world():
+        world.add_semantic_annotations([sensor])
+    return sensor
+
+
+# %% finding the sensor that measures for a tip
+
+
+def test_the_hsrb_annotates_a_sensor_at_its_wrist(hsr_world_copy: World) -> None:
+    """
+    The HSR carries exactly one force/torque sensor, in its wrist.
+    """
     sensors = hsr_world_copy.get_semantic_annotations_by_type(ForceTorqueSensor)
 
     assert len(sensors) == 1
@@ -52,156 +100,212 @@ def test_the_hsrb_annotates_a_sensor_at_its_wrist(hsr_world_copy):
     assert sensors[0].root.name.name == HSRBWristForceTorqueSensor.frame_name
 
 
-def test_the_sensor_is_found_from_the_tip_it_measures_for(hsr_world_copy):
-    tool = hsr_world_copy.get_body_by_name(TOOL_FRAME)
+def test_the_sensor_is_found_from_the_tip_it_measures_for(
+    hsr_tool_frame: Body,
+) -> None:
+    """
+    The wrist sensor measures for the tool frame below it.
+    """
+    sensor = ForceTorqueSensor.measuring_sensor(hsr_tool_frame)
 
-    sensor = ForceTorqueSensor.for_tip(hsr_world_copy, tool)
-
-    assert sensor.root.name.name == HSRBWristForceTorqueSensor.frame_name
+    assert isinstance(sensor, HSRBWristForceTorqueSensor)
 
 
-def test_the_sensor_closest_to_the_tip_wins(hsr_world_copy):
-    tool = hsr_world_copy.get_body_by_name(TOOL_FRAME)
-    higher_up = SensorClosestToTip(
-        name=PrefixedName("higher_up", prefix="test"),
-        root=hsr_world_copy.get_body_by_name("arm_lift_link"),
+def test_the_sensor_closest_to_the_tip_wins(
+    hsr_world_copy: World, hsr_tool_frame: Body
+) -> None:
+    """
+    Of two sensors on the chain, the one nearer the tip measures for it.
+    """
+    add_sensor_farther_up_the_chain(hsr_world_copy)
+
+    sensor = ForceTorqueSensor.measuring_sensor(hsr_tool_frame)
+
+    assert isinstance(sensor, HSRBWristForceTorqueSensor)
+
+
+def test_two_sensors_equally_close_to_the_tip_are_reported(
+    hsr_world_copy: World, hsr_tool_frame: Body
+) -> None:
+    """
+    Two sensors on the same body of the chain leave it open which one measures.
+    """
+    twin = SecondWristSensor(
+        name=PrefixedName("twin", prefix="test"),
+        root=hsr_world_copy.get_body_by_name(SecondWristSensor.frame_name),
         _world=hsr_world_copy,
     )
     with hsr_world_copy.modify_world():
-        hsr_world_copy.add_semantic_annotations([higher_up])
+        hsr_world_copy.add_semantic_annotations([twin])
 
-    sensor = ForceTorqueSensor.for_tip(hsr_world_copy, tool)
+    with pytest.raises(AmbiguousForceTorqueSensorError):
+        ForceTorqueSensor.measuring_sensor(hsr_tool_frame)
 
-    assert sensor.root.name.name == HSRBWristForceTorqueSensor.frame_name
 
-
-def test_a_tip_off_the_sensor_chain_has_no_sensor(hsr_world_copy):
-    off_chain = hsr_world_copy.get_body_by_name("head_tilt_link")
+def test_a_tip_off_the_sensor_chain_has_no_sensor(hsr_world_copy: World) -> None:
+    """
+    The head is not carried by the wrist sensor.
+    """
+    head = hsr_world_copy.get_semantic_annotations_by_type(HSRBNeck)[0].tip
 
     with pytest.raises(NoForceTorqueSensorForTipError):
-        ForceTorqueSensor.for_tip(hsr_world_copy, off_chain)
+        ForceTorqueSensor.measuring_sensor(head)
 
 
-def test_an_idle_sensor_is_distinguishable_from_one_measuring_zero(hsr_world_copy):
-    sensor = ForceTorqueSensor.for_tip(
-        hsr_world_copy, hsr_world_copy.get_body_by_name(TOOL_FRAME)
-    )
-
-    assert not sensor.has_received_wrench
-
-    sensor.write_wrench(Wrench(force=np.zeros(3), torque=np.zeros(3)))
-
-    assert sensor.has_received_wrench
+# %% writing readings into a sensor
 
 
-def test_a_written_wrench_reaches_the_symbols(hsr_world_copy):
-    sensor = ForceTorqueSensor.for_tip(
-        hsr_world_copy, hsr_world_copy.get_body_by_name(TOOL_FRAME)
-    )
+@pytest.fixture
+def hsr_wrist_sensor(hsr_tool_frame: Body) -> ForceTorqueSensor:
+    """
+    :return: The HSR's wrist sensor.
+    """
+    return ForceTorqueSensor.measuring_sensor(hsr_tool_frame)
 
-    sensor.write_wrench(
+
+def test_an_idle_sensor_is_distinguishable_from_one_measuring_zero(
+    hsr_wrist_sensor: ForceTorqueSensor,
+) -> None:
+    """
+    A reading of zero counts as a reading.
+    """
+    assert hsr_wrist_sensor.readings_received == 0
+
+    hsr_wrist_sensor.write_wrench(Wrench(force=np.zeros(3), torque=np.zeros(3)))
+
+    assert hsr_wrist_sensor.readings_received == 1
+
+
+def test_a_written_wrench_reaches_the_symbols(
+    hsr_wrist_sensor: ForceTorqueSensor,
+) -> None:
+    """
+    The force and torque symbols evaluate to the last reading.
+    """
+    hsr_wrist_sensor.write_wrench(
         Wrench(force=np.array([1.0, 2.0, 3.0]), torque=np.array([4.0, 5.0, 6.0]))
     )
 
-    np.testing.assert_allclose(sensor.force.evaluate().flatten()[:3], [1.0, 2.0, 3.0])
-    np.testing.assert_allclose(sensor.torque.evaluate().flatten()[:3], [4.0, 5.0, 6.0])
-
-
-def test_writing_a_wrench_overwrites_the_previous_one(hsr_world_copy):
-    sensor = ForceTorqueSensor.for_tip(
-        hsr_world_copy, hsr_world_copy.get_body_by_name(TOOL_FRAME)
+    np.testing.assert_allclose(
+        hsr_wrist_sensor.force.evaluate().flatten()[:3], [1.0, 2.0, 3.0]
+    )
+    np.testing.assert_allclose(
+        hsr_wrist_sensor.torque.evaluate().flatten()[:3], [4.0, 5.0, 6.0]
     )
 
-    sensor.write_wrench(
+
+def test_writing_a_wrench_overwrites_the_previous_one(
+    hsr_wrist_sensor: ForceTorqueSensor,
+) -> None:
+    """
+    A new reading replaces the old one entirely.
+    """
+    hsr_wrist_sensor.write_wrench(
         Wrench(force=np.array([1.0, 2.0, 3.0]), torque=np.array([4.0, 5.0, 6.0]))
     )
-    sensor.write_wrench(Wrench(force=np.array([-1.0, 0.0, 9.5])))
+    hsr_wrist_sensor.write_wrench(Wrench(force=np.array([-1.0, 0.0, 9.5])))
 
-    np.testing.assert_allclose(sensor.force.evaluate().flatten()[:3], [-1.0, 0.0, 9.5])
-    np.testing.assert_allclose(sensor.torque.evaluate().flatten()[:3], np.zeros(3))
-
-
-def test_the_wrench_holds_exactly_the_six_axes(hsr_world_copy):
-    """
-    The admittance step compiles against this group, so its size must not depend on
-    anything else in the world.
-    """
-    sensor = ForceTorqueSensor.for_tip(
-        hsr_world_copy, hsr_world_copy.get_body_by_name(TOOL_FRAME)
+    np.testing.assert_allclose(
+        hsr_wrist_sensor.force.evaluate().flatten()[:3], [-1.0, 0.0, 9.5]
+    )
+    np.testing.assert_allclose(
+        hsr_wrist_sensor.torque.evaluate().flatten()[:3], np.zeros(3)
     )
 
+
+def test_a_held_reading_stays_as_it_was_read(
+    hsr_wrist_sensor: ForceTorqueSensor,
+) -> None:
+    """
+    A reading taken from the sensor is not changed by the next one written.
+    """
+    hsr_wrist_sensor.write_wrench(Wrench(force=np.array([1.0, 2.0, 3.0])))
+    held = hsr_wrist_sensor.measured_wrench
+
+    hsr_wrist_sensor.write_wrench(Wrench(force=np.array([7.0, 8.0, 9.0])))
+
+    np.testing.assert_allclose(held.force, [1.0, 2.0, 3.0])
+
+
+def test_the_wrench_holds_exactly_the_six_axes(
+    hsr_wrist_sensor: ForceTorqueSensor,
+) -> None:
+    """
+    However often it is written, the sensor's data holds one value per axis.
+    """
     for _ in range(3):
-        sensor.write_wrench(Wrench(force=np.ones(3), torque=np.ones(3)))
+        hsr_wrist_sensor.write_wrench(Wrench(force=np.ones(3), torque=np.ones(3)))
 
-    assert len(sensor.wrench_data.variables) == 6
-    assert sensor.wrench_data.data.shape == (6,)
+    assert len(hsr_wrist_sensor.wrench_data.variables) == 6
+    assert hsr_wrist_sensor.wrench_data.data.shape == (6,)
 
 
-def test_the_wrench_is_expressed_in_the_sensor_frame(hsr_world_copy):
-    sensor = ForceTorqueSensor.for_tip(
-        hsr_world_copy, hsr_world_copy.get_body_by_name(TOOL_FRAME)
-    )
-
-    assert sensor.force.reference_frame is sensor.root
-    assert sensor.torque.reference_frame is sensor.root
+def test_the_wrench_is_expressed_in_the_sensor_frame(
+    hsr_wrist_sensor: ForceTorqueSensor,
+) -> None:
+    """
+    Force and torque are vectors in the frame the sensor is rooted at.
+    """
+    assert hsr_wrist_sensor.force.reference_frame is hsr_wrist_sensor.root
+    assert hsr_wrist_sensor.torque.reference_frame is hsr_wrist_sensor.root
 
 
 # %% sensors bolted beside the chain
 
 
-def test_each_arm_of_a_two_armed_robot_finds_its_own_sensor(tracy_world):
+def test_each_arm_of_a_two_armed_robot_finds_its_own_sensor(
+    tracy_world: World,
+) -> None:
     """
-    Tracy's wrist sensors hang off their wrist rather than carrying the hand, so
-    resolving one means following the fixed attachments and not just the chain.
+    Tracy's wrist sensors hang off their wrist, and each is found from its own hand.
     """
-    left = ForceTorqueSensor.for_tip(
-        tracy_world, tracy_world.get_body_by_name(LEFT_TOOL_FRAME)
-    )
-    right = ForceTorqueSensor.for_tip(
-        tracy_world, tracy_world.get_body_by_name(RIGHT_TOOL_FRAME)
-    )
+    left_arm = tracy_world.get_semantic_annotations_by_type(TracyLeftArm)[0]
+    right_arm = tracy_world.get_semantic_annotations_by_type(TracyRightArm)[0]
+
+    left = ForceTorqueSensor.measuring_sensor(left_arm.end_effector.tool_frame)
+    right = ForceTorqueSensor.measuring_sensor(right_arm.end_effector.tool_frame)
 
     assert isinstance(left, TracyLeftForceTorqueSensor)
     assert isinstance(right, TracyRightForceTorqueSensor)
 
 
-def test_the_two_arms_of_a_two_armed_robot_read_their_own_topic():
+def test_the_two_arms_of_a_two_armed_robot_read_their_own_topic() -> None:
     """
-    One topic for both arms would feed each admittance the other hand's contact.
+    Each arm's sensor reads a topic of its own.
     """
-    assert TracyLeftForceTorqueSensor.topic_name is TracyWrenchTopic.LEFT
-    assert TracyRightForceTorqueSensor.topic_name is TracyWrenchTopic.RIGHT
+    assert (
+        TracyLeftForceTorqueSensor.topic_name != TracyRightForceTorqueSensor.topic_name
+    )
 
 
 @pytest.mark.parametrize(
     "sensor", [TracyLeftForceTorqueSensor, TracyRightForceTorqueSensor]
 )
-def test_a_sensor_whose_driver_compensates_it_states_no_compensation(sensor):
+def test_a_sensor_whose_driver_compensates_it_states_no_compensation(
+    sensor: type[ForceTorqueSensor],
+) -> None:
     """
-    Tracy's driver publishes the contact wrench already, so a load taken off it here
-    would be subtracted twice, and nothing is left to zero or to republish.
+    Tracy's driver publishes the contact wrench already.
     """
     assert sensor.compensation is None
 
 
-def test_a_sensor_nothing_compensates_states_no_compensation():
+def test_a_sensor_nothing_compensates_states_no_compensation() -> None:
     """
-    The default says so, rather than naming a service no node offers.
+    By default a sensor declares no compensation.
     """
-    assert SensorClosestToTip.compensation is None
+    assert SensorFartherUpTheChain.compensation is None
 
 
-def test_the_sensor_sits_in_the_frame_its_readings_are_stamped_with(tracy_world):
+def test_the_sensor_sits_in_the_frame_its_readings_are_stamped_with(
+    tracy_world: World,
+) -> None:
     """
-    A reading is written axis by axis, so the sensor has to be rooted where the driver
-    measures.
-
-    The wrist's own ``ft_frame`` sits at the same place but half a turn around, which
-    would silently flip two of the three axes.
+    The sensor is rooted at the frame the driver stamps, which is turned half a turn
+    against the wrist's own ``ft_frame``.
     """
-    sensor = ForceTorqueSensor.for_tip(
-        tracy_world, tracy_world.get_body_by_name(LEFT_TOOL_FRAME)
-    )
+    left_arm = tracy_world.get_semantic_annotations_by_type(TracyLeftArm)[0]
+    sensor = ForceTorqueSensor.measuring_sensor(left_arm.end_effector.tool_frame)
 
     assert sensor.root is tracy_world.get_body_by_name(
         TracyLeftForceTorqueSensor.frame_name
@@ -218,57 +322,57 @@ def test_the_sensor_sits_in_the_frame_its_readings_are_stamped_with(tracy_world)
 # %% where a sensor is read from
 
 
-def test_a_sensor_is_read_from_the_world_until_it_is_told_otherwise(hsr_world_copy):
+@pytest.fixture
+def hsr_reading_real_sources(hsr_world_copy: World, rclpy_node: Node) -> Iterator[HSRB]:
     """
-    A sensor nobody wired has to be readable all the same, because a simulation and a
-    test write it directly rather than publishing it.
+    :return: The HSR, with every part read from its real source until the test ends.
     """
-    sensor = ForceTorqueSensor.for_tip(
-        hsr_world_copy, hsr_world_copy.get_body_by_name(TOOL_FRAME)
-    )
+    robot = hsr_world_copy.get_semantic_annotations_by_type(HSRB)[0]
+    robot.use_real_sources(rclpy_node)
+    yield robot
+    robot.use_simulated_sources()
 
-    assert isinstance(sensor.source, SimulatedWrenchSource)
 
-
-def test_a_sensor_refuses_a_source_meant_for_another_part(hsr_world_copy):
+def test_a_sensor_is_read_from_the_world_until_it_is_told_otherwise(
+    hsr_wrist_sensor: ForceTorqueSensor,
+) -> None:
     """
-    Attaching, say, a base's odometry to a sensor would leave it silently idle.
+    A sensor nobody wired is written directly, as a simulation or a test does.
     """
-    sensor = ForceTorqueSensor.for_tip(
-        hsr_world_copy, hsr_world_copy.get_body_by_name(TOOL_FRAME)
-    )
+    assert isinstance(hsr_wrist_sensor.source, SimulatedWrenchSource)
 
+
+def test_a_sensor_refuses_a_source_meant_for_another_part(
+    hsr_wrist_sensor: ForceTorqueSensor,
+) -> None:
+    """
+    A source of another kind of part cannot feed a sensor.
+    """
     with pytest.raises(UnexpectedInputSourceError):
-        sensor.use_source(SimulatedBasePoseSource())
+        hsr_wrist_sensor.use_source(SimulatedBasePoseSource())
 
 
 def test_a_robot_reads_its_sensors_from_the_topics_they_declare(
-    hsr_world_copy, rclpy_node
-):
+    hsr_reading_real_sources: HSRB,
+) -> None:
     """
-    Telling the robot where it is read from has to reach its sensors too, or following
-    them stays a wiring step of its own.
+    Reading a robot from its real sources reads its sensors from their topics too.
     """
-    robot = hsr_world_copy.get_semantic_annotations_by_type(HSRB)[0]
-    sensor = ForceTorqueSensor.for_tip(
-        hsr_world_copy, hsr_world_copy.get_body_by_name(TOOL_FRAME)
-    )
-
-    robot.use_real_sources(rclpy_node)
+    sensor = hsr_reading_real_sources._world.get_semantic_annotations_by_type(
+        HSRBWristForceTorqueSensor
+    )[0]
 
     assert isinstance(sensor.source, SubscribedWrenchSource)
     assert sensor.source.topic_name == sensor.topic_name
-    assert sensor.source in robot.get_input_synchronizers()
-    sensor.use_simulated_source()
+    assert sensor.source in hsr_reading_real_sources.get_input_synchronizers()
 
 
 # %% the compensation each sensor declares
 
 
-def test_a_compensation_node_never_publishes_onto_the_topic_it_reads():
+def test_a_compensation_node_never_publishes_onto_the_topic_it_reads() -> None:
     """
-    A node whose output is its own input compensates every reading again and again, and
-    hands the controller a mix of raw and repeatedly compensated ones.
+    The compensated topic differs from the raw one it is computed from.
     """
     compensation = HSRBWristForceTorqueSensor.compensation
 
@@ -277,14 +381,13 @@ def test_a_compensation_node_never_publishes_onto_the_topic_it_reads():
     )
 
 
-def test_a_compensated_sensor_states_everything_its_node_needs():
+def test_a_compensated_sensor_states_everything_its_node_needs() -> None:
     """
-    A node is started from the annotation alone, so a name missing here is a name
-    nothing can supply.
+    The wrist sensor names the raw topic, the level frame and the tare service of the
+    HSR.
     """
     compensation = HSRBWristForceTorqueSensor.compensation
 
-    assert compensation.uncompensated_topic_name
-    assert compensation.gravity_frame
-    assert compensation.retare_service
-    assert compensation.load.mass > 0.0
+    assert compensation.uncompensated_topic_name is HSRBTopic.RAW_WRENCH
+    assert compensation.gravity_frame is HSRBFrame.BASE_FOOTPRINT
+    assert compensation.retare_service is HSRBService.RETARE_WRENCH

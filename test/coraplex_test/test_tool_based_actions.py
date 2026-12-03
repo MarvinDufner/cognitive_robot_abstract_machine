@@ -7,14 +7,18 @@ from scipy.spatial.transform import Rotation
 from coraplex.datastructures.enums import (
     CuttingTechnique,
     PouringSide,
+    ToolPathSegmentKind,
     WipingTechnique,
 )
 from coraplex.exceptions import WipingTargetMissing
 from coraplex.plans.failures import MotionMadeNoProgress
 from coraplex.robot_plans.actions.base import ParallelAction
 from coraplex.robot_plans.actions.core.navigation import NavigateAction
+from coraplex.robot_plans.actions.composite.exceptions import SurfaceMissed
+from coraplex.robot_plans.actions.composite.tool_paths import ToolPath
 from coraplex.robot_plans.actions.composite.tool_based import (
     CuttingAction,
+    LowerUntilContactAction,
     MixingAction,
     PouringAction,
     WipingAction,
@@ -22,8 +26,14 @@ from coraplex.robot_plans.actions.composite.tool_based import (
 from giskardpy.motion_statechart.graph_node import ConvergingTask, MotionNodeArtifacts
 from giskardpy.motion_statechart.monitors.cartesian_monitors import PositionReached
 from giskardpy.motion_statechart.tasks.align_planes import AlignPlanes
+from giskardpy.motion_statechart.tasks.admittance_tasks import (
+    AdmittanceCartesianTrajectory,
+    Press,
+)
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     CartesianPositionTrajectory,
+    CartesianPositionVelocityLimit,
+    HoldPose,
 )
 from cramph.composites import PausedUntilTrue, Sequence
 from cramph.data_types import LifeCycleValues
@@ -38,7 +48,13 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Whisk,
 )
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import (
+    Point3,
+    Pose,
+    Quaternion,
+    RotationMatrix,
+    Vector3,
+)
 from semantic_digital_twin.world_description.connections import FixedConnection
 from semantic_digital_twin.world_description.geometry import Box, Scale
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection
@@ -49,6 +65,7 @@ from coraplex.robot_plans.robot_specific_plan_transformations import (
 )
 from semantic_digital_twin.adapters.urdf import URDFParser
 from semantic_digital_twin.robots.justin import Justin
+from semantic_digital_twin.robots.hsrb import HSRB, HSRBJoint
 from semantic_digital_twin.robots.pr2 import PR2
 from semantic_digital_twin.world import World
 
@@ -561,3 +578,227 @@ def test_a_robot_other_than_justin_keeps_its_torso_as_it_is(tool_action_world) -
     expand(action, extensions)
 
     assert not KeepTheTorsoUprightWhileUsingATool().is_applicable(action)
+
+
+# %% lowering a tool until it touches
+
+
+@pytest.fixture
+def hsr_holding_a_sponge(hsr_apartment_context) -> tuple[HSRB, Sponge, list]:
+    """
+    :return: The HSR in the apartment with its hand raised, a sponge fixed in its hand,
+        and the context extensions of its plans.
+    """
+    world, robot, extensions = hsr_apartment_context
+    # Raised off the bottom of its travel, so the hand can be lowered.
+    lift = world.get_connection_by_name(HSRBJoint.ARM_LIFT)
+    world.state[lift.raw_dof.id].position = 0.3
+    world.notify_state_change()
+    tool_frame = robot.all_arms[0].end_effector.tool_frame
+    shapes = ShapeCollection([Box(scale=Scale(0.08, 0.05, 0.03))])
+    body = Body(name=PrefixedName("held_sponge"), collision=shapes, visual=shapes)
+    with world.modify_world():
+        world.add_kinematic_structure_entity(body)
+        world.add_connection(FixedConnection(parent=tool_frame, child=body))
+    return robot, Sponge(root=body), extensions
+
+
+def test_a_descent_that_never_touches_fails_the_plan(hsr_holding_a_sponge) -> None:
+    """
+    A tool lowered through where the surface was expected, without its sensor ever
+    feeling contact, fails the plan instead of passing for one that touched.
+    """
+    robot, sponge, extensions = hsr_holding_a_sponge
+    world = robot._world
+    world_T_sponge = world.compute_forward_kinematics_np(world.root, sponge.root)
+    # Turned half a turn about x, so its z axis is the sponge's -z, which is what the
+    # sponge is aligned with: the descent only has to go down.
+    world_T_goal = world_T_sponge @ np.diag([1.0, -1.0, -1.0, 1.0])
+    world_T_goal[2, 3] -= 0.05
+    descent = LowerUntilContactAction(
+        arm=robot.all_arms[0],
+        tool=sponge,
+        goal_pose=Pose(
+            position=Point3(*world_T_goal[:3, 3]),
+            orientation=Quaternion.from_rotation_matrix(
+                RotationMatrix(data=world_T_goal)
+            ),
+            reference_frame=world.root,
+        ),
+    )
+
+    with pytest.raises(SurfaceMissed):
+        run_plan(descent, extensions)
+
+
+# %% the paths a wipe around a target pose takes
+
+
+def wipe_around_a_target_pose(tool_action_world, **arguments) -> WipingAction:
+    """
+    :param tool_action_world: The PR2 world with a tool body in it.
+    :param arguments: Further fields of the wipe.
+    :return: A wipe with the tool body as a sponge, around a pose above the container.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    return WipingAction(
+        arm=robot.right_arm,
+        tool=Sponge(root=tool_body),
+        target_pose=Pose.from_xyz_rpy(x=2.4, y=2.2, z=1.0, reference_frame=world.root),
+        **arguments,
+    )
+
+
+def local_points(path: ToolPath) -> np.ndarray:
+    """
+    :param path: A path of one segment.
+    :return: Its curve sampled densely, in the frame of the target pose, as rows.
+    """
+    [segment] = path.segments
+    return np.array([segment.local_curve(tau) for tau in np.linspace(0.0, 1.0, 4001)])
+
+
+def test_a_wipe_spirals_over_the_largest_disc_its_patch_inscribes(
+    tool_action_world,
+) -> None:
+    """
+    A wipe reaches out to where the tool's edge meets the edge of the patch.
+    """
+    wipe = wipe_around_a_target_pose(tool_action_world)
+    path = wipe._build_tool_path()
+    span = wipe.tool.contact_face_span
+
+    points = local_points(path)
+
+    assert path.segments[0].kind is ToolPathSegmentKind.SPIRAL
+    assert np.max(np.linalg.norm(points[:, :2], axis=1)) == pytest.approx(
+        0.5 * wipe.patch_length - 0.5 * span
+    )
+
+
+def test_a_shear_around_a_target_pose_circles_its_patch(tool_action_world) -> None:
+    """
+    A shear around a target pose laps the largest circle its patch inscribes.
+    """
+    wipe = wipe_around_a_target_pose(tool_action_world, technique=WipingTechnique.SHEAR)
+    path = wipe._build_tool_path()
+
+    points = local_points(path)
+
+    assert path.segments[0].kind is ToolPathSegmentKind.SHEAR
+    np.testing.assert_allclose(
+        np.linalg.norm(points[:, :2], axis=1),
+        0.5 * wipe.patch_length - 0.5 * wipe.tool.contact_face_span,
+    )
+
+
+def test_a_spread_no_wider_than_the_tool_sweeps_one_lane(tool_action_world) -> None:
+    """
+    A patch no wider than the tool is covered by one lane, swept back and forth.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    span = Sponge(root=tool_body).contact_face_span
+    wipe = wipe_around_a_target_pose(
+        tool_action_world, technique=WipingTechnique.SPREAD, patch_width=0.5 * span
+    )
+    path = wipe._build_tool_path()
+
+    points = local_points(path)
+
+    assert path.segments[0].kind is ToolPathSegmentKind.SWEEP
+    np.testing.assert_array_equal(points[:, 1], np.zeros(len(points)))
+    assert np.ptp(points[:, 0]) == pytest.approx(wipe.patch_length - span)
+
+
+def test_a_spread_lays_its_lanes_at_most_a_tool_apart(tool_action_world) -> None:
+    """
+    A patch wider than the tool is covered by lanes no further apart than the tool's
+    span, whose outermost ones run half a span inside the patch.
+    """
+    wipe = wipe_around_a_target_pose(
+        tool_action_world, technique=WipingTechnique.SPREAD, patch_width=0.2
+    )
+    span = wipe.tool.contact_face_span
+    path = wipe._build_tool_path()
+
+    points = local_points(path)
+
+    assert path.segments[0].kind is ToolPathSegmentKind.RASTER
+    ys, samples_at_y = np.unique(np.round(points[:, 1], 9), return_counts=True)
+    lanes = ys[samples_at_y > 10]
+    assert np.ptp(points[:, 1]) == pytest.approx(wipe.patch_width - span)
+    assert np.max(np.abs(points[:, 0])) <= 0.5 * (wipe.patch_length - span) + 1e-12
+    assert np.max(np.diff(lanes)) <= span
+
+
+# %% what a tool motion runs alongside its path
+
+
+def test_a_pressing_wipe_aims_the_tool_frame_past_the_surface(
+    tool_action_world,
+) -> None:
+    """
+    A pressing wipe aims the tool frame so that the tool's face, not its frame, meets
+    the surface, and follows its path with an admittance holding that press.
+    """
+    press = Press(force=Vector3(z=10.0))
+    resting = wipe_around_a_target_pose(tool_action_world)
+    pressing = wipe_around_a_target_pose(tool_action_world, press=press)
+    world, robot, extensions, container, tool_body = tool_action_world
+
+    [goal] = _tool_path_goals(pressing, extensions)
+    expand(resting, extensions)
+
+    offsets = np.array(
+        [
+            pressed.to_np()[:3].flatten() - rested.to_np()[:3].flatten()
+            for pressed, rested in zip(pressing._waypoints, resting._waypoints)
+        ]
+    )
+
+    np.testing.assert_allclose(
+        offsets, [[0.0, 0.0, pressing.tool.contact_face_distance]] * len(offsets)
+    )
+    trajectory = _trajectory_of(goal)
+    assert isinstance(trajectory, AdmittanceCartesianTrajectory)
+    assert trajectory.press is press
+
+
+def test_a_tool_motion_is_capped_and_holds_a_base_it_may_not_drive(
+    tool_action_world,
+) -> None:
+    """
+    The speed cap asked for limits the tool, and the PR2's base, which it does not drive
+    with its arm, is held where it stands.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    wipe = wipe_around_a_target_pose(tool_action_world, maximum_linear_velocity=0.05)
+
+    expand(wipe, extensions)
+    nodes = [wipe, *wipe.descendants]
+
+    [limit] = [n for n in nodes if isinstance(n, CartesianPositionVelocityLimit)]
+    [hold] = [n for n in nodes if isinstance(n, HoldPose)]
+    assert limit.max_linear_velocity == wipe.maximum_linear_velocity
+    assert hold.tip_link is robot.root
+
+
+def test_a_descent_holds_a_base_the_robot_may_otherwise_drive(
+    tool_action_world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A tool lowered onto one point holds the base even of a robot that may drive it along
+    with its arm.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    monkeypatch.setattr(robot.mobile_base, "full_body_controlled", True)
+    descent = LowerUntilContactAction(
+        arm=robot.right_arm,
+        tool=Sponge(root=tool_body),
+        goal_pose=Pose.from_xyz_rpy(x=2.4, y=2.2, z=1.0, reference_frame=world.root),
+    )
+
+    expand(descent, extensions)
+
+    [hold] = [n for n in [descent, *descent.descendants] if isinstance(n, HoldPose)]
+    assert hold.tip_link is robot.root

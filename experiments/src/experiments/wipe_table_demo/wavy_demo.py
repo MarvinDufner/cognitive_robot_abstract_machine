@@ -2,17 +2,18 @@
 The HSRB wipes a kitchen table with ridges laid across it, so the tool has to follow a
 surface nothing told it about.
 
-The plan is the one of :mod:`experiments.wipe_table_demo.demo`, so how well contact is
-kept over the crests is what this run measures.
+The plan is the one of :mod:`experiments.wipe_table_demo.demo`.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 
 from coraplex.datastructures.enums import WipingTechnique
-from coraplex.plans.executors import PhysicallySimulatedPlanExecutor, PlanExecutor
-from experiments.wipe_table_demo.demo import RidgedSurface, WipeTableDemonstration
+from coraplex.plans.executors import PlanExecutor
+from experiments.wipe_table_demo.demo import WipeTableDemonstration
+from experiments.wiping_demonstration import RidgedSurface
 from semantic_digital_twin.robots.hsrb import HSRB
 
 # %% the demonstration
@@ -21,10 +22,7 @@ from semantic_digital_twin.robots.hsrb import HSRB
 @dataclass
 class WipeWavyTableDemonstration(RidgedSurface, WipeTableDemonstration):
     """
-    The HSRB wipes a dining table with ridges across it.
-
-    The plan is the flat demonstration's, so how well contact is kept over the crests is
-    what this run measures.
+    The HSRB wipes the patch of a dining table it reaches first, with ridges across it.
     """
 
     ros_node_name: str = "wipe_wavy_table_demo_node"
@@ -32,34 +30,43 @@ class WipeWavyTableDemonstration(RidgedSurface, WipeTableDemonstration):
     Name of the node this demonstration talks to ROS under.
     """
 
+    placements: int | None = 1
+    """
+    Only the place the ridges were laid in front of.
+    """
+
     wipe_speed: float = 0.025
     """
-    Slower than the flat table is wiped at, in m/s.
-
-    What the press has to absorb at a crest is the speed the tool is driven into the
-    rising surface at: the HSRB pressing 15 N over these crests peaks at 42 N and holds
-    contact 82 % of the time at 4.5 cm/s, and at 36 N and 89 % here.
+    Slower than the flat table is wiped at, in m/s, because what the press has to
+    absorb at a crest grows with the speed the tool is driven into it.
     """
 
-    ridged_span: float = 0.95
+    simulation_time_per_action: timedelta | None = (
+        WipeTableDemonstration.simulation_time_per_action
+        * (WipeTableDemonstration.wipe_speed / wipe_speed)
+    )
     """
-    How far the crests reach along the lanes, in m.
+    As long per action as the flat demonstration takes at its own speed.
+    """
 
-    The lanes run along the table's long side, and this is as far as the crests cover
-    them while every crest still lands on the table rather than off its ends.
+    ridged_span: float | None = 0.95
+    """
+    How far the crests reach along the lanes, in m: as far as they cover the table's
+    long side while every crest still lands on the table.
     """
 
     ridge_length: float = 0.15
     """
-    Length of each ridge, in m.
-
-    The lanes of a patch a parked HSRB reaches are only a hand's width apart across, so
-    a ridge this long carries all of them and still ends short of the table's edge.
+    Length of each ridge, in m: long enough to carry every lane of a patch a parked
+    HSRB reaches, and short of the table's edge.
     """
 
 
+# %% entry point
+
+
 def main(
-    executor_type: type[PlanExecutor] = PhysicallySimulatedPlanExecutor,
+    executor_type: type[PlanExecutor] = WipeWavyTableDemonstration.executor_type,
     technique: WipingTechnique = WipeWavyTableDemonstration.technique,
 ) -> None:
     """

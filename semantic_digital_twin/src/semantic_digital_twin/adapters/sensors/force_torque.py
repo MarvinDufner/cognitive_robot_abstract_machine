@@ -6,7 +6,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from physics_simulators.base_simulator import SimulatorCallbackResult
 from semantic_digital_twin.adapters.multi_sim import MujocoSim
+from semantic_digital_twin.adapters.sensors.exceptions import (
+    ContactWrenchUnavailableError,
+)
 from semantic_digital_twin.datastructures.wrench import Wrench
 from semantic_digital_twin.input_synchronization import InputSynchronizer
 from semantic_digital_twin.robots.input_source import SimulatedWrenchSource
@@ -22,13 +26,17 @@ class PhysicallySimulatedContactWrench(SimulatedWrenchSource, InputSynchronizer)
     Writes what a physics simulation presses a tool with into the force/torque sensor
     measuring for it, in place of a real sensor's topic.
 
-    The simulation resolves the contact, so the reading holds whatever the tool touches
-    rather than one modelled surface.
+    Only contacts on the tool count, not those on the bodies that hold it.
     """
 
     tool: Body = field(kw_only=True)
     """
     The body that touches what it is pressed against.
+    """
+
+    sensor: ForceTorqueSensor = field(kw_only=True)
+    """
+    The sensor the reading is written into.
     """
 
     simulation: MujocoSim = field(kw_only=True)
@@ -40,17 +48,19 @@ class PhysicallySimulatedContactWrench(SimulatedWrenchSource, InputSynchronizer)
         """
         Write the contact wrench, and report that nothing has to be announced: a wrench
         leaves the kinematic state untouched.
+
+        :raises ContactWrenchUnavailableError: If the simulation does not know the tool.
         """
-        sensor = ForceTorqueSensor.for_tip(self.world, self.tool)
         world_T_sensor = self.world.compute_forward_kinematics_np(
-            self.world.root, sensor.root
+            self.world.root, self.sensor.root
         )
-        wrench = self.simulation.simulator.get_contact_wrench(
-            body_names=[self.tool.name.name], about_position=world_T_sensor[:3, 3]
-        ).result
-        sensor.write_wrench(
-            Wrench(force=wrench[:3], torque=wrench[3:]).rotated_into(
-                world_T_sensor[:3, :3].T
-            )
+        world_P_sensor = world_T_sensor[:3, 3]
+        sensor_R_world = world_T_sensor[:3, :3].T
+        answer = self.simulation.simulator.get_contact_wrench(
+            body_names=[self.tool.name.name], torque_reference_point=world_P_sensor
         )
+        if answer.type != SimulatorCallbackResult.ResultType.SUCCESS_WITHOUT_EXECUTION:
+            raise ContactWrenchUnavailableError(tool=self.tool, reason=answer.info)
+        world_wrench = Wrench(force=answer.result.force, torque=answer.result.torque)
+        self.sensor.write_wrench(world_wrench.rotated(sensor_R_world))
         return False

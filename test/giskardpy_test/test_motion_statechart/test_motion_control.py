@@ -14,13 +14,17 @@ from cramph.exceptions import (
 from cramph.executor import StatechartExecutor, TickingExecutorExtension
 from cramph.nodes_for_testing import ConstTrueNode
 from cramph.statechart import Statechart
-from giskardpy.motion_control import MotionControl
+from giskardpy.motion_control import MotionControl, WorldStateInputSynchronization
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.graph_node import EndMotion
 from giskardpy.motion_statechart.monitors.monitors import LocalMinimumReached
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPosition
 from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList
 from semantic_digital_twin.datastructures.joint_state import JointState
+from semantic_digital_twin.input_synchronization import (
+    InputSynchronizer,
+    WorldStateInputs,
+)
 from krrood_spatial_math.spatial_types import Point3
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import PrismaticConnection
@@ -122,6 +126,51 @@ def test_motion_nodes_and_nodes_of_other_modules_run_in_one_statechart(
     assert other_node.life_cycle_state == LifeCycleValues.RUNNING
     assert tick_counter.ticks == executor.tick_count
     assert executor.require_extension(MotionControl).qp_controller is not None
+
+
+# %% inputs written before every tick
+
+
+@dataclass
+class InputCountingApplications(InputSynchronizer):
+    """
+    An input that writes nothing and counts how often it was applied.
+    """
+
+    applications: int = 0
+    """
+    How often this input was applied.
+    """
+
+    def apply(self) -> bool:
+        self.applications += 1
+        return False
+
+
+def test_the_inputs_of_a_loop_are_written_before_every_tick(
+    cylinder_bot_world: World,
+) -> None:
+    """
+    Each tick applies every input of the loop once.
+    """
+    root = cylinder_bot_world.root
+    tip = cylinder_bot_world.get_kinematic_structure_entity_by_name("bot")
+    counting = InputCountingApplications(world=cylinder_bot_world)
+    inputs = WorldStateInputs(world=cylinder_bot_world, synchronizers=[counting])
+    executor = StatechartExecutor(
+        context=StatechartContext(world=cylinder_bot_world),
+        extensions=[MotionControl(), WorldStateInputSynchronization(inputs=inputs)],
+    )
+    statechart = Statechart(context=executor.context)
+    goal = CartesianPosition(
+        root_link=root, tip_link=tip, goal_point=Point3(x=0.1, reference_frame=root)
+    )
+    statechart.add_nodes([goal, EndMotion.when_true(goal)])
+
+    executor.compile(statechart)
+    executor.tick_until_end()
+
+    assert counting.applications == executor.tick_count
 
 
 # %% degrees of freedom no running node moves

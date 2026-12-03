@@ -2,20 +2,26 @@ from __future__ import annotations
 
 from abc import ABC
 from dataclasses import dataclass
-from datetime import timedelta
 
 from typing_extensions import TYPE_CHECKING
 
 from krrood.exceptions import DataclassException
-from krrood_spatial_math.spatial_types import Vector3
 from semantic_digital_twin.collision_checking.collision_variable_managers import (
     ViolatedCollision,
 )
 
 if TYPE_CHECKING:
+    from datetime import timedelta
+
     from giskardpy.motion_statechart.monitors.progress_monitors import StillProgressing
+    from giskardpy.motion_statechart.tasks.admittance_tasks import PressParameter
+    from krrood_spatial_math.spatial_types import Vector3
     from semantic_digital_twin.datastructures.definitions import GripperState
-    from semantic_digital_twin.robots.robot_parts import AbstractRobot, EndEffector
+    from semantic_digital_twin.robots.robot_parts import (
+        AbstractRobot,
+        EndEffector,
+        ForceTorqueSensor,
+    )
     from semantic_digital_twin.world_description.world_entity import (
         KinematicStructureEntity,
     )
@@ -127,6 +133,33 @@ class NonPositiveContactSettlingTimeError(NodeInitializationError):
 
     def suggest_correction(self) -> str:
         return "Give the contact settling time a value greater than zero."
+
+
+@dataclass
+class NegativePressParameterError(NodeInitializationError):
+    """
+    Raised when an admittance is given a damping, stiffness or maximum offset that is
+    negative on some axis.
+    """
+
+    parameter: PressParameter
+    """
+    The rejected parameter.
+    """
+
+    value: Vector3
+    """
+    The value it was given.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'Admittance "{self.node.unique_name}" was given the {self.parameter} '
+            f"{self.value.to_np()[:3].flatten()}, which is negative on some axis."
+        )
+
+    def suggest_correction(self) -> str:
+        return f"Give every axis of the {self.parameter} a value of at least zero."
 
 
 @dataclass
@@ -425,15 +458,11 @@ class EmptyDebugExpressionTrajectoryError(MotionStatechartError):
 class SilentForceTorqueSensorError(MotionStatechartError):
     """
     Raised when a press has gone longer than it may without a new reading.
-
-    Yielding on a reading that is no longer arriving walks the offset to its bound on
-    whatever that reading held, which drives the tool into the surface or lets it settle
-    in mid-air.
     """
 
-    sensor_name: str
+    sensor: ForceTorqueSensor
     """
-    The sensor that stopped publishing.
+    The sensor that published nothing.
     """
 
     silence: timedelta
@@ -443,7 +472,7 @@ class SilentForceTorqueSensorError(MotionStatechartError):
 
     def error_message(self) -> str:
         return (
-            f"{self.sensor_name} published no reading for "
+            f"{self.sensor.name} published no reading for "
             f"{self.silence.total_seconds():.2f} s."
         )
 

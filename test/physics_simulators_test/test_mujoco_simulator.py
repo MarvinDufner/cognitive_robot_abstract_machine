@@ -1,9 +1,12 @@
 import os
 import time
+from dataclasses import dataclass
+from enum import StrEnum
 
 import mujoco
 import numpy
 import pytest
+from typing_extensions import Iterator
 
 from physics_simulators.mujoco_simulator import (
     HeadlessGraphicsBackend,
@@ -698,84 +701,175 @@ class TestOffscreenRenderingAvailability:
 
 # %% what presses on a group of bodies
 
-CUBE_ON_THE_GROUND = os.path.join(resources_path, "cube_on_the_ground.xml")
-"""
-A scene of one cube resting on the floor, so the force it is held up with is known.
-"""
 
-SETTLING_STEPS = 400
-"""
-Steps the cube needs to come to rest on the floor.
-"""
+class CubeSceneBody(StrEnum):
+    """
+    The bodies of the scene of one cube resting on the floor.
+    """
+
+    CUBE = "box"
+    FLOOR = "world"
+
+
+@dataclass
+class CubeOnTheGround:
+    """
+    A cube left to come to rest on the floor, so the force it is held up with is known.
+    """
+
+    scene_path: str = os.path.join(resources_path, "cube_on_the_ground.xml")
+    """
+    The MJCF file of the scene.
+    """
+
+    step_size: float = 1e-3
+    """
+    The simulated time of one step, in s.
+    """
+
+    settling_steps: int = 400
+    """
+    Steps the cube needs to come to rest on the floor.
+    """
+
+    tolerance: float = 1e-3
+    """
+    How far a measured force, in N, or torque, in N m, may be off at rest.
+    """
+
+    def start_settled(self) -> MujocoSimulator:
+        """
+        :return: A started simulator whose cube has come to rest on the floor.
+        """
+        simulator = MujocoSimulator(
+            _headless=True, _step_size=self.step_size, file_path=self.scene_path
+        )
+        simulator.start(simulate_in_thread=False, render_in_thread=False)
+        for _ in range(self.settling_steps):
+            simulator.step()
+        return simulator
 
 
 @pytest.fixture
-def settled_cube() -> MujocoSimulator:
+def cube_on_the_ground() -> CubeOnTheGround:
+    """
+    :return: The scene of a cube resting on the floor.
+    """
+    return CubeOnTheGround()
+
+
+@pytest.fixture
+def settled_cube(cube_on_the_ground: CubeOnTheGround) -> Iterator[MujocoSimulator]:
     """
     :return: A simulator whose cube has come to rest on the floor.
     """
-    simulator = MujocoSimulator(
-        _headless=True, _step_size=1e-3, file_path=CUBE_ON_THE_GROUND
-    )
-    simulator.start(simulate_in_thread=False, render_in_thread=False)
-    for _ in range(SETTLING_STEPS):
-        simulator.step()
+    simulator = cube_on_the_ground.start_settled()
     yield simulator
     simulator.stop()
 
 
-def test_a_resting_body_is_pressed_with_its_own_weight(settled_cube):
+def test_a_resting_body_is_pressed_with_its_own_weight(
+    settled_cube: MujocoSimulator, cube_on_the_ground: CubeOnTheGround
+) -> None:
     """
-    The floor holds the cube up with exactly what gravity pulls it down with, and about
-    the cube's own origin the symmetric contact patch exerts no torque.
+    The floor holds the cube up with what gravity pulls it down with, and about the
+    cube's own origin the symmetric contact patch exerts no torque.
     """
-    model = mujoco.MjModel.from_xml_path(CUBE_ON_THE_GROUND)
-    weight = float(model.body("box").mass[0]) * abs(float(model.opt.gravity[2]))
-    position = settled_cube.get_body_position(body_name="box").result
+    model = settled_cube._mj_model
+    weight = float(model.body(CubeSceneBody.CUBE).mass[0]) * abs(
+        float(model.opt.gravity[2])
+    )
+    position = settled_cube.get_body_position(body_name=CubeSceneBody.CUBE).result
 
     wrench = settled_cube.get_contact_wrench(
-        body_names=["box"], about_position=position
-    ).result
-
-    numpy.testing.assert_allclose(wrench[:3], [0.0, 0.0, weight], atol=1e-3)
-    numpy.testing.assert_allclose(wrench[3:], numpy.zeros(3), atol=1e-3)
-
-
-def test_a_group_holding_both_sides_of_a_contact_feels_nothing(settled_cube):
-    """
-    What a group presses on itself with is internal to it, as the cube and the floor it
-    rests on are to a group holding both, and a sensor carrying the group measures none
-    of it.
-    """
-    position = settled_cube.get_body_position(body_name="box").result
-
-    wrench = settled_cube.get_contact_wrench(
-        body_names=["box", "world"], about_position=position
-    ).result
-
-    numpy.testing.assert_allclose(wrench, numpy.zeros(6))
-
-
-def test_the_torque_follows_from_where_the_moments_are_taken(settled_cube):
-    """
-    The same contact force about a point beside the cube is a torque, which is what lets
-    a sensor beside the tool read how the tool is loaded.
-    """
-    position = settled_cube.get_body_position(body_name="box").result
-    lever = numpy.array([0.0, 0.1, 0.0])
-
-    wrench = settled_cube.get_contact_wrench(
-        body_names=["box"], about_position=position + lever
+        body_names=[CubeSceneBody.CUBE], torque_reference_point=position
     ).result
 
     numpy.testing.assert_allclose(
-        wrench[3:], numpy.cross(-lever, wrench[:3]), atol=1e-6
+        wrench.force, [0.0, 0.0, weight], atol=cube_on_the_ground.tolerance
+    )
+    numpy.testing.assert_allclose(
+        wrench.torque, numpy.zeros(3), atol=cube_on_the_ground.tolerance
     )
 
 
-def test_an_unknown_body_is_reported_rather_than_ignored(settled_cube):
+def test_a_group_holding_both_sides_of_a_contact_feels_nothing(
+    settled_cube: MujocoSimulator,
+) -> None:
+    """
+    Contacts between two members of the group cancel out.
+    """
+    position = settled_cube.get_body_position(body_name=CubeSceneBody.CUBE).result
+
+    wrench = settled_cube.get_contact_wrench(
+        body_names=[CubeSceneBody.CUBE, CubeSceneBody.FLOOR],
+        torque_reference_point=position,
+    ).result
+
+    numpy.testing.assert_allclose(wrench.force, numpy.zeros(3))
+    numpy.testing.assert_allclose(wrench.torque, numpy.zeros(3))
+
+
+def test_the_other_side_of_a_contact_is_pressed_back_equally(
+    settled_cube: MujocoSimulator,
+) -> None:
+    """
+    The floor is pressed with the opposite of the wrench it presses the cube with.
+    """
+    position = settled_cube.get_body_position(body_name=CubeSceneBody.CUBE).result
+
+    on_the_cube = settled_cube.get_contact_wrench(
+        body_names=[CubeSceneBody.CUBE], torque_reference_point=position
+    ).result
+    on_the_floor = settled_cube.get_contact_wrench(
+        body_names=[CubeSceneBody.FLOOR], torque_reference_point=position
+    ).result
+
+    numpy.testing.assert_allclose(on_the_floor.force, -on_the_cube.force)
+    numpy.testing.assert_allclose(on_the_floor.torque, -on_the_cube.torque)
+
+
+def test_the_torque_follows_from_where_the_moments_are_taken(
+    settled_cube: MujocoSimulator,
+) -> None:
+    """
+    Moving the reference point by a lever adds the lever's moment of the contact force.
+    """
+    position = settled_cube.get_body_position(body_name=CubeSceneBody.CUBE).result
+    lever = numpy.array([0.0, 0.1, 0.0])
+
+    about_the_cube = settled_cube.get_contact_wrench(
+        body_names=[CubeSceneBody.CUBE], torque_reference_point=position
+    ).result
+    beside_the_cube = settled_cube.get_contact_wrench(
+        body_names=[CubeSceneBody.CUBE], torque_reference_point=position + lever
+    ).result
+
+    numpy.testing.assert_allclose(
+        beside_the_cube.torque,
+        about_the_cube.torque + numpy.cross(-lever, about_the_cube.force),
+    )
+
+
+def test_an_unknown_body_is_reported_rather_than_ignored(
+    settled_cube: MujocoSimulator,
+) -> None:
+    """
+    A body the scene does not hold fails the query instead of being skipped.
+    """
     result = settled_cube.get_contact_wrench(
-        body_names=["no_such_body"], about_position=numpy.zeros(3)
+        body_names=["no_such_body"], torque_reference_point=numpy.zeros(3)
+    )
+
+    assert result.type is SimulatorCallbackResult.ResultType.FAILURE_WITHOUT_EXECUTION
+
+
+def test_a_group_of_no_bodies_is_reported(settled_cube: MujocoSimulator) -> None:
+    """
+    An empty group fails the query instead of reading as nothing touching it.
+    """
+    result = settled_cube.get_contact_wrench(
+        body_names=[], torque_reference_point=numpy.zeros(3)
     )
 
     assert result.type is SimulatorCallbackResult.ResultType.FAILURE_WITHOUT_EXECUTION

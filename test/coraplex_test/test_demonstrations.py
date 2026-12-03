@@ -27,6 +27,9 @@ from cramph.threaded_nodes import FunctionCall
 
 from ..plan_running import robot_extensions
 from cramph.context import ContextExtension, StatechartContext
+from cramph.executor import ExecutorExtension
+from giskardpy.motion_control import WorldStateInputSynchronization
+from semantic_digital_twin.input_synchronization import WorldStateInputs
 from coraplex.plans.executors import (
     KinematicallySimulatedPlanExecutor,
     PhysicallySimulatedPlanExecutor,
@@ -120,6 +123,16 @@ class RecordingDemonstration(RobotDemonstration):
     Whether :attr:`simulation` was running while the plan ran.
     """
 
+    worlds_populated_with_robot: list[World] = field(default_factory=list)
+    """
+    The worlds :meth:`populate_scene_with_robot` was called with, in order.
+    """
+
+    executor_extensions: list[ExecutorExtension] = field(default_factory=list)
+    """
+    What :meth:`build_executor_extensions` builds.
+    """
+
     def scene_specification(self) -> WorldSpecification:
         return WorldSpecification()
 
@@ -137,8 +150,21 @@ class RecordingDemonstration(RobotDemonstration):
     def populate_scene(self, world: World) -> None:
         self.populated_scene_roots.append(world.root.id)
 
+    def populate_scene_with_robot(self, world: World) -> None:
+        """
+        Records the world, see :meth:`RobotDemonstration.populate_scene_with_robot`.
+        """
+        self.worlds_populated_with_robot.append(world)
+
     def build_context_extensions(self, world: World) -> list[ContextExtension]:
         return robot_extensions(world.get_semantic_annotations_by_type(MinimalRobot)[0])
+
+    def build_executor_extensions(self, world: World) -> list[ExecutorExtension]:
+        """
+        Builds :attr:`executor_extensions`, see
+        :meth:`RobotDemonstration.build_executor_extensions`.
+        """
+        return self.executor_extensions
 
     def build_statechart(self, context: StatechartContext) -> Statechart:
         statechart = Statechart(context=context)
@@ -207,6 +233,17 @@ def test_simulated_run_puts_the_robot_into_the_scene_it_builds():
     assert demonstration.robot.spawned_into == [world]
 
 
+def test_a_simulated_run_populates_the_scene_with_the_robot_in_it() -> None:
+    """
+    What depends on the robot is added to the world the robot was spawned into.
+    """
+    demonstration = RecordingDemonstration(used_robot=MinimalRobot)
+
+    world = demonstration.build_simulated_world()
+
+    assert demonstration.worlds_populated_with_robot == [world]
+
+
 # %% scene population
 
 
@@ -241,6 +278,7 @@ def test_real_run_merges_the_scene_into_a_world_that_does_not_have_it(
     assert cylinder_bot_world.root is controller_root
     assert scene_root.parent_connection.parent is controller_root
     assert demonstration.robot.spawned_into == []
+    assert demonstration.worlds_populated_with_robot == [cylinder_bot_world]
 
 
 def test_real_run_does_not_merge_the_scene_into_a_world_that_has_it(
@@ -264,6 +302,7 @@ def test_real_run_does_not_merge_the_scene_into_a_world_that_has_it(
         demonstration.tear_down()
 
     assert demonstration.populated_scene_roots == []
+    assert demonstration.worlds_populated_with_robot == []
     assert len(cylinder_bot_world.kinematic_structure_entities) == bodies_before
 
 
@@ -286,6 +325,27 @@ def test_plan_runs_in_the_demonstrations_execution_environment(cylinder_bot_worl
 
     assert type(demonstration.observed_executor) is KinematicallySimulatedPlanExecutor
     assert demonstration.observed_executor.collision_avoidance is True
+
+
+def test_the_executor_carries_the_extensions_a_demonstration_builds(
+    cylinder_bot_world: World,
+) -> None:
+    """
+    The extensions a demonstration builds are handed to its executor, in order, ahead of
+    any others.
+    """
+    built = [
+        WorldStateInputSynchronization(
+            inputs=WorldStateInputs(world=cylinder_bot_world)
+        )
+    ]
+    demonstration = RecordingDemonstration(
+        world=cylinder_bot_world, used_robot=MinimalRobot, executor_extensions=built
+    )
+
+    demonstration.run()
+
+    assert demonstration.observed_executor.extensions[: len(built)] == built
 
 
 def test_run_returns_the_world_it_acted_on(cylinder_bot_world):

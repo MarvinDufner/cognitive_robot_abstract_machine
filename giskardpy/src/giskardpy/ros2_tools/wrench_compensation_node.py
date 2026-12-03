@@ -1,35 +1,35 @@
-#!/usr/bin/env python3
 """
-ROS 2 node and utilities to turn a raw force/torque reading into the external contact
-wrench, by removing the weight of what is mounted past the sensor and the sensor's own
-bias.
-
-.. note:: :mod:`giskardpy.ros2_tools.force_torque_filter_node` denoises a signal but
-    deliberately does not model the load: its offset estimator tracks the signal, so a
-    sustained contact force would slowly be absorbed into the offset.
+A ROS 2 node, and what it computes with, that turns a raw force/torque reading into the
+external contact wrench by removing the weight of what is mounted past the sensor and
+the sensor's own bias.
 """
 
 from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 import numpy as np
 from geometry_msgs.msg import WrenchStamped
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
+from rclpy.publisher import Publisher
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.service import Service
+from rclpy.subscription import Subscription
 from rclpy.time import Time
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 
 from giskardpy.ros2_tools.exceptions import (
-    ForceTorqueSensorNotTared,
-    RetareOutcome,
+    CompensationFeedsItselfError,
     SensorNeedsNoCompensationError,
-    WrenchCompensationUnavailable,
 )
-from krrood_spatial_math.spatial_types import Quaternion
+from semantic_digital_twin.adapters.ros.ros2_to_semdt_converters import (
+    UnstampedQuaternionToSemDTConverter,
+    WrenchStampedToSemDTConverter,
+)
 from semantic_digital_twin.datastructures.wrench import Wrench
 from semantic_digital_twin.robots.robot_parts import (
     ForceTorqueSensor,
@@ -62,23 +62,26 @@ class WrenchGravityCompensator:
     Residual bias measured by the last re-tare, in the sensor frame.
     """
 
-    def gravity_in_sensor(self, base_R_sensor: np.ndarray) -> np.ndarray:
+    def gravity_in_sensor(self, gravity_frame_R_sensor: np.ndarray) -> np.ndarray:
         """
-        :param base_R_sensor: Rotation from sensor to a gravity-aligned frame, whose z
-            axis points up.
+        :param gravity_frame_R_sensor: Rotation from sensor to a frame whose z axis
+            points up.
         :return: The gravity vector expressed in the sensor frame.
         """
-        return base_R_sensor.T @ np.array([0.0, 0.0, -self.gravity])
+        return gravity_frame_R_sensor.T @ np.array([0.0, 0.0, -self.gravity])
 
-    def without_load(self, raw: Wrench, base_R_sensor: np.ndarray) -> Wrench:
+    def load_compensated_residual(
+        self, raw: Wrench, gravity_frame_R_sensor: np.ndarray
+    ) -> Wrench:
         """
         The reading with the load's weight and the constant bias removed, but before the
         re-tare bias. This is the residual a re-tare averages.
 
         :param raw: The sensor's own reading, in its frame.
-        :param base_R_sensor: Rotation from sensor to a gravity-aligned frame.
+        :param gravity_frame_R_sensor: Rotation from sensor to a frame whose z axis
+            points up.
         """
-        gravity_in_sensor = self.gravity_in_sensor(base_R_sensor)
+        gravity_in_sensor = self.gravity_in_sensor(gravity_frame_R_sensor)
         return Wrench(
             force=raw.force
             - self.load.force_offset
@@ -88,14 +91,12 @@ class WrenchGravityCompensator:
             - np.cross(self.load.first_moment, gravity_in_sensor),
         )
 
-    def contact_wrench(self, raw: Wrench, base_R_sensor: np.ndarray) -> Wrench:
+    def contact_wrench(self, residual: Wrench) -> Wrench:
         """
-        The external contact wrench in the sensor frame.
-
-        :param raw: The sensor's own reading, in its frame.
-        :param base_R_sensor: Rotation from sensor to a gravity-aligned frame.
+        :param residual: A reading with the load removed, as
+            :meth:`load_compensated_residual` returns it.
+        :return: The external contact wrench in the sensor frame.
         """
-        residual = self.without_load(raw, base_R_sensor)
         return Wrench(
             force=residual.force - self.bias.force,
             torque=residual.torque - self.bias.torque,
@@ -116,10 +117,8 @@ class BiasEstimator:
 
     stationary_force_spread: float = 0.5
     """
-    Largest per-axis force spread a still window may show, in N.
-
-    Above the sensor's own noise, so a window it sat quietly through is accepted, and
-    below the movement or contact it has to reject.
+    Largest per-axis force spread a still window may show, in N: above the sensor's own
+    noise and below the movement or contact a window has to be rejected for.
     """
 
     _residuals: list[Wrench] = field(default_factory=list, init=False)
@@ -127,7 +126,7 @@ class BiasEstimator:
     Load-compensated residuals collected so far.
     """
 
-    def reset(self) -> None:
+    def clear_window(self) -> None:
         """
         Discard the samples collected so far.
         """
@@ -140,9 +139,9 @@ class BiasEstimator:
         """
         return len(self._residuals)
 
-    def add(self, residual: Wrench) -> bool:
+    def add_residual(self, residual: Wrench) -> bool:
         """
-        Add one residual.
+        Add one residual to the window.
 
         :param residual: The load-compensated reading to average in.
         :return: Whether the window is now full.
@@ -155,8 +154,7 @@ class BiasEstimator:
         """
         The largest per-axis spread of the collected forces, in N.
 
-        What tells a window the sensor sat still through from one it was moved or
-        touched during. ``nan`` while nothing has been collected.
+        ``nan`` while nothing has been collected.
         """
         if not self._residuals:
             return float("nan")
@@ -166,8 +164,7 @@ class BiasEstimator:
     def force_shift(self) -> float:
         """
         How far the largest axis moved from the first half of the window to the second,
-        in N, which separates a drifting reading from a merely noisy one: noise averages
-        out between the halves, a drift does not.
+        in N, which separates a drifting reading from a merely noisy one.
 
         ``nan`` while the window cannot be halved.
         """
@@ -186,7 +183,7 @@ class BiasEstimator:
         """
         return np.array([residual.force for residual in self._residuals])
 
-    def result(self) -> Wrench | None:
+    def mean_bias(self) -> Wrench | None:
         """
         :return: The mean bias, or None while the window is short or if the sensor moved
             during it.
@@ -206,26 +203,38 @@ class BiasEstimator:
 # %% ros node
 
 
+class RetareOutcome(StrEnum):
+    """
+    What a re-tare request settled on, as the service answers it.
+    """
+
+    TIMED_OUT = "re-tare timed out waiting for samples"
+    MOVED = "the sensor was not held still, so the bias is unchanged"
+    APPLIED = "bias applied"
+    BUSY = "a re-tare is already running"
+
+
 @dataclass(eq=False)
 class WrenchCompensationNode(Node):
     """
     Subscribes a raw wrench, removes the load and bias using the live sensor orientation
-    from tf, and republishes the external contact wrench.
-
-    The output stays in the sensor frame, so a consumer that rotates it itself keeps
-    working unchanged.
+    from tf, and republishes the external contact wrench in the sensor frame.
     """
 
     sensor: type[ForceTorqueSensor] = field(kw_only=True)
     """
-    The sensor to compensate.
+    The kind of sensor to compensate, which names every topic, frame and service this
+    node uses.
+    """
 
-    Every name this node uses comes from its annotation.
+    node_name: str = "wrench_compensation"
+    """
+    The name this node registers under.
     """
 
     queue_depth: int = 1
     """
-    Shallow, so a stalled consumer cannot build up latency.
+    How many messages the subscription and the publisher queue.
     """
 
     estimator: BiasEstimator = field(default_factory=BiasEstimator)
@@ -238,27 +247,77 @@ class WrenchCompensationNode(Node):
     How long a re-tare waits for its window to fill, in seconds.
     """
 
+    missing_transform_warning_period: float = 2.0
+    """
+    How often, at most, a missing transform is warned about, in seconds.
+    """
+
+    compensator: WrenchGravityCompensator = field(init=False)
+    """
+    Removes the sensor's load and bias from each reading.
+    """
+
+    tf_buffer: Buffer = field(init=False)
+    """
+    The transforms the sensor's orientation is looked up in.
+    """
+
+    tf_listener: TransformListener = field(init=False)
+    """
+    Fills :attr:`tf_buffer`.
+    """
+
+    subscription: Subscription = field(init=False)
+    """
+    Receives the sensor's raw readings.
+    """
+
+    publisher: Publisher = field(init=False)
+    """
+    Publishes the contact wrench.
+    """
+
+    retare_service: Service = field(init=False)
+    """
+    Answers re-tare requests.
+    """
+
+    _lock: threading.Lock = field(init=False, default_factory=threading.Lock)
+    """
+    Guards the re-tare state against the subscription running beside the service.
+    """
+
+    _collecting: bool = field(init=False, default=False)
+    """
+    Whether a re-tare is collecting residuals.
+    """
+
+    _retare_done: threading.Event = field(init=False, default_factory=threading.Event)
+    """
+    Set once a re-tare's window is full and evaluated.
+    """
+
+    _retare_outcome: RetareOutcome = field(init=False, default=RetareOutcome.TIMED_OUT)
+    """
+    What the last evaluated re-tare window settled on.
+    """
+
     def __post_init__(self) -> None:
         """
         :raises SensorNeedsNoCompensationError: If the sensor's driver already publishes
-            the contact wrench, or if compensating it would feed the node its own
-            output.
+            the contact wrench.
+        :raises CompensationFeedsItselfError: If compensating the sensor would feed the
+            node its own output.
         """
-        super().__init__("wrench_compensation")
-        if (
-            self.sensor.compensation is None
-            or self.sensor.compensation.uncompensated_topic_name
-            == self.sensor.topic_name
-        ):
+        super().__init__(self.node_name)
+        compensation = self.sensor.compensation
+        if compensation is None:
             raise SensorNeedsNoCompensationError(sensor_type=self.sensor)
-        self.compensator = WrenchGravityCompensator(load=self.sensor.compensation.load)
+        if compensation.uncompensated_topic_name == self.sensor.topic_name:
+            raise CompensationFeedsItselfError(sensor_type=self.sensor)
+        self.compensator = WrenchGravityCompensator(load=compensation.load)
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
-
-        self._lock = threading.Lock()
-        self._collecting = False
-        self._retare_done = threading.Event()
-        self._retare_outcome = RetareOutcome.TIMED_OUT
 
         # A reliable publisher is accepted by either kind of subscriber; subscribing
         # best-effort accepts either kind of sensor.
@@ -277,7 +336,7 @@ class WrenchCompensationNode(Node):
         group = ReentrantCallbackGroup()
         self.subscription = self.create_subscription(
             WrenchStamped,
-            self.sensor.compensation.uncompensated_topic_name,
+            compensation.uncompensated_topic_name,
             self._on_message,
             subscription_qos,
             callback_group=group,
@@ -287,30 +346,27 @@ class WrenchCompensationNode(Node):
         )
         self.retare_service = self.create_service(
             Trigger,
-            self.sensor.compensation.retare_service,
+            compensation.retare_service,
             self._on_retare,
             callback_group=group,
         )
 
-    def _base_R_sensor(self, sensor_frame: str) -> np.ndarray | None:
+    def _gravity_frame_R_sensor(self, sensor_frame: str) -> np.ndarray | None:
         """
         :param sensor_frame: Frame the incoming wrench is expressed in.
-        :return: Rotation from the sensor to the gravity frame, or None while tf cannot
-            answer.
+        :return: Rotation from the sensor to the gravity frame at the latest available
+            time, or None while tf cannot answer.
         """
-        # The latest available transform: the wrist reorients slowly compared to the
-        # sensor rate, and asking for the latest avoids extrapolating while it moves.
         gravity_frame = self.sensor.compensation.gravity_frame
         if not self.tf_buffer.can_transform(gravity_frame, sensor_frame, Time()):
             self.get_logger().warn(
                 f"tf {gravity_frame} <- {sensor_frame} is not available yet",
-                throttle_duration_sec=2.0,
+                throttle_duration_sec=self.missing_transform_warning_period,
             )
             return None
         transform = self.tf_buffer.lookup_transform(gravity_frame, sensor_frame, Time())
-        rotation = transform.transform.rotation
-        return Quaternion(
-            x=rotation.x, y=rotation.y, z=rotation.z, w=rotation.w
+        return UnstampedQuaternionToSemDTConverter.convert(
+            transform.transform.rotation
         ).rotation_matrix.to_np()[:3, :3]
 
     def _on_message(self, message: WrenchStamped) -> None:
@@ -320,32 +376,22 @@ class WrenchCompensationNode(Node):
 
         :param message: The sensor's own reading.
         """
-        base_R_sensor = self._base_R_sensor(
+        gravity_frame_R_sensor = self._gravity_frame_R_sensor(
             message.header.frame_id or self.sensor.frame_name
         )
-        if base_R_sensor is None:
+        if gravity_frame_R_sensor is None:
             return
-        raw = Wrench(
-            force=np.array(
-                [message.wrench.force.x, message.wrench.force.y, message.wrench.force.z]
-            ),
-            torque=np.array(
-                [
-                    message.wrench.torque.x,
-                    message.wrench.torque.y,
-                    message.wrench.torque.z,
-                ]
-            ),
+        residual = self.compensator.load_compensated_residual(
+            WrenchStampedToSemDTConverter.convert(message), gravity_frame_R_sensor
         )
-        residual = self.compensator.without_load(raw, base_R_sensor)
 
         with self._lock:
-            if self._collecting and self.estimator.add(residual):
+            if self._collecting and self.estimator.add_residual(residual):
                 self._finish_retare()
 
         compensated = WrenchStamped()
         compensated.header = message.header
-        contact = self.compensator.contact_wrench(raw, base_R_sensor)
+        contact = self.compensator.contact_wrench(residual)
         (
             compensated.wrench.force.x,
             compensated.wrench.force.y,
@@ -358,46 +404,54 @@ class WrenchCompensationNode(Node):
         ) = map(float, contact.torque)
         self.publisher.publish(compensated)
 
-    def _on_retare(self, request: Trigger.Request, response: Trigger.Response):
+    def _on_retare(
+        self, request: Trigger.Request, response: Trigger.Response
+    ) -> Trigger.Response:
         """
-        Tare the sensor for this session: hold it still in free space, then call this.
+        Tare the sensor for this session from the readings that arrive next, which have
+        to be taken still and in free space. Blocks until the window fills or times out.
 
-        Blocks until the window fills or times out.
+        :param request: The request, which carries nothing.
+        :param response: The response to fill.
+        :return: The response, whose message is the :class:`RetareOutcome`.
         """
         with self._lock:
-            self.estimator.reset()
+            if self._collecting:
+                response.success = False
+                response.message = RetareOutcome.BUSY
+                return response
+            self.estimator.clear_window()
             self._retare_done.clear()
             self._collecting = True
-        if not self._retare_done.wait(self.retare_timeout):
-            with self._lock:
-                collected = self.estimator.collected
-                self._collecting = False
-            # The answer stays exactly the outcome, which the caller parses; how short the
-            # window fell only a reader of the log can act on.
-            self.get_logger().warn(
-                f"re-tare collected {collected} of {self.estimator.required_samples} readings in "
-                f"{self.retare_timeout} s: "
-                f"{self.sensor.compensation.uncompensated_topic_name} has to "
-                f"arrive at "
-                f"{self.estimator.required_samples / self.retare_timeout:.0f} Hz or faster, and only "
-                f"readings whose sensor frame tf can place are counted."
-            )
-            response.success = False
-            response.message = RetareOutcome.TIMED_OUT
+        self._retare_done.wait(self.retare_timeout)
+        with self._lock:
+            finished = self._retare_done.is_set()
+            collected = self.estimator.collected
+            self._collecting = False
+        if finished:
+            response.success = self._retare_outcome is RetareOutcome.APPLIED
+            response.message = self._retare_outcome
             return response
-        response.success = self._retare_outcome is RetareOutcome.APPLIED
-        response.message = self._retare_outcome
+        self.get_logger().warn(
+            f"re-tare collected {collected} of {self.estimator.required_samples} "
+            f"readings in {self.retare_timeout} s: "
+            f"{self.sensor.compensation.uncompensated_topic_name} has to arrive at "
+            f"{self.estimator.required_samples / self.retare_timeout:.0f} Hz or "
+            f"faster, and only readings whose sensor frame tf can place are counted."
+        )
+        response.success = False
+        response.message = RetareOutcome.TIMED_OUT
         return response
 
     def _finish_retare(self) -> None:
         """
         Apply the collected window.
 
-        Called while holding the lock.
+        Called while holding :attr:`_lock`.
         """
         self._collecting = False
-        result = self.estimator.result()
-        if result is None:
+        bias = self.estimator.mean_bias()
+        if bias is None:
             self._retare_outcome = RetareOutcome.MOVED
             self.get_logger().warn(
                 f"the forces spread by {self.estimator.force_spread:.2f} N over the "
@@ -410,51 +464,7 @@ class WrenchCompensationNode(Node):
                 f"spread belongs above it."
             )
         else:
-            self.compensator.bias = result
+            self.compensator.bias = bias
             self._retare_outcome = RetareOutcome.APPLIED
         self.get_logger().info(f"re-tare: {self._retare_outcome}")
         self._retare_done.set()
-
-
-# %% asking for a re-tare
-
-
-@dataclass
-class WrenchCompensationClient:
-    """
-    Asks the node that compensates a sensor to re-tare it.
-    """
-
-    node: Node
-    """
-    ROS node the request is made from.
-    """
-
-    service: str
-    """
-    Re-tare service of the node that compensates the sensor.
-    """
-
-    service_timeout: float = 5.0
-    """
-    How long to wait for the service to appear, in s.
-    """
-
-    def retare(self) -> None:
-        """
-        Tare the sensor, so that what it reads afterwards is contact alone.
-
-        The sensor has to hang free and be held still while this runs: the node refuses a
-        window it saw move.
-
-        :raises WrenchCompensationUnavailable: If nothing offers the service.
-        :raises ForceTorqueSensorNotTared: If the node refuses the window.
-        """
-        client = self.node.create_client(Trigger, self.service)
-        if not client.wait_for_service(timeout_sec=self.service_timeout):
-            raise WrenchCompensationUnavailable(service=self.service)
-        response = client.call(Trigger.Request())
-        if not response.success:
-            raise ForceTorqueSensorNotTared(
-                service=self.service, outcome=RetareOutcome(response.message)
-            )

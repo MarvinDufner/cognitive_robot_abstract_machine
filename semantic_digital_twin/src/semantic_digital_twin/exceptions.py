@@ -1879,27 +1879,6 @@ class InvalidScanPattern(UsageError):
 
 
 @dataclass
-class NoForceTorqueSensorForTipError(UsageError):
-    """
-    Raised when no force/torque sensor lies on the kinematic chain to a tip.
-    """
-
-    tip: KinematicStructureEntity
-    """
-    The tip whose kinematic chain carries no force/torque sensor.
-    """
-
-    def error_message(self) -> str:
-        return f"No ForceTorqueSensor lies on the kinematic chain to {self.tip.name}."
-
-    def suggest_correction(self) -> str:
-        return (
-            "Annotate a ForceTorqueSensor on a body between the world root and this "
-            "tip, so measurements at the tip can be attributed to a sensor."
-        )
-
-
-@dataclass
 class MissingWorldError(UsageError):
     """
     Raised when trying to access a world that is None, but a world is required for the

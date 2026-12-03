@@ -214,16 +214,13 @@ class MotionControl(TickingExecutorExtension):
         return combined_constraint_collection
 
 
-# %% recordings
+# %% inputs
 
 
 @dataclass
 class WorldStateInputSynchronization(TickingExecutorExtension):
     """
     Writes a loop's inputs into the world state before every tick.
-
-    For a loop that owns its inputs rather than reading them beside the statechart,
-    which is the case wherever a simulation stands in for a sensor.
     """
 
     inputs: WorldStateInputs
@@ -232,7 +229,14 @@ class WorldStateInputSynchronization(TickingExecutorExtension):
     """
 
     def before_tick(self, executor: StatechartExecutor) -> None:
+        """
+        Writes :attr:`inputs`, see
+        :meth:`~cramph.executor.ExecutorExtension.before_tick`.
+        """
         self.inputs.synchronize()
+
+
+# %% recordings
 
 
 @dataclass

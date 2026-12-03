@@ -355,8 +355,6 @@ class CartesianPositionTrajectory(CartesianTask):
     def tracked_point(self) -> Point3:
         """
         The point the tip is pulled towards, in the goal reference frame.
-
-        Subclasses may offset it, for instance to yield to a measured contact force.
         """
         return self.goal_reference_frame_P_current_target_point
 
@@ -495,8 +493,10 @@ class CartesianPositionTrajectory(CartesianTask):
 
         The observation follows from that distance, so it is one control cycle behind.
         """
+        # Where the tip would be without the offset it is deliberately held off by.
         goal_reference_frame_P_tip_np = (
             self._compiled_goal_reference_frame_P_tip.evaluate()
+            - self.offset_from_trajectory
         )
         self._update_trajectory_index(goal_reference_frame_P_tip_np)
         target_point = self._compute_target_point(goal_reference_frame_P_tip_np)
@@ -505,12 +505,7 @@ class CartesianPositionTrajectory(CartesianTask):
         )
         self.context.float_variable_data.set_value(
             self.remaining_distance,
-            # With the offset taken out, so that a tip deliberately held off the
-            # trajectory can still arrive at the end of it.
-            self._distance_left_from(
-                self.current_index,
-                goal_reference_frame_P_tip_np - self.offset_from_trajectory,
-            ),
+            self._distance_left_from(self.current_index, goal_reference_frame_P_tip_np),
         )
         return None
 

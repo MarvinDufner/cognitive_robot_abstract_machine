@@ -1,5 +1,14 @@
+"""
+Tests of the monitor that observes contact through a force/torque sensor.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
 import numpy as np
 import pytest
+from typing_extensions import Any
 
 from cramph.context import StatechartContext
 from cramph.data_types import ObservationStateValues
@@ -10,238 +19,256 @@ from giskardpy.motion_statechart.graph_node import EndMotion
 from giskardpy.motion_statechart.monitors.force_monitors import ContactForceReached
 from semantic_digital_twin.datastructures.wrench import Wrench
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
-from semantic_digital_twin.world import World
+from semantic_digital_twin.world_description.world_entity import Body
 
-TOOL_FRAME = "hand_gripper_tool_frame"
-THRESHOLD = 2.0
-
-
-# %% helpers
+# %% a monitor on the HSR's hand
 
 
-def build_monitor(world, **arguments):
+@dataclass
+class MonitorUnderTest:
     """
-    Compile a chart holding one contact monitor and return it with its context.
+    A contact monitor compiled for the HSR's hand, with the sensor it reads.
     """
+
+    monitor: ContactForceReached
+    """
+    The monitor.
+    """
+
+    @property
+    def sensor(self) -> ForceTorqueSensor:
+        """
+        The sensor the monitor reads.
+        """
+        return ForceTorqueSensor.measuring_sensor(self.monitor.tip_link)
+
+    @property
+    def touching(self) -> np.ndarray:
+        """
+        A force twice the contact threshold, pushing up against the hand.
+        """
+        return np.array([0.0, 0.0, -2.0 * self.monitor.contact_threshold])
+
+    def push(self, force: np.ndarray, readings: int) -> ObservationStateValues:
+        """
+        Feed the same force through the monitor a number of times.
+
+        :param force: The force each reading carries.
+        :param readings: How many readings to feed, at least one.
+        :return: What it observed on the last of them.
+        """
+        observation = ObservationStateValues.UNKNOWN
+        for _ in range(readings):
+            self.sensor.write_wrench(Wrench(force=force, torque=np.zeros(3)))
+            observation = self.monitor.on_tick()
+        return observation
+
+    def tick(self, ticks: int) -> ObservationStateValues:
+        """
+        Run the monitor without the sensor publishing anything new.
+
+        :param ticks: How many ticks to run, at least one.
+        :return: What it observed on the last tick.
+        """
+        observation = ObservationStateValues.UNKNOWN
+        for _ in range(ticks):
+            observation = self.monitor.on_tick()
+        return observation
+
+
+def build_monitor(tool_frame: Body, **arguments: Any) -> MonitorUnderTest:
+    """
+    Compile a chart holding one contact monitor.
+
+    :param tool_frame: The link whose contact is watched.
+    :param arguments: Further fields of the monitor.
+    :return: The compiled monitor.
+    """
+    world = tool_frame._world
     executor = StatechartExecutor(
         context=StatechartContext(world=world), extensions=[MotionControl()]
     )
     chart = Statechart(context=executor.context)
     chart.add_node(
-        monitor := ContactForceReached(
-            name="contact",
-            tip_link=world.get_body_by_name(TOOL_FRAME),
-            threshold=THRESHOLD,
-            **arguments,
-        )
+        monitor := ContactForceReached(name="contact", tip_link=tool_frame, **arguments)
     )
     chart.add_node(EndMotion.when_true(monitor))
     executor.compile(statechart=chart)
-    return monitor, executor.context
-
-
-def sensor_of(world) -> ForceTorqueSensor:
-    return ForceTorqueSensor.for_tip(world, world.get_body_by_name(TOOL_FRAME))
-
-
-def push(
-    monitor: ContactForceReached,
-    context: StatechartContext,
-    world: World,
-    force: np.ndarray,
-    readings: int,
-) -> ObservationStateValues:
-    """
-    Feed the same force through the monitor a number of times.
-
-    :return: What it observed on the last of them.
-    """
-    for _ in range(readings):
-        sensor_of(world).write_wrench(Wrench(force=force, torque=np.zeros(3)))
-        observation = monitor.on_tick()
-    return observation
+    return MonitorUnderTest(monitor=monitor)
 
 
 # %% observing contact
 
 
-def test_an_unread_sensor_is_not_yet_out_of_contact(hsr_world_copy):
+def test_the_threshold_defaults_to_the_sensors_own(hsr_tool_frame: Body) -> None:
     """
-    Before the first reading the wrench is unknown, not zero, so reporting no contact
-    would let a descent that never started count as finished.
+    Without a threshold of its own the monitor uses the sensor's contact threshold.
     """
-    monitor, context = build_monitor(hsr_world_copy)
+    under_test = build_monitor(hsr_tool_frame)
 
-    assert monitor.on_tick() is ObservationStateValues.UNKNOWN
+    assert under_test.monitor.contact_threshold == under_test.sensor.contact_threshold
 
 
-def test_a_sensor_measuring_nothing_reports_no_contact(hsr_world_copy):
-    monitor, context = build_monitor(hsr_world_copy)
-    sensor_of(hsr_world_copy).write_wrench(
-        Wrench(force=np.zeros(3), torque=np.zeros(3))
-    )
+def test_an_unread_sensor_is_not_yet_out_of_contact(hsr_tool_frame: Body) -> None:
+    """
+    Before the first reading the observation is unknown.
+    """
+    under_test = build_monitor(hsr_tool_frame)
 
-    assert monitor.on_tick() is ObservationStateValues.FALSE
+    assert under_test.monitor.on_tick() is ObservationStateValues.UNKNOWN
+
+
+def test_a_sensor_measuring_nothing_reports_no_contact(hsr_tool_frame: Body) -> None:
+    """
+    A reading of zero is no contact.
+    """
+    under_test = build_monitor(hsr_tool_frame)
+
+    assert under_test.push(np.zeros(3), 1) is ObservationStateValues.FALSE
 
 
 @pytest.mark.parametrize("axis", range(3))
-def test_contact_is_reported_whichever_way_the_surface_pushes(hsr_world_copy, axis):
+def test_contact_is_reported_whichever_way_the_surface_pushes(
+    hsr_tool_frame: Body, axis: int
+) -> None:
     """
-    The tool meets a surface at whatever angle it is held, so only the magnitude counts.
+    Only the magnitude of the force counts.
     """
-    monitor, context = build_monitor(hsr_world_copy)
+    under_test = build_monitor(hsr_tool_frame)
     force = np.zeros(3)
-    force[axis] = -2.0 * THRESHOLD
+    force[axis] = -2.0 * under_test.monitor.contact_threshold
 
-    observed = push(
-        monitor, context, hsr_world_copy, force, monitor.confirming_readings
-    )
+    observed = under_test.push(force, under_test.monitor.confirming_readings)
 
     assert observed is ObservationStateValues.TRUE
 
 
-def test_a_touch_below_the_threshold_is_not_contact_yet(hsr_world_copy):
+def test_a_touch_below_the_threshold_is_not_contact_yet(hsr_tool_frame: Body) -> None:
     """
-    The threshold is what separates contact from the noise of carrying the tool.
+    A force below the threshold is no contact.
     """
-    monitor, context = build_monitor(hsr_world_copy)
+    under_test = build_monitor(hsr_tool_frame)
+    below = np.array([0.0, 0.0, 0.5 * under_test.monitor.contact_threshold])
 
-    sensor_of(hsr_world_copy).write_wrench(
-        Wrench(force=np.array([0.0, 0.0, 0.5 * THRESHOLD]), torque=np.zeros(3))
-    )
-
-    assert monitor.on_tick() is ObservationStateValues.FALSE
+    assert under_test.push(below, 1) is ObservationStateValues.FALSE
 
 
-def test_the_torque_of_a_carried_tool_is_not_mistaken_for_contact(hsr_world_copy):
+def test_the_torque_of_a_carried_tool_is_not_mistaken_for_contact(
+    hsr_tool_frame: Body,
+) -> None:
     """
-    A tool hanging off the sensor loads it in torque without touching anything.
+    Torque alone is no contact.
     """
-    monitor, context = build_monitor(hsr_world_copy)
+    under_test = build_monitor(hsr_tool_frame)
+    under_test.sensor.write_wrench(Wrench(force=np.zeros(3), torque=np.ones(3) * 10.0))
 
-    sensor_of(hsr_world_copy).write_wrench(
-        Wrench(force=np.zeros(3), torque=np.ones(3) * 10.0)
-    )
-
-    assert monitor.on_tick() is ObservationStateValues.FALSE
+    assert under_test.monitor.on_tick() is ObservationStateValues.FALSE
 
 
 # %% contact, unlike a spike, stays
 
 
-def test_one_reading_above_the_threshold_is_not_contact(hsr_world_copy):
+def test_one_reading_above_the_threshold_is_not_contact(hsr_tool_frame: Body) -> None:
     """
-    A sensor's data path produces isolated spikes many times the force a tool touches
-    down with, and acting on one ends a descent in mid-air.
+    A single spike, however large, does not confirm contact.
     """
-    monitor, context = build_monitor(hsr_world_copy)
+    under_test = build_monitor(hsr_tool_frame)
+    spike = np.array([0.0, 0.0, -50.0 * under_test.monitor.contact_threshold])
 
-    observed = push(
-        monitor, context, hsr_world_copy, np.array([0.0, 0.0, -50.0 * THRESHOLD]), 1
-    )
+    observed = under_test.push(spike, 1)
 
-    assert monitor.confirming_readings > 1
+    assert under_test.monitor.confirming_readings > 1
     assert observed is ObservationStateValues.FALSE
 
 
-def test_contact_is_reported_once_the_readings_keep_coming(hsr_world_copy):
-    monitor, context = build_monitor(hsr_world_copy)
-    touching = np.array([0.0, 0.0, -2.0 * THRESHOLD])
+def test_contact_is_reported_once_the_readings_keep_coming(
+    hsr_tool_frame: Body,
+) -> None:
+    """
+    The confirming reading turns the observation true.
+    """
+    under_test = build_monitor(hsr_tool_frame)
 
-    before_the_last = push(
-        monitor, context, hsr_world_copy, touching, monitor.confirming_readings - 1
+    before_the_last = under_test.push(
+        under_test.touching, under_test.monitor.confirming_readings - 1
     )
-    confirming = push(monitor, context, hsr_world_copy, touching, 1)
+    confirming = under_test.push(under_test.touching, 1)
 
     assert before_the_last is ObservationStateValues.FALSE
     assert confirming is ObservationStateValues.TRUE
 
 
-def test_a_reading_of_nothing_in_between_starts_the_count_over(hsr_world_copy):
+def test_a_reading_of_nothing_in_between_starts_the_count_over(
+    hsr_tool_frame: Body,
+) -> None:
     """
-    Spikes are isolated, so what separates them from contact is that the readings in
-    between are back below the threshold.
+    A reading below the threshold restarts the count.
     """
-    monitor, context = build_monitor(hsr_world_copy)
-    touching = np.array([0.0, 0.0, -2.0 * THRESHOLD])
+    under_test = build_monitor(hsr_tool_frame)
+    observed = ObservationStateValues.UNKNOWN
 
-    for _ in range(monitor.confirming_readings):
-        push(monitor, context, hsr_world_copy, touching, 1)
-        observed = push(monitor, context, hsr_world_copy, np.zeros(3), 1)
+    for _ in range(under_test.monitor.confirming_readings):
+        under_test.push(under_test.touching, 1)
+        observed = under_test.push(np.zeros(3), 1)
 
     assert observed is ObservationStateValues.FALSE
-    assert monitor._readings_above_threshold == 0
+    assert under_test.monitor._readings_above_threshold == 0
 
 
-def test_a_monitor_asked_for_one_reading_reports_it_at_once(hsr_world_copy):
+def test_a_monitor_asked_for_one_reading_reports_it_at_once(
+    hsr_tool_frame: Body,
+) -> None:
     """
-    A sensor whose readings are already filtered needs no confirmation, and waiting for
-    one would only add the delay back.
+    With one confirming reading the first reading above the threshold is contact.
     """
-    monitor, context = build_monitor(hsr_world_copy, confirming_readings=1)
+    under_test = build_monitor(hsr_tool_frame, confirming_readings=1)
 
-    observed = push(
-        monitor, context, hsr_world_copy, np.array([0.0, 0.0, -2.0 * THRESHOLD]), 1
-    )
-
-    assert observed is ObservationStateValues.TRUE
+    assert under_test.push(under_test.touching, 1) is ObservationStateValues.TRUE
 
 
-def test_a_reset_monitor_waits_for_the_whole_count_again(hsr_world_copy):
+def test_a_reset_monitor_waits_for_the_whole_count_again(hsr_tool_frame: Body) -> None:
     """
-    The node is reset to be run again, and a count left standing would let the next
-    descent finish on its first spike.
+    A reset forgets the observation and the readings counted so far.
     """
-    monitor, context = build_monitor(hsr_world_copy)
-    touching = np.array([0.0, 0.0, -2.0 * THRESHOLD])
-    push(monitor, context, hsr_world_copy, touching, monitor.confirming_readings - 1)
+    under_test = build_monitor(hsr_tool_frame)
+    under_test.push(under_test.touching, under_test.monitor.confirming_readings - 1)
 
-    monitor.on_reset()
-    observed = push(monitor, context, hsr_world_copy, touching, 1)
+    under_test.monitor.on_reset()
 
-    assert observed is ObservationStateValues.FALSE
+    assert under_test.monitor.on_tick() is ObservationStateValues.UNKNOWN
+    assert under_test.push(under_test.touching, 1) is ObservationStateValues.FALSE
 
 
 # %% a reading confirms, a control cycle does not
 
 
-def tick(
-    monitor: ContactForceReached, context: StatechartContext, ticks: int
-) -> ObservationStateValues:
+def test_one_reading_is_not_confirmed_by_further_control_cycles(
+    hsr_tool_frame: Body,
+) -> None:
     """
-    Run the monitor without the sensor publishing anything new.
-
-    :return: What it observed on the last tick.
+    Ticks without a new reading do not advance the count.
     """
-    for _ in range(ticks):
-        observation = monitor.on_tick()
-    return observation
+    under_test = build_monitor(hsr_tool_frame)
+    spike = np.array([0.0, 0.0, -50.0 * under_test.monitor.contact_threshold])
 
-
-def test_one_reading_is_not_confirmed_by_further_control_cycles(hsr_world_copy):
-    """
-    The control loop runs faster than some sensors publish, so a spike would confirm
-    itself if the count advanced per cycle rather than per reading.
-    """
-    monitor, context = build_monitor(hsr_world_copy)
-
-    push(monitor, context, hsr_world_copy, np.array([0.0, 0.0, -50.0 * THRESHOLD]), 1)
-    observed = tick(monitor, context, monitor.confirming_readings)
+    under_test.push(spike, 1)
+    observed = under_test.tick(under_test.monitor.confirming_readings)
 
     assert observed is ObservationStateValues.FALSE
 
 
-def test_a_cycle_without_a_new_reading_keeps_the_last_observation(hsr_world_copy):
+def test_a_cycle_without_a_new_reading_keeps_the_last_observation(
+    hsr_tool_frame: Body,
+) -> None:
     """
-    Contact already confirmed stays confirmed while the next reading is on its way.
+    Confirmed contact stays confirmed while the next reading is on its way.
     """
-    monitor, context = build_monitor(hsr_world_copy)
-    touching = np.array([0.0, 0.0, -2.0 * THRESHOLD])
+    under_test = build_monitor(hsr_tool_frame)
 
-    confirmed = push(
-        monitor, context, hsr_world_copy, touching, monitor.confirming_readings
+    confirmed = under_test.push(
+        under_test.touching, under_test.monitor.confirming_readings
     )
-    held = tick(monitor, context, 3)
+    held = under_test.tick(3)
 
     assert confirmed is ObservationStateValues.TRUE
     assert held is ObservationStateValues.TRUE

@@ -18,7 +18,7 @@ from coraplex.robot_plans.actions.composite.tool_paths import (
     build_cutting_path,
     build_surface_path,
     clamp_to_cylinder_xy,
-    planar_raster_xy,
+    Raster,
     ramp,
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
@@ -219,69 +219,79 @@ def test_surface_path_stays_inside_xy_bounds(box_body):
 # %% changing lanes without stopping
 
 
-def test_a_raster_turns_between_its_lanes_instead_of_reversing():
+@pytest.fixture
+def raster() -> Raster:
     """
-    A lane change that reverses the tool across one waypoint asks it to stop dead, which
-    is where a pressing tool loses the surface.
+    :return: A raster of five lanes over a rectangle wider than high.
     """
-    lanes = 5
-    width, height = 0.3, 0.2
-    points = np.array(
-        [
-            planar_raster_xy(tau, width=width, height=height, lanes=lanes)
-            for tau in np.linspace(0.0, 1.0, 2001)
-        ]
-    )
-    steps = np.diff(points[:, :2], axis=0)
-
-    # A reversal shows up as a step much longer than the rest, and as a heading that
-    # flips by 180 degrees between two steps.
-    assert np.ptp(np.linalg.norm(steps, axis=1)) < 0.2 * np.median(
-        np.linalg.norm(steps, axis=1)
-    )
-    headings = np.arctan2(steps[:, 1], steps[:, 0])
-    turned = np.abs(np.diff(np.unwrap(headings)))
-    assert np.max(turned) < np.radians(10.0)
+    return Raster(width=0.3, height=0.2, lanes=5)
 
 
-def test_a_raster_covers_its_rectangle_and_turns_just_outside_it():
+def sampled_points(raster: Raster, samples: int = 2001) -> np.ndarray:
     """
-    Lanes that stopped short of the rectangle to make room for their turns would leave a
-    strip unwiped at either end of every lane.
+    :param raster: The raster to sample.
+    :param samples: How many evenly spaced points to take.
+    :return: The sampled points, as rows.
     """
-    lanes = 5
-    width, height = 0.3, 0.2
-    turn_radius = 0.5 * height / (lanes - 1)
-    points = np.array(
-        [
-            planar_raster_xy(tau, width=width, height=height, lanes=lanes)
-            for tau in np.linspace(0.0, 1.0, 2001)
-        ]
+    return np.array([raster.point_at(tau) for tau in np.linspace(0.0, 1.0, samples)])
+
+
+def test_a_raster_turns_between_its_lanes_instead_of_reversing(raster: Raster) -> None:
+    """
+    The scan advances by equal steps and never turns sharply, so a lane change is a turn
+    rather than a reversal on the spot.
+    """
+    points = sampled_points(raster)
+    steps = np.linalg.norm(np.diff(points[:, :2], axis=0), axis=1)
+    total_length = (
+        raster.lane_count * raster.lane_length
+        + (raster.lane_count - 1) * raster.turn_length
     )
 
-    # Sampled, so the apex of a turn falls between two samples.
-    assert np.max(np.abs(points[:, 0])) <= 0.5 * width + turn_radius
-    assert np.max(np.abs(points[:, 1])) <= 0.5 * height
-    assert np.ptp(points[:, 0]) == pytest.approx(width + 2.0 * turn_radius, abs=1e-3)
-    assert np.ptp(points[:, 1]) == pytest.approx(height, abs=1e-4)
-    for lane_y in -0.5 * height + height * np.arange(lanes) / (lanes - 1):
+    np.testing.assert_allclose(steps, total_length / (len(points) - 1), rtol=1e-3)
+    headings = np.arctan2(*np.diff(points[:, :2], axis=0)[:, ::-1].T)
+    assert np.max(np.abs(np.diff(np.unwrap(headings)))) < np.radians(10.0)
+
+
+def test_a_raster_covers_its_rectangle_without_leaving_it(raster: Raster) -> None:
+    """
+    The lanes and their turns together span the rectangle exactly.
+    """
+    points = sampled_points(raster)
+    # Sampled, so the apex of a turn may fall between two samples.
+    step = np.max(np.linalg.norm(np.diff(points, axis=0), axis=1))
+
+    assert np.max(np.abs(points[:, 0])) <= 0.5 * raster.width + 1e-12
+    assert np.max(np.abs(points[:, 1])) <= 0.5 * raster.height + 1e-12
+    assert np.ptp(points[:, 0]) == pytest.approx(raster.width, abs=step)
+    assert np.ptp(points[:, 1]) == pytest.approx(raster.height)
+    for lane in range(raster.lane_count):
+        lane_y = -0.5 * raster.height + lane * raster.lane_spacing
         on_the_lane = points[np.abs(points[:, 1] - lane_y) < 1e-9]
-        assert np.ptp(on_the_lane[:, 0]) == pytest.approx(width, abs=1e-3)
+        # A lane may lose a sample at either end to the turns joining it.
+        assert np.ptp(on_the_lane[:, 0]) == pytest.approx(
+            raster.lane_length, abs=2.0 * step
+        )
 
 
-def test_a_raster_visits_every_lane():
-    lanes = 5
-    height = 0.2
-    points = np.array(
-        [
-            planar_raster_xy(tau, width=0.3, height=height, lanes=lanes)
-            for tau in np.linspace(0.0, 1.0, 2001)
-        ]
-    )
+def test_a_raster_of_no_height_runs_along_one_line() -> None:
+    """
+    Without height every lane lies on the same line, without turns between them.
+    """
+    raster = Raster(width=0.3, height=0.0, lanes=3)
 
-    expected = -0.5 * height + height * np.arange(lanes) / (lanes - 1)
-    for lane_y in expected:
-        assert np.min(np.abs(points[:, 1] - lane_y)) < 1e-6
+    points = sampled_points(raster)
+
+    np.testing.assert_array_equal(points[:, 1], np.zeros(len(points)))
+    assert raster.turn_length == 0.0
+    assert np.ptp(points[:, 0]) == pytest.approx(raster.width)
+
+
+def test_a_raster_lays_at_least_two_lanes() -> None:
+    """
+    Fewer than two lanes are laid as two.
+    """
+    assert Raster(width=0.3, height=0.2, lanes=1).lane_count == 2
 
 
 def test_clamp_to_cylinder_xy_clamps_radius_and_height():

@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
 """
-Offline validation of the force/torque load compensation against a recorded bag.
-
-Replays the raw wrench and the transforms from a bag, reconstructs the sensor
-orientation per sample, runs the reading through
+Offline check of the force/torque load compensation against a recorded bag: replays the
+raw wrench and the transforms, compensates each settled sample with
 :class:`~giskardpy.ros2_tools.wrench_compensation_node.WrenchGravityCompensator`, and
-checks that the compensated wrench on the settled samples collapses to the noise floor
-of the identification. This exercises the live node's arithmetic on real data with no
-robot attached.
+checks that what is left is noise.
 
 Usage::
 
-    python3 validate_wrench_compensation.py [BAG_DIRECTORY]
+    python3 validate_wrench_compensation.py BAG_DIRECTORY
 """
 
 from __future__ import annotations
@@ -19,20 +15,33 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import Path
 
 import numpy as np
 import rosbag2_py
+from geometry_msgs.msg import TransformStamped
 from rclpy.serialization import deserialize_message
+from rclpy.time import Time
 from rosidl_runtime_py.utilities import get_message
+
 from giskardpy.ros2_tools.exceptions import NoTransformChainInBagError
 from giskardpy.ros2_tools.wrench_compensation_node import WrenchGravityCompensator
+from semantic_digital_twin.adapters.ros.ros2_to_semdt_converters import (
+    UnstampedQuaternionToSemDTConverter,
+    WrenchStampedToSemDTConverter,
+)
 from semantic_digital_twin.datastructures.wrench import Wrench
 from semantic_digital_twin.robots.hsrb import HSRBWristForceTorqueSensor
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
-from semantic_digital_twin.spatial_types import Quaternion
 
-Rotation = np.ndarray
+# %% what a bag holds
+
+
+class BagStorage(StrEnum):
+    """
+    The storage formats a bag is read with.
+    """
+
+    MCAP = "mcap"
 
 
 class TransformTopic(StrEnum):
@@ -42,24 +51,6 @@ class TransformTopic(StrEnum):
 
     MOVING = "/tf"
     STATIC = "/tf_static"
-
-
-def seconds(stamp) -> float:
-    """
-    :param stamp: A ROS message time stamp.
-    :return: The stamp in seconds.
-    """
-    return stamp.sec + stamp.nanosec * 1e-9
-
-
-def rotation_of(rotation) -> Rotation:
-    """
-    :param rotation: A ROS quaternion message.
-    :return: The rotation it describes.
-    """
-    return Quaternion(
-        x=rotation.x, y=rotation.y, z=rotation.z, w=rotation.w
-    ).rotation_matrix.to_np()[:3, :3]
 
 
 @dataclass(frozen=True)
@@ -90,7 +81,7 @@ class SampledRotation:
     When it was recorded, in seconds.
     """
 
-    rotation: Rotation
+    rotation: np.ndarray
     """
     The rotation itself.
     """
@@ -124,12 +115,12 @@ class RecordedTransforms:
     Rotations over time, per parent and child frame.
     """
 
-    static: dict[TransformKey, Rotation] = field(default_factory=dict)
+    static: dict[TransformKey, np.ndarray] = field(default_factory=dict)
     """
     Rotations that hold for the whole recording, per parent and child frame.
     """
 
-    def add(self, topic: str, transform) -> None:
+    def add_transform(self, topic: str, transform: TransformStamped) -> None:
         """
         :param topic: The transform topic the message arrived on.
         :param transform: One transform of that message.
@@ -137,15 +128,20 @@ class RecordedTransforms:
         key = TransformKey(
             parent=transform.header.frame_id, child=transform.child_frame_id
         )
-        rotation = rotation_of(transform.transform.rotation)
+        rotation = UnstampedQuaternionToSemDTConverter.convert(
+            transform.transform.rotation
+        ).rotation_matrix.to_np()[:3, :3]
         if topic == TransformTopic.STATIC:
             self.static[key] = rotation
             return
         self.moving.setdefault(key, []).append(
-            SampledRotation(time=seconds(transform.header.stamp), rotation=rotation)
+            SampledRotation(
+                time=Time.from_msg(transform.header.stamp).nanoseconds * 1e-9,
+                rotation=rotation,
+            )
         )
 
-    def chain(self, tip: str, root: str) -> list[str]:
+    def frames_between(self, tip: str, root: str) -> list[str]:
         """
         :param tip: The frame to start at.
         :param root: The frame to end at.
@@ -161,9 +157,10 @@ class RecordedTransforms:
             path.append(current)
         return path
 
-    def rotation_along(self, path: list[str], time: float) -> Rotation:
+    def rotation_along(self, path: list[str], time: float) -> np.ndarray:
         """
-        :param path: The frames from the tip up to the root, as :meth:`chain` returns.
+        :param path: The frames from the tip up to the root, as :meth:`frames_between`
+            returns.
         :param time: When the rotation is wanted, in seconds.
         :return: The rotation from the first frame of the path to the last, at the
             recorded sample nearest that time.
@@ -179,6 +176,43 @@ class RecordedTransforms:
                 edge = series[int(np.argmin(np.abs(times - time)))].rotation
             rotation = edge @ rotation
         return rotation
+
+
+@dataclass
+class RecordedBag:
+    """
+    What a bag recorded of one sensor.
+    """
+
+    wrenches: list[StampedWrench]
+    """
+    The sensor's raw readings, in the order they were taken.
+    """
+
+    transforms: RecordedTransforms
+    """
+    The transforms recorded alongside them.
+    """
+
+
+@dataclass
+class Residuals:
+    """
+    What the compensation left of the settled samples, one row per sample.
+    """
+
+    forces: np.ndarray
+    """
+    The compensated forces, in N.
+    """
+
+    torques: np.ndarray
+    """
+    The compensated torques, in N m.
+    """
+
+
+# %% checking the compensation
 
 
 @dataclass
@@ -209,14 +243,14 @@ class CompensationCheck:
     Torque residual a correct compensation stays under, in N m.
     """
 
-    def read_bag(self, bag_directory: str):
+    def read_bag(self, bag_directory: str) -> RecordedBag:
         """
         :param bag_directory: Directory of the recorded bag.
-        :return: The wrench samples and the transforms recorded alongside them.
+        :return: The sensor's readings and the transforms recorded alongside them.
         """
         reader = rosbag2_py.SequentialReader()
         reader.open(
-            rosbag2_py.StorageOptions(uri=bag_directory, storage_id="mcap"),
+            rosbag2_py.StorageOptions(uri=bag_directory, storage_id=BagStorage.MCAP),
             rosbag2_py.ConverterOptions("", ""),
         )
         message_type = {
@@ -230,44 +264,43 @@ class CompensationCheck:
             topic, data, _ = reader.read_next()
             message = deserialize_message(data, message_type[topic])
             if topic == self.sensor.compensation.uncompensated_topic_name:
-                force, torque = message.wrench.force, message.wrench.torque
                 wrenches.append(
                     StampedWrench(
-                        time=seconds(message.header.stamp),
-                        wrench=Wrench(
-                            force=np.array([force.x, force.y, force.z]),
-                            torque=np.array([torque.x, torque.y, torque.z]),
-                        ),
+                        time=Time.from_msg(message.header.stamp).nanoseconds * 1e-9,
+                        wrench=WrenchStampedToSemDTConverter.convert(message),
                     )
                 )
             elif topic in tuple(TransformTopic):
                 for transform in message.transforms:
-                    transforms.add(topic, transform)
+                    transforms.add_transform(topic, transform)
         for series in transforms.moving.values():
             series.sort(key=lambda sample: sample.time)
-        return wrenches, transforms
+        return RecordedBag(wrenches=wrenches, transforms=transforms)
 
-    def settled_residuals(self, wrenches, transforms, path):
+    def settled_residuals(self, bag: RecordedBag, path: list[str]) -> Residuals:
         """
-        :param wrenches: The recorded raw readings.
-        :param transforms: The transforms recorded alongside them.
+        :param bag: The recorded readings and transforms.
         :param path: The frames from the sensor up to the gravity frame.
         :return: The compensated force and torque of the samples the sensor held still
             for.
         """
         compensator = WrenchGravityCompensator(load=self.sensor.compensation.load)
         forces, torques, previous_gravity = [], [], None
-        for sample in wrenches:
-            base_R_sensor = transforms.rotation_along(path, sample.time)
-            gravity = compensator.gravity_in_sensor(base_R_sensor)
+        for sample in bag.wrenches:
+            gravity_frame_R_sensor = bag.transforms.rotation_along(path, sample.time)
+            gravity = compensator.gravity_in_sensor(gravity_frame_R_sensor)
             if previous_gravity is not None and self._swung(gravity, previous_gravity):
                 previous_gravity = gravity
                 continue
             previous_gravity = gravity
-            contact = compensator.contact_wrench(sample.wrench, base_R_sensor)
+            contact = compensator.contact_wrench(
+                compensator.load_compensated_residual(
+                    sample.wrench, gravity_frame_R_sensor
+                )
+            )
             forces.append(contact.force)
             torques.append(contact.torque)
-        return np.array(forces), np.array(torques)
+        return Residuals(forces=np.array(forces), torques=np.array(torques))
 
     def _swung(self, gravity: np.ndarray, previous: np.ndarray) -> bool:
         """
@@ -280,22 +313,22 @@ class CompensationCheck:
         )
         return alignment < self.settled_gravity_alignment
 
-    def run(self, bag_directory: str) -> int:
+    def report_compensation_residual(self, bag_directory: str) -> int:
         """
         :param bag_directory: Directory of the recorded bag.
         :return: Zero if what the compensation leaves is noise, one otherwise.
         """
-        wrenches, transforms = self.read_bag(bag_directory)
-        path = transforms.chain(
+        bag = self.read_bag(bag_directory)
+        path = bag.transforms.frames_between(
             self.sensor.frame_name, self.sensor.compensation.gravity_frame
         )
-        print(f"loaded {len(wrenches)} wrench samples")
+        print(f"loaded {len(bag.wrenches)} wrench samples")
         print("transform chain:", " <- ".join(path))
 
-        forces, torques = self.settled_residuals(wrenches, transforms, path)
-        force_residual = float(np.sqrt((forces**2).mean()))
-        torque_residual = float(np.sqrt((torques**2).mean()))
-        print(f"\nsettled samples: {len(forces)}")
+        residuals = self.settled_residuals(bag, path)
+        force_residual = float(np.sqrt((residuals.forces**2).mean()))
+        torque_residual = float(np.sqrt((residuals.torques**2).mean()))
+        print(f"\nsettled samples: {len(residuals.forces)}")
         print(
             f"compensated force  RMS = {force_residual:.4f} N  "
             f"(target < {self.passing_force_root_mean_square})"
@@ -313,6 +346,11 @@ class CompensationCheck:
         return 0 if passed else 1
 
 
+# %% entry point
+
 if __name__ == "__main__":
-    bag = sys.argv[1] if len(sys.argv) > 1 else str(Path.home() / "suturo/tf_ft_bag_BA")
-    sys.exit(CompensationCheck(sensor=HSRBWristForceTorqueSensor).run(bag))
+    sys.exit(
+        CompensationCheck(
+            sensor=HSRBWristForceTorqueSensor
+        ).report_compensation_residual(sys.argv[1])
+    )

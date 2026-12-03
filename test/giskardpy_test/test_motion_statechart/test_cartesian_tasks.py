@@ -2693,12 +2693,10 @@ class TestDebugExpressions:
 
 def test_the_trajectory_still_tracks_when_a_later_node_registers_a_variable(
     cylinder_bot_world: World,
-):
+) -> None:
     """
-    Registering a float variable replaces the array that holds them.
-
-    A task that had bound itself to the old array would keep reading it, and its
-    tracking would freeze where it stood.
+    A float variable registered after the trajectory was compiled does not freeze its
+    tracking: it still reaches the end of the trajectory.
     """
     tip = cylinder_bot_world.get_kinematic_structure_entity_by_name("bot")
     executor = StatechartExecutor(
@@ -2727,7 +2725,99 @@ def test_the_trajectory_still_tracks_when_a_later_node_registers_a_variable(
     for _ in range(200):
         executor.tick()
 
-    assert trajectory.current_index > 0
+    assert trajectory.current_index == len(trajectory.goal_points) - 1
+
+
+# %% a tip held off the trajectory
+
+
+@dataclass(eq=False, repr=False)
+class TrajectoryHeldOffAlongItself(CartesianPositionTrajectory):
+    """
+    A trajectory that holds its tip a fixed offset off the trajectory.
+    """
+
+    offset: np.ndarray = field(kw_only=True)
+    """
+    How far the tip is held off the trajectory, in the goal reference frame, in m.
+    """
+
+    @property
+    def tracked_point(self) -> Point3:
+        """
+        The target point moved by :attr:`offset`, see
+        :attr:`CartesianPositionTrajectory.tracked_point`.
+        """
+        return self.goal_reference_frame_P_current_target_point + Vector3(
+            *self.offset, reference_frame=self.goal_reference_frame
+        )
+
+    @property
+    def offset_from_trajectory(self) -> np.ndarray:
+        """
+        :attr:`offset`, see :attr:`CartesianPositionTrajectory.offset_from_trajectory`.
+        """
+        return self.offset
+
+
+def test_a_tip_held_off_the_trajectory_is_tracked_like_one_on_it(
+    cylinder_bot_world: World,
+) -> None:
+    """
+    A tip held ahead along the trajectory is pulled towards the same target, offset, as
+    a tip standing on the trajectory where the offset is taken out.
+    """
+    tip = cylinder_bot_world.get_kinematic_structure_entity_by_name("bot")
+    root = cylinder_bot_world.root
+    offset = np.array([0.15, 0.0, 0.0])
+    where_the_tip_is = cylinder_bot_world.compute_forward_kinematics_np(root, tip)[
+        :3, 3
+    ]
+    executor = StatechartExecutor(
+        context=StatechartContext(world=cylinder_bot_world),
+        extensions=[MotionControl()],
+    )
+    motion_statechart = Statechart(context=executor.context)
+
+    def straight_line(start: np.ndarray) -> list[Point3]:
+        """
+        :return: Ten points a decimetre apart along x, from ``start``.
+        """
+        return [
+            Point3(*(start + [0.1 * step, 0.0, 0.0]), reference_frame=root)
+            for step in range(10)
+        ]
+
+    motion_statechart.add_node(
+        held_off := TrajectoryHeldOffAlongItself(
+            root_link=root,
+            tip_link=tip,
+            goal_points=straight_line(where_the_tip_is - offset),
+            maximum_skip_ahead=3,
+            offset=offset,
+        )
+    )
+    motion_statechart.add_node(
+        on_it := CartesianPositionTrajectory(
+            root_link=root,
+            tip_link=tip,
+            goal_points=straight_line(where_the_tip_is),
+            maximum_skip_ahead=3,
+        )
+    )
+    motion_statechart.add_node(EndMotion.when_true(on_it))
+    executor.compile(statechart=motion_statechart)
+
+    held_off.on_tick()
+    on_it.on_tick()
+
+    assert held_off.current_index == on_it.current_index
+    np.testing.assert_allclose(
+        held_off.goal_reference_frame_P_current_target_point.evaluate()[:3].flatten()
+        + offset,
+        on_it.goal_reference_frame_P_current_target_point.evaluate()[:3].flatten(),
+        atol=1e-12,
+    )
 
 
 # %% two links a distance apart along an axis

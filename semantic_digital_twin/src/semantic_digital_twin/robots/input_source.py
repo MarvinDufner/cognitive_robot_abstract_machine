@@ -81,6 +81,6 @@ class WrenchSource(InputSource, ABC):
 @dataclass
 class SimulatedWrenchSource(WrenchSource):
     """
-    A source that leaves the reading to whatever acts on the world: a simulation
-    resolving the contact, a model of the surface, or a test writing it directly.
+    A source that reads nothing itself, leaving the sensor's reading to whatever writes
+    it directly.
     """

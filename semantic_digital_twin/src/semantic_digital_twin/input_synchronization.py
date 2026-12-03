@@ -32,7 +32,7 @@ class InputSynchronizer(ABC):
         """
         Write the most recent input into the world state.
 
-        :return: Whether anything was written.
+        :return: Whether the world state changed in a way that has to be announced.
         """
 
     def rewriting_every_cycle(self) -> InputSynchronizer:
@@ -125,12 +125,13 @@ class WorldStateInputs:
         """
         Write all inputs into the world state, in the order they were added.
 
-        :return: Whether any of them wrote something.
+        :return: Whether any of them changed the world state in a way that has to be
+            announced.
         """
-        wrote_something = False
+        has_to_be_announced = False
         for synchronizer in self.synchronizers:
-            wrote_something |= synchronizer.apply()
-        return wrote_something
+            has_to_be_announced |= synchronizer.apply()
+        return has_to_be_announced
 
     def synchronize(self) -> None:
         """

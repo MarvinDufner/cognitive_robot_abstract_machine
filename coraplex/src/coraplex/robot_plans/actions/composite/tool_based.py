@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import timedelta
-from functools import cached_property
+from functools import cached_property, partial
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -13,7 +13,6 @@ from semantic_digital_twin.collision_checking.collision_matrix import CollisionR
 from semantic_digital_twin.collision_checking.collision_rules import (
     AllowCollisionForEndEffector,
 )
-from semantic_digital_twin.datastructures.alignment import AlignmentPair
 from semantic_digital_twin.robots.robot_part_mixins import HasMobileBase
 from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Tool
@@ -34,9 +33,9 @@ from coraplex.datastructures.enums import (
 )
 from coraplex.exceptions import (
     MissingWaypoints,
-    ToolWithoutFootprint,
     WipingTargetMissing,
 )
+from coraplex.robot_plans.actions.composite.exceptions import SurfaceMissed
 from cramph.node import StatechartNode
 from coraplex.robot_plans.actions.base import (
     Action,
@@ -46,7 +45,7 @@ from coraplex.robot_plans.actions.base import (
     TryAllAction,
 )
 from coraplex.robot_plans.mixins import MovesToolCenterPoint
-from cramph.composites import Parallel, PausedUntilTrue
+from cramph.composites import CancelledWhenTrue, Parallel, PausedUntilTrue
 from giskardpy.motion_statechart.weights import DefaultWeights
 from giskardpy.motion_statechart.monitors.cartesian_monitors import PositionReached
 from giskardpy.motion_statechart.monitors.progress_monitors import Stalled
@@ -59,10 +58,10 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     CartesianPosition,
     CartesianPositionTrajectory,
-    HoldPose,
 )
 from giskardpy.motion_statechart.graph_node import MotionStatechartNode
 from coraplex.robot_plans.actions.composite.tool_paths import (
+    LocalCurve,
     ShearXYProfile,
     ToolPath,
     ToolPathSegment,
@@ -70,10 +69,12 @@ from coraplex.robot_plans.actions.composite.tool_paths import (
     build_cutting_path,
     build_surface_path,
     oscillatory_shear_xy_profiled,
-    planar_raster_xy,
+    Raster,
     planar_spiral_xy,
     planar_sweep_x,
 )
+
+# %% holding a tool
 
 
 @dataclass(kw_only=True, eq=False, repr=False)
@@ -118,17 +119,6 @@ class AlignedToolAction(FullBodyControlledAction, MovesToolCenterPoint, ABC):
         :return: The target the tool is aligned with during the motion.
         """
 
-    @property
-    def _alignment_pairs(self) -> list[AlignmentPair]:
-        """
-        :return: The normal pairs that keep the tool aligned with its target during
-            the motion, or an empty list if there is no alignment target.
-        """
-        target = self._alignment_target
-        if target is None:
-            return []
-        return self.tool.tool_alignment(target)
-
     def _alignments(
         self,
         root: KinematicStructureEntity,
@@ -139,8 +129,12 @@ class AlignedToolAction(FullBodyControlledAction, MovesToolCenterPoint, ABC):
         :param root: The frame the alignment is expressed in.
         :param tip: The tool frame that is turned.
         :param weight: How the alignment weighs against collision avoidance.
-        :return: The tasks holding every alignment the tool asks for.
+        :return: The tasks holding every alignment the tool asks for, none if there is
+            no alignment target.
         """
+        target = self._alignment_target
+        if target is None:
+            return []
         return [
             AlignPlanes(
                 tip_link=tip,
@@ -149,7 +143,30 @@ class AlignedToolAction(FullBodyControlledAction, MovesToolCenterPoint, ABC):
                 goal_normal=pair.goal_normal,
                 weight=weight.value,
             )
-            for pair in self._alignment_pairs
+            for pair in self.tool.tool_alignment(target)
+        ]
+
+    def _aligned_motion(
+        self,
+        motion: MotionStatechartNode,
+        alignment_weight: DefaultWeights,
+        maximum_linear_velocity: float | None,
+    ) -> list[MotionStatechartNode]:
+        """
+        :param motion: The task moving the tool frame relative to
+            :attr:`~FullBodyControlledAction.controlled_root`.
+        :param alignment_weight: How the alignments weigh against collision avoidance.
+        :param maximum_linear_velocity: The cap on the tool's speed, if any, in m/s.
+        :return: The motion with every alignment the tool asks for, the speed cap and
+            the hold on the base, to be run side by side.
+        """
+        root = self.controlled_root
+        tip = self.tool.get_tool_frame()
+        return [
+            motion,
+            *self._alignments(root, tip, alignment_weight),
+            *self._velocity_limits(root, tip, maximum_linear_velocity, None),
+            *self.keep_base_still(),
         ]
 
     def create_temporary_collision_rules(self) -> list[CollisionRule]:
@@ -158,6 +175,9 @@ class AlignedToolAction(FullBodyControlledAction, MovesToolCenterPoint, ABC):
             tool works on.
         """
         return [AllowCollisionForEndEffector(end_effector=self.arm.end_effector)]
+
+
+# %% moving a tool along a path
 
 
 @dataclass(kw_only=True, eq=False, repr=False)
@@ -186,11 +206,10 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
     surface.
     """
 
-    max_linear_velocity: float | None = None
+    maximum_linear_velocity: float | None = None
     """
-    Cap on the speed the tool travels at, in m/s.
-
-    ``None`` leaves it to the arm.
+    Cap on how fast the tool moves relative to
+    :attr:`~FullBodyControlledAction.controlled_root`, in m/s, or ``None`` for no cap.
     """
 
     @abstractmethod
@@ -233,41 +252,30 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
 
     def _tool_path_steps(self) -> list[StatechartNode]:
         """
-        :return: The nodes following the sampled waypoints with the tool together,
-            holding every alignment the tool asks for while it moves, to be run side by
-            side.
+        :return: The nodes following the sampled waypoints with the tool, yielding to
+            :attr:`press` where there is one, while holding every alignment the tool
+            asks for, to be run side by side.
         """
-        root = self.controlled_root
-        tip = self.tool.get_tool_frame()
-        return [
-            self._follow_the_path(root, tip),
-            *self._alignments(
-                root, tip, DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE
-            ),
-            *self._velocity_limits(root, tip, self.max_linear_velocity, None),
-            *self.keep_base_still(),
-        ]
-
-    def _follow_the_path(
-        self, root: KinematicStructureEntity, tip: KinematicStructureEntity
-    ) -> CartesianPositionTrajectory:
-        """
-        :param root: The frame the path is expressed in.
-        :param tip: The tool frame following it.
-        :return: The trajectory along the sampled waypoints, yielding to :attr:`press`
-            where there is one and rigid otherwise.
-        """
-        arguments = dict(
-            root_link=root,
-            tip_link=tip,
-            goal_points=self._waypoints,
-            maximum_skip_ahead=self.maximum_skip_ahead,
-            weight=float(DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE),
-            threshold=self.position_threshold,
+        trajectory = (
+            CartesianPositionTrajectory
+            if self.press is None
+            else partial(AdmittanceCartesianTrajectory, press=self.press)
         )
-        if self.press is None:
-            return CartesianPositionTrajectory(**arguments)
-        return AdmittanceCartesianTrajectory(press=self.press, **arguments)
+        return self._aligned_motion(
+            trajectory(
+                root_link=self.controlled_root,
+                tip_link=self.tool.get_tool_frame(),
+                goal_points=self._waypoints,
+                maximum_skip_ahead=self.maximum_skip_ahead,
+                weight=float(DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE),
+                threshold=self.position_threshold,
+            ),
+            DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE,
+            self.maximum_linear_velocity,
+        )
+
+
+# %% lowering a tool until it touches
 
 
 @dataclass(kw_only=True, eq=False, repr=False)
@@ -275,9 +283,9 @@ class LowerUntilContactAction(AlignedToolAction, TryAllAction):
     """
     Lower a tool until its force/torque sensor feels the surface.
 
-    The goal sits below the surface, so the descent is ended by contact rather than by
-    arriving: where the surface really is need not be known, only roughly where it is
-    not.
+    The goal sits below the surface, so the descent is ended by contact; a tool that
+    comes down to the goal without feeling contact fails the plan with
+    :class:`~coraplex.robot_plans.actions.composite.exceptions.SurfaceMissed`.
     """
 
     goal_pose: Pose
@@ -296,70 +304,73 @@ class LowerUntilContactAction(AlignedToolAction, TryAllAction):
     How fast the tool is lowered, in m/s: the speed the goal is tracked at, and the cap
     asked of the arm.
 
-    Slow, because the tool travels on between the reading that shows contact and the
-    cycle that acts on it.
-
     .. warning:: The cap bounds how fast the tool leaves
-        :attr:`~coraplex.robot_plans.actions.composite.tool_based.
-        FullBodyControlledAction.controlled_root`, not how fast it travels, so a tool
-        held out across a surface can still come down faster than this.
+        :attr:`~FullBodyControlledAction.controlled_root`, not how fast it travels.
+    """
+
+    surface_missed_distance: float = 0.01
+    """
+    How close the tool may come to :attr:`goal_pose` before the surface counts as
+    missed, in m.
+
+    Lies between :attr:`position_threshold` and how far below the surface the goal is.
     """
 
     @property
     def _alignment_target(self) -> Pose:
         return self.goal_pose
 
-    def keep_base_still(self) -> list[MotionStatechartNode]:
+    @property
+    def holds_the_base(self) -> bool:
         """
-        Holds the base wherever the robot has one, whatever its own setting says, see
-        :meth:`~coraplex.robot_plans.actions.base.Action.keep_base_still`.
-
-        The tool is lowered onto one point, and a base driving under it carries the tool
-        off that point; the reach a driving base buys is of no use to a motion that only
-        goes down.
+        Holds the base wherever the robot has one, whether its whole body is controlled
+        or not, see :attr:`~coraplex.robot_plans.actions.base.Action.holds_the_base`.
         """
-        if not isinstance(self.robot, HasMobileBase):
-            return []
-        return [
-            HoldPose(
-                name=f"{self.name}/hold base",
-                root_link=self.world.root,
-                tip_link=self.robot.root,
-            )
-        ]
+        return isinstance(self.robot, HasMobileBase)
 
     def create_steps(self) -> list[StatechartNode]:
         """
-        :return: The descent, and the contact that ends it as the alternative to the
-            tool arriving at a point it is not meant to reach.
+        :return: The contact that ends the descent, and as its alternative the descent,
+            which fails the plan once the tool came down to the goal.
         """
-        root = self.controlled_root
         tip = self.tool.get_tool_frame()
         descent = Parallel(
             name=f"{self.name}/descent",
-            nodes=[
+            nodes=self._aligned_motion(
                 CartesianPosition(
-                    root_link=root,
+                    root_link=self.controlled_root,
                     tip_link=tip,
                     goal_point=self.goal_pose.position,
                     cruise_velocity=self.descent_velocity,
                     weight=float(DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE),
+                    threshold=self.position_threshold,
                 ),
-                *self._alignments(
-                    root, tip, DefaultWeights.WEIGHT_ABOVE_COLLISION_AVOIDANCE
-                ),
-                *self._velocity_limits(root, tip, self.descent_velocity, None),
-                *self.keep_base_still(),
-            ],
+                DefaultWeights.WEIGHT_ABOVE_COLLISION_AVOIDANCE,
+                self.descent_velocity,
+            ),
         )
         return [
-            descent,
             ContactForceReached(
                 name=f"{self.name}/contact",
                 tip_link=tip,
                 threshold=self.contact_force,
             ),
+            CancelledWhenTrue(
+                name=f"{self.name}/descent until the surface is missed",
+                monitor=PositionReached(
+                    name=f"{self.name}/surface missed",
+                    root_link=self.world.root,
+                    tip_link=tip,
+                    goal_point=self.goal_pose.position,
+                    threshold=self.surface_missed_distance,
+                ),
+                monitored_node=descent,
+                exception=SurfaceMissed(action=self),
+            ),
         ]
+
+
+# %% actions moving a tool along a path
 
 
 @dataclass(kw_only=True, eq=False, repr=False)
@@ -475,22 +486,30 @@ class WipingAction(ToolMotionAction, TryAllAction):
     The wiping technique to use.
     """
 
-    length: float = 0.20
+    patch_length: float = 0.20
     """
-    Length of the wiped patch along the sweep, in meters.
+    Length of the wiped patch along the sweep, in m.
     """
 
-    width: float = 0.0
+    patch_width: float = 0.0
     """
-    Width of the wiped patch across the sweep, in meters.
+    Width of the wiped patch across the sweep, in m.
 
-    Zero wipes a single lane back and forth. A positive width lays parallel lanes side
-    by side, a tool width apart, so a rectangle is covered rather than a line.
+    For :attr:`~coraplex.datastructures.enums.WipingTechnique.SPREAD`, zero or no more than
+    the tool's span wipes a single lane, and more lays parallel lanes at most a tool's
+    span apart. For the other techniques, zero makes the patch a square.
     """
 
     cycles: float = 1.0
     """
-    Number of sweep cycles, for a patch of no width.
+    Number of passes over a single lane, or laps of
+    :attr:`~coraplex.datastructures.enums.WipingTechnique.SHEAR`.
+    """
+
+    path_duration: float = 2.0
+    """
+    How long the tool path around a target pose is sampled over, in s, which sets how
+    many waypoints it has.
     """
 
     final_waypoint_success_tolerance: float = 0.08
@@ -525,119 +544,86 @@ class WipingAction(ToolMotionAction, TryAllAction):
             return self._circling_path()
         return self._spiral_path()
 
-    @cached_property
-    def _tool_span(self) -> float:
-        """
-        :return: How wide a strip the tool covers, in m.
-        :raises ToolWithoutFootprint: If the tool states no such strip.
-
-        Only the tool's face is held against the surface; which way it points along the
-        path is left to the arm, so a wider strip than its narrow side cannot be relied
-        on.
-        """
-        shapes = self.tool.root.collision
-        if not shapes:
-            raise ToolWithoutFootprint(tool_name=str(self.tool.root.name))
-        footprint = shapes.as_bounding_box_collection_in_frame(
-            self.tool.root
-        ).bounding_box()
-        span = min(footprint.depth, footprint.width)
-        if span <= 0.0:
-            raise ToolWithoutFootprint(tool_name=str(self.tool.root.name))
-        return span
-
     @property
     def _inscribed_radius(self) -> float:
         """
         :return: The largest radius a path circling the patch's centre can have while
             the tool stays on the patch, in m.
         """
-        across = self.width if self.width > 0.0 else self.length
-        return max(0.0, 0.5 * min(self.length, across) - 0.5 * self._tool_span)
+        across = self.patch_width if self.patch_width > 0.0 else self.patch_length
+        return max(
+            0.0,
+            0.5 * min(self.patch_length, across) - 0.5 * self.tool.contact_face_span,
+        )
 
-    def _lane_path(self) -> ToolPath:
+    def _single_segment_path(
+        self, kind: ToolPathSegmentKind, local_curve: LocalCurve
+    ) -> ToolPath:
         """
-        :return: Parallel lanes covering the patch, or a single lane swept back and
-            forth where the patch has no width.
-
-        The path is the tool's centre line, so it stops half a span short of the patch
-        at every edge and the tool still covers it to the edges.
+        :param kind: The pattern the curve follows.
+        :param local_curve: The curve, in the frame of the target pose.
+        :return: A path of that one curve, sampled over :attr:`path_duration`.
         """
-        lane_length = max(0.0, self.length - self._tool_span)
-        if self.width <= 0.0:
-            return ToolPath(
-                [
-                    ToolPathSegment(
-                        kind=ToolPathSegmentKind.SWEEP,
-                        duration=2.0,
-                        local_curve=lambda tau: planar_sweep_x(
-                            # Half, because a sweep is given its amplitude while the
-                            # lane is the line it has to cover.
-                            tau,
-                            length=0.5 * lane_length,
-                            cycles=max(1.0, self.cycles),
-                        ),
-                    )
-                ]
-            )
-        lane_span = max(0.0, self.width - self._tool_span)
-        # One more lane than the spans between them, so that neighbouring lanes are at
-        # most a tool apart and no strip is left untouched.
-        lanes = max(2, math.ceil(lane_span / self._tool_span) + 1)
         return ToolPath(
             [
                 ToolPathSegment(
-                    kind=ToolPathSegmentKind.SWEEP,
-                    duration=2.0,
-                    local_curve=lambda tau: planar_raster_xy(
-                        tau, width=lane_length, height=lane_span, lanes=lanes
-                    ),
+                    kind=kind, duration=self.path_duration, local_curve=local_curve
                 )
             ]
         )
 
+    def _lane_path(self) -> ToolPath:
+        """
+        :return: Parallel lanes covering the patch, or a single lane swept back and
+            forth where the patch is no wider than the tool. The tool's centre stays
+            half a span inside the patch.
+        """
+        span = self.tool.contact_face_span
+        lane_length = max(0.0, self.patch_length - span)
+        lane_span = max(0.0, self.patch_width - span)
+        if lane_span <= 0.0:
+            return self._single_segment_path(
+                ToolPathSegmentKind.SWEEP,
+                # Half, because a sweep is given its amplitude while the lane is the
+                # line it has to cover.
+                lambda tau: planar_sweep_x(
+                    tau, length=0.5 * lane_length, cycles=max(1.0, self.cycles)
+                ),
+            )
+        # One more lane than the spans between them, so that neighbouring lanes are at
+        # most a tool apart.
+        lanes = math.ceil(lane_span / span) + 1
+        return self._single_segment_path(
+            ToolPathSegmentKind.RASTER,
+            Raster(width=lane_length, height=lane_span, lanes=lanes).point_at,
+        )
+
     def _spiral_path(self) -> ToolPath:
         """
-        :return: An outward spiral over the largest disc the patch inscribes, turning
-            often enough that its pitch stays within the tool's span.
+        :return: An outward spiral over the largest disc the patch inscribes, whose
+            pitch stays within the tool's span.
 
         .. note:: A disc is all a spiral reaches, so a rectangular patch keeps its
             corners.
         """
         radius = self._inscribed_radius
-        turns = max(1.0, math.ceil(radius / self._tool_span))
-        return ToolPath(
-            [
-                ToolPathSegment(
-                    kind=ToolPathSegmentKind.SPIRAL,
-                    duration=2.0,
-                    local_curve=lambda tau: planar_spiral_xy(
-                        tau, r0=0.0, r1=radius, cycles=turns
-                    ),
-                )
-            ]
+        turns = max(1.0, math.ceil(radius / self.tool.contact_face_span))
+        return self._single_segment_path(
+            ToolPathSegmentKind.SPIRAL,
+            lambda tau: planar_spiral_xy(tau, r0=0.0, r1=radius, cycles=turns),
         )
 
     def _circling_path(self) -> ToolPath:
         """
-        :return: Laps around the patch's centre, which is the shearing motion
-            :func:`build_surface_path` gives a whole surface.
+        :return: :attr:`cycles` laps around the patch's centre, over the largest circle
+            the patch inscribes.
         """
-        radius = self._inscribed_radius
-        return ToolPath(
-            [
-                ToolPathSegment(
-                    kind=ToolPathSegmentKind.SHEAR,
-                    duration=2.0,
-                    local_curve=lambda tau: oscillatory_shear_xy_profiled(
-                        tau,
-                        ShearXYProfile(
-                            shear_amp=radius,
-                            shear_cycles=max(1.0, self.cycles),
-                        ),
-                    ),
-                )
-            ]
+        profile = ShearXYProfile(
+            shear_amp=self._inscribed_radius, shear_cycles=max(1.0, self.cycles)
+        )
+        return self._single_segment_path(
+            ToolPathSegmentKind.SHEAR,
+            lambda tau: oscillatory_shear_xy_profiled(tau, profile),
         )
 
     def _path_frame(self) -> HomogeneousTransformationMatrix:
@@ -674,6 +660,9 @@ class WipingAction(ToolMotionAction, TryAllAction):
                 ),
             ),
         ]
+
+
+# %% pouring
 
 
 @dataclass(kw_only=True, eq=False, repr=False)

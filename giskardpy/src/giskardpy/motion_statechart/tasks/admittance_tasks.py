@@ -1,8 +1,13 @@
+"""
+Motions that hold a tool against what it works on with a given force, yielding to the
+force a force/torque sensor measures.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import timedelta
-from enum import IntEnum
+from enum import IntEnum, StrEnum
 
 import numpy as np
 from cramph.context import ContextExtension
@@ -11,6 +16,7 @@ from krrood.ormatic.utils import classproperty
 
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.exceptions import (
+    NegativePressParameterError,
     NonPositiveContactSettlingTimeError,
     NonPositiveVirtualMassError,
     SilentForceTorqueSensorError,
@@ -32,6 +38,9 @@ from krrood_spatial_math.spatial_types import Point3, Vector3
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 
 
+# %% axes and quantities
+
+
 class CartesianAxis(IntEnum):
     """
     The axes of a Cartesian frame, in the order a :class:`Vector3` holds them.
@@ -40,6 +49,37 @@ class CartesianAxis(IntEnum):
     X = 0
     Y = 1
     Z = 2
+
+
+class AdmittanceQuantity(StrEnum):
+    """
+    The per-axis quantities an admittance integrates, as they name its variables.
+    """
+
+    OFFSET = "admittance_position"
+    """
+    How far the press has moved the tool off the trajectory.
+    """
+
+    OFFSET_RATE = "admittance_velocity"
+    """
+    How fast that offset changes.
+    """
+
+    CONTACT_OFFSET = "contact_offset"
+    """
+    The offset at which the press has found contact.
+    """
+
+
+class PressParameter(StrEnum):
+    """
+    The parameters of a :class:`Press` that may not be negative on any axis.
+    """
+
+    DAMPING = "damping"
+    STIFFNESS = "stiffness"
+    MAXIMUM_OFFSET = "maximum_offset"
 
 
 # %% how hard a tool is held against what it works on
@@ -82,11 +122,9 @@ class Press:
     """
     How far the press may move the tool beyond where it has found contact, per axis,
     in m. That place may itself lie up to this far off the trajectory, so the press
-    reaches its force on any surface it can reach within twice this distance.
+    reaches its force on any surface within twice this distance.
 
-    .. warning:: Zero on an axis keeps the tip rigid along it, which an axis that only
-        feels friction needs. Without a bound the offset is a pure integrator: an
-        unbalanced force walks the goal metres away while the arm catches up.
+    .. note:: Zero on an axis keeps the tip rigid along it.
     """
 
     lead_time: float = 0.0
@@ -125,21 +163,25 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         default=timedelta(milliseconds=200), kw_only=True
     )
     """
-    How long the press may go without a new reading before the sensor counts as silent.
-
-    Long enough for a sensor slower than the control loop, and short enough that the
-    offset cannot travel far on a reading that stopped arriving.
+    How long the press may go without a new reading before the sensor counts as silent,
+    counted from its first tick.
     """
 
     _admittance_position: Vector3 | None = field(init=False, default=None)
     """
-    Symbolic offset added to the tracked point, registered as a float variable so the QP
-    reads the value written each tick.
+    Symbolic offset added to the tracked point, whose value is written each tick.
     """
 
-    _state: np.ndarray = field(init=False, default_factory=lambda: np.zeros(6))
+    _offset: np.ndarray = field(init=False, default_factory=lambda: np.zeros(3))
     """
-    Live offset and its rate: the input and the output of :attr:`_compiled_step`.
+    Live offset from the trajectory, in the goal frame, in m: an input and an output of
+    :attr:`_compiled_step`.
+    """
+
+    _offset_rate: np.ndarray = field(init=False, default_factory=lambda: np.zeros(3))
+    """
+    How fast :attr:`_offset` changes, in m/s: an input and an output of
+    :attr:`_compiled_step`.
     """
 
     _contact_offset: np.ndarray = field(init=False, default_factory=lambda: np.zeros(3))
@@ -159,9 +201,9 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
     Live sensor annotation, resolved from :attr:`tip_link`.
     """
 
-    _readings_integrated: int = field(init=False, default=0)
+    _readings_seen: int = field(init=False, default=0)
     """
-    How many readings the sensor had written when this task last integrated one.
+    How many readings the sensor had written when this task last looked.
     """
 
     _silent_ticks: int = field(init=False, default=0)
@@ -192,10 +234,13 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         :attr:`~giskardpy.motion_statechart.tasks.cartesian_tasks.
         CartesianPositionTrajectory.offset_from_trajectory`.
         """
-        return self._state[:3] + self.press.lead_time * self._state[3:]
+        return self._offset + self.press.lead_time * self._offset_rate
 
     @classproperty
     def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
+        """
+        Needs the controller's configuration as well, for the length of a tick.
+        """
         return super().required_context_extensions + (MotionControlContext,)
 
     def set_up(self) -> None:
@@ -204,9 +249,7 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         the tip to the offset point.
         """
         super().set_up()
-        self._force_torque_sensor = ForceTorqueSensor.for_tip(
-            self.context.world, self.tip_link
-        )
+        self._force_torque_sensor = ForceTorqueSensor.measuring_sensor(self.tip_link)
         self._control_time_step = self.context.require_extension(
             MotionControlContext
         ).qp_controller_config.control_time_step
@@ -214,56 +257,51 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
 
     def on_tick(self) -> ObservationStateValues | None:
         """
-        :raises SilentForceTorqueSensorError: If no reading arrived for longer than
-            :attr:`maximum_silence`.
-        """
-        if self._has_a_new_reading():
-            stepped = self._compiled_step(
-                self.context.world.state.positions,
-                self._force_torque_sensor.wrench_data.data,
-                self._state,
-                self._contact_offset,
-            )
-            # Copies, because the compiled function hands back its own output buffer.
-            self._state[:] = stepped[:6]
-            self._contact_offset[:] = stepped[6:]
-            self.context.float_variable_data.set_value(
-                self._admittance_position, self.offset_from_trajectory
-            )
-        return super().on_tick()
+        Integrate the latest reading, if a new one arrived, before following the
+        trajectory.
 
-    def _has_a_new_reading(self) -> bool:
-        """
-        :return: Whether the sensor wrote a reading this task has not integrated yet.
-        :raises SilentForceTorqueSensorError: If none arrived for longer than
+        :raises SilentForceTorqueSensorError: If no new reading arrived for longer than
             :attr:`maximum_silence`.
         """
         readings = self._force_torque_sensor.readings_received
-        if readings != self._readings_integrated:
-            self._readings_integrated = readings
-            self._silent_ticks = 0
-            return True
-        if not self._force_torque_sensor.has_received_wrench:
-            return False
-        self._silent_ticks += 1
-        if self._silent_ticks * self._control_time_step > self.maximum_silence:
-            raise SilentForceTorqueSensorError(
-                sensor_name=str(self._force_torque_sensor.name),
-                silence=self._silent_ticks * self._control_time_step,
-            )
-        return False
+        if readings == self._readings_seen:
+            self._silent_ticks += 1
+            silence = self._silent_ticks * self._control_time_step
+            if silence > self.maximum_silence:
+                raise SilentForceTorqueSensorError(
+                    sensor=self._force_torque_sensor, silence=silence
+                )
+            return super().on_tick()
+        self._readings_seen = readings
+        self._silent_ticks = 0
+        stepped = self._compiled_step(
+            self.context.world.state.positions,
+            self._force_torque_sensor.wrench_data.data,
+            self._offset,
+            self._offset_rate,
+            self._contact_offset,
+        )
+        # Copies, because the compiled function hands back its own output buffer.
+        self._offset[:] = stepped[0:3]
+        self._offset_rate[:] = stepped[3:6]
+        self._contact_offset[:] = stepped[6:9]
+        self.context.float_variable_data.set_value(
+            self._admittance_position, self.offset_from_trajectory
+        )
+        return super().on_tick()
 
     def on_reset(self) -> None:
         """
-        Forgets the offset and where the press has found contact, see
-        :meth:`~cramph.node.StatechartNode.on_reset`.
+        Forgets the offset and where the press has found contact, and restarts counting
+        the silence, see :meth:`~cramph.node.StatechartNode.on_reset`.
         """
-        self._state[:] = 0.0
+        self._offset[:] = 0.0
+        self._offset_rate[:] = 0.0
         self._contact_offset[:] = 0.0
-        self._readings_integrated = self._force_torque_sensor.readings_received
+        self._readings_seen = self._force_torque_sensor.readings_received
         self._silent_ticks = 0
         self.context.float_variable_data.set_value(
-            self._admittance_position, self._state[:3]
+            self._admittance_position, self._offset
         )
 
     def _compile_step(self) -> None:
@@ -277,24 +315,16 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         :raises NonPositiveVirtualMassError: If any axis has a non-positive mass.
         :raises NonPositiveContactSettlingTimeError: If the contact settling time is not
             positive.
+        :raises NegativePressParameterError: If the damping, stiffness or maximum offset
+            is negative on any axis.
         """
-        if any(float(self.press.mass[axis]) <= 0 for axis in CartesianAxis):
-            raise NonPositiveVirtualMassError(node=self, mass=self.press.mass)
-        if self.press.contact_settling_time <= 0:
-            raise NonPositiveContactSettlingTimeError(
-                node=self, contact_settling_time=self.press.contact_settling_time
-            )
-
+        self._validate_press()
         position_variables, velocity_variables, contact_variables = (
             [
                 FloatVariable(name=f"{self.name}/{quantity}.{axis.name.lower()}")
                 for axis in CartesianAxis
             ]
-            for quantity in (
-                "admittance_position",
-                "admittance_velocity",
-                "contact_offset",
-            )
+            for quantity in AdmittanceQuantity
         )
         self._admittance_position = Vector3(
             *position_variables, reference_frame=self.goal_reference_frame
@@ -311,16 +341,42 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
             positions=position_variables,
             velocities=velocity_variables,
             contact_offsets=contact_variables,
-            control_dt=self._control_time_step.total_seconds(),
+            control_time_step=self._control_time_step.total_seconds(),
         ).compile(
             parameters=VariableParameters.from_lists(
                 self.context.world.state.position_float_variables,
                 self._force_torque_sensor.wrench_data.variables,
-                position_variables + velocity_variables,
+                position_variables,
+                velocity_variables,
                 contact_variables,
             ),
             sparse=False,
         )
+
+    def _validate_press(self) -> None:
+        """
+        :raises NonPositiveVirtualMassError: If any axis has a non-positive mass.
+        :raises NonPositiveContactSettlingTimeError: If the contact settling time is not
+            positive.
+        :raises NegativePressParameterError: If the damping, stiffness or maximum offset
+            is negative on any axis.
+        """
+        press = self.press
+        if any(float(press.mass[axis]) <= 0 for axis in CartesianAxis):
+            raise NonPositiveVirtualMassError(node=self, mass=press.mass)
+        if press.contact_settling_time <= 0:
+            raise NonPositiveContactSettlingTimeError(
+                node=self, contact_settling_time=press.contact_settling_time
+            )
+        for parameter, value in (
+            (PressParameter.DAMPING, press.damping),
+            (PressParameter.STIFFNESS, press.stiffness),
+            (PressParameter.MAXIMUM_OFFSET, press.maximum_offset),
+        ):
+            if any(float(value[axis]) < 0 for axis in CartesianAxis):
+                raise NegativePressParameterError(
+                    node=self, parameter=parameter, value=value
+                )
 
     def _pressed_force_in_goal_frame(self) -> Vector3:
         """
@@ -342,16 +398,13 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         positions: list[FloatVariable],
         velocities: list[FloatVariable],
         contact_offsets: list[FloatVariable],
-        control_dt: float,
+        control_time_step: float,
     ) -> sm.Vector:
         """
         One step of the virtual dynamics, per axis: ``mass * acceleration + damping *
         velocity + stiffness * (position - contact_offset) = measured_force -
         pressed_force``, within :attr:`Press.maximum_offset` of the contact offset.
-
-        .. warning:: The damping and stiffness terms are taken implicitly, which is
-            stable for any positive parameters; taken explicitly the integration
-            diverges once ``control_dt * damping / mass`` exceeds 2.
+        Stable for any positive parameters.
 
         :return: The next offsets, rates and contact offsets, stacked.
         """
@@ -362,7 +415,7 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         pushed_back_on_contact = (
             self._force_torque_sensor.contact_threshold * pressed_force.norm()
         )
-        share_settled = min(1.0, control_dt / press.contact_settling_time)
+        share_settled = min(1.0, control_time_step / press.contact_settling_time)
         next_positions, next_velocities, next_contact_offsets = [], [], []
         for axis in CartesianAxis:
             position, velocity = positions[axis], velocities[axis]
@@ -372,14 +425,14 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
             next_velocity = (
                 press.mass[axis] * velocity
                 + (error - press.stiffness[axis] * (position - contact_offset))
-                * control_dt
+                * control_time_step
             ) / (
                 press.mass[axis]
-                + press.damping[axis] * control_dt
-                + press.stiffness[axis] * control_dt**2
+                + press.damping[axis] * control_time_step
+                + press.stiffness[axis] * control_time_step**2
             )
             next_position = limit(
-                position + next_velocity * control_dt,
+                position + next_velocity * control_time_step,
                 contact_offset - travel,
                 contact_offset + travel,
             )

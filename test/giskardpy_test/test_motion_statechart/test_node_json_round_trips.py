@@ -121,6 +121,7 @@ from giskardpy.motion_statechart.tasks.pointing import (
 from giskardpy.motion_statechart.tasks.weight_scaling_goals import MaxManipulability
 from giskardpy.motion_statechart.tasks.wiggle_insert import WiggleInsert
 from giskardpy.qp.qp_controller_config import QPControllerConfig
+from semantic_digital_twin.robots.hsrb import HSRBArm
 from semantic_digital_twin.robots.robot_parts import MobileBase
 from semantic_digital_twin.collision_checking.collision_rules import (
     AvoidCollisionBetweenGroups,
@@ -227,9 +228,10 @@ def _driven_base_node(node_type: type[DrivenBaseTask], world: World) -> DrivenBa
 
 def _measured_tip(world: World) -> Body:
     """
-    :return: A tip a force/torque sensor of `world` measures for.
+    :param world: A world holding the HSR.
+    :return: The tool frame of the HSR's hand, which its wrist sensor measures for.
     """
-    return world.get_body_by_name("hand_gripper_tool_frame")
+    return world.get_semantic_annotations_by_type(HSRBArm)[0].end_effector.tool_frame
 
 
 def _collision_rule(world: World) -> AvoidCollisionBetweenGroups:

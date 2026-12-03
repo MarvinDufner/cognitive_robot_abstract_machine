@@ -75,7 +75,7 @@ from semantic_digital_twin.world_description.world_entity import (
 
 class HSRBTopic(StrEnum):
     """
-    Topics the HSRB publishes the state of its parts on, where it does not follow the
+    Topics the state of the HSRB's parts is published on, where they do not follow the
     conventional name.
     """
 
@@ -91,18 +91,16 @@ class HSRBTopic(StrEnum):
 
     LOAD_COMPENSATED_WRENCH = "/wrist_wrench/load_compensated"
     """
-    The external contact wrench, once this workspace's compensation node has removed the
-    gripper's weight and the sensor's bias.
+    The external contact wrench at the wrist, with the gripper's weight and the sensor's
+    bias removed.
 
-    .. warning:: Named apart from the driver's own ``compensated`` topic on purpose. Two
-        publishers on one topic would hand the controller alternating compensations,
-        which differ by the gripper's weight.
+    .. note:: Differs from the driver's own ``compensated`` topic.
     """
 
 
 class HSRBService(StrEnum):
     """
-    The services of the HSRB that something outside the kinematic chain has to name.
+    Services that act on the parts of the HSRB.
     """
 
     RETARE_WRENCH = "/wrist_wrench/retare"
@@ -116,9 +114,9 @@ class HSRBFrame(StrEnum):
     Frames of the HSRB that something outside the kinematic chain has to name.
     """
 
-    LEVEL = "base_footprint"
+    BASE_FOOTPRINT = "base_footprint"
     """
-    The frame on the floor below the base: level, so its z axis points up.
+    The frame on the floor below the base, whose z axis points up.
     """
 
     WRIST_FORCE_TORQUE_SENSOR = "wrist_ft_sensor_frame"
@@ -326,6 +324,9 @@ class HSRBWristForceTorqueSensor(ForceTorqueSensor):
 
     @classproperty
     def topic_name(cls) -> str:
+        """
+        The compensated wrench, see :attr:`ForceTorqueSensor.topic_name`.
+        """
         return HSRBTopic.LOAD_COMPENSATED_WRENCH
 
     @classproperty
@@ -338,7 +339,7 @@ class HSRBWristForceTorqueSensor(ForceTorqueSensor):
         """
         return WrenchCompensation(
             uncompensated_topic_name=HSRBTopic.RAW_WRENCH,
-            gravity_frame=HSRBFrame.LEVEL,
+            gravity_frame=HSRBFrame.BASE_FOOTPRINT,
             retare_service=HSRBService.RETARE_WRENCH,
             load=ForceTorqueSensorLoad(
                 mass=0.5776,
@@ -355,6 +356,11 @@ class HSRBArm(
     HasSensors[HSRBHandCamera, HSRBWristForceTorqueSensor],
     ServoedRobotPart,
 ):
+    """
+    The HSRB's arm, from the arm lift to the palm, with the hand camera and the wrist's
+    force/torque sensor.
+    """
+
     @property
     def drive_of_each_joint(self) -> dict[JointName, JointDrive]:
         wrist = JointDrive(

@@ -11,14 +11,19 @@ from datetime import timedelta
 import numpy as np
 import pytest
 
+from typing_extensions import Iterator
+
+from ...dataset.force_torque_sensors import SensorWithoutHardware
 from ...pytest_environment import runs_in_continuous_integration
 
 from semantic_digital_twin.adapters.multi_sim import MujocoSim
+from semantic_digital_twin.adapters.sensors.exceptions import (
+    ContactWrenchUnavailableError,
+)
 from semantic_digital_twin.adapters.sensors.force_torque import (
     PhysicallySimulatedContactWrench,
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
-from krrood.ormatic.utils import classproperty
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
@@ -44,15 +49,36 @@ pytestmark = pytest.mark.skipif(
 # %% a tool that can be lowered onto a floor
 
 
-@dataclass(eq=False)
-class SensorWithoutHardware(ForceTorqueSensor):
+@dataclass
+class ToolDrop:
     """
-    Minimal concrete force/torque sensor, to be written into without a robot.
+    The dimensions of a tool that slides down onto a floor, with a sensor beside it.
     """
 
-    @classproperty
-    def frame_name(cls) -> str:
-        return SENSOR_NAME
+    tool_width: float = 0.1
+    """
+    Side length of the tool's cube, in m.
+    """
+
+    floor_thickness: float = 0.1
+    """
+    Thickness of the floor slab, in m.
+    """
+
+    sensor_offset: float = 0.1
+    """
+    How far beside the tool the sensor sits, along the tool's x axis, in m.
+    """
+
+    drop_height: float = 0.3
+    """
+    Where the tool starts above the floor, in m.
+    """
+
+    settling_time: timedelta = timedelta(seconds=1.5)
+    """
+    How long the tool needs to land and come to rest.
+    """
 
 
 @dataclass
@@ -82,36 +108,53 @@ class LoweredToolWorld:
     The physics the tool slides in.
     """
 
-
-TOOL_WIDTH = 0.1
-"""Side length of the tool's cube, in m."""
-
-SENSOR_OFFSET = 0.1
-"""How far beside the tool the sensor sits, along the tool's x axis, in m."""
-
-SENSOR_NAME = "sensor_frame"
-"""Name of the body the sensor measures in."""
-
-DROP_HEIGHT = 0.3
-"""Where the tool starts above the floor, in m."""
-
-SETTLING_TIME = timedelta(seconds=1.5)
-"""How long the tool needs to land and come to rest."""
+    def contact_wrench(self) -> PhysicallySimulatedContactWrench:
+        """
+        :return: The source writing what the simulation presses the tool with into the
+            sensor.
+        """
+        return PhysicallySimulatedContactWrench(
+            world=self.world,
+            tool=self.tool,
+            sensor=self.sensor,
+            simulation=self.simulation,
+        )
 
 
 @pytest.fixture
-def lowered_tool() -> LoweredToolWorld:
+def tool_drop() -> ToolDrop:
+    """
+    :return: The dimensions of the dropped tool.
+    """
+    return ToolDrop()
+
+
+@pytest.fixture
+def lowered_tool(tool_drop: ToolDrop) -> Iterator[LoweredToolWorld]:
+    """
+    :return: A running simulation of a tool sliding down onto a floor.
+    """
     world = World()
     with world.modify_world():
         floor = Body(
             name=PrefixedName("floor"),
-            collision=ShapeCollection([Box(scale=Scale(2.0, 2.0, 0.1))]),
+            collision=ShapeCollection(
+                [Box(scale=Scale(2.0, 2.0, tool_drop.floor_thickness))]
+            ),
         )
         world.add_body(floor)
         tool = Body(
             name=PrefixedName("tool"),
             collision=ShapeCollection(
-                [Box(scale=Scale(TOOL_WIDTH, TOOL_WIDTH, TOOL_WIDTH))]
+                [
+                    Box(
+                        scale=Scale(
+                            tool_drop.tool_width,
+                            tool_drop.tool_width,
+                            tool_drop.tool_width,
+                        )
+                    )
+                ]
             ),
         )
         degree_of_freedom = DegreeOfFreedom(
@@ -130,19 +173,21 @@ def lowered_tool() -> LoweredToolWorld:
                 axis=Vector3.Z(reference_frame=tool),
                 parent_T_connection_expression=(
                     HomogeneousTransformationMatrix.from_xyz_rpy(
-                        z=0.05 + TOOL_WIDTH / 2 + DROP_HEIGHT
+                        z=tool_drop.floor_thickness / 2
+                        + tool_drop.tool_width / 2
+                        + tool_drop.drop_height
                     )
                 ),
             )
         )
-        sensor_frame = Body(name=PrefixedName(SENSOR_NAME))
+        sensor_frame = Body(name=PrefixedName(SensorWithoutHardware.frame_name))
         world.add_connection(
             FixedConnection(
                 parent=tool,
                 child=sensor_frame,
                 parent_T_connection_expression=(
                     HomogeneousTransformationMatrix.from_xyz_rpy(
-                        x=SENSOR_OFFSET, roll=np.pi
+                        x=tool_drop.sensor_offset, roll=np.pi
                     )
                 ),
             )
@@ -160,60 +205,77 @@ def lowered_tool() -> LoweredToolWorld:
 # %% what the sensor is left holding
 
 
-def test_a_tool_in_the_air_is_pressed_with_nothing(lowered_tool):
+def test_a_tool_in_the_air_is_pressed_with_nothing(
+    lowered_tool: LoweredToolWorld,
+) -> None:
     """
-    A reading of zero is still a reading: a sensor that has been read tells a plan that
-    it is out of contact rather than that it is not working.
+    A tool touching nothing still yields a reading, of zero.
     """
-    reading = PhysicallySimulatedContactWrench(
-        world=lowered_tool.world,
-        tool=lowered_tool.tool,
-        simulation=lowered_tool.simulation,
-    )
-
-    announced = reading.apply()
+    announced = lowered_tool.contact_wrench().apply()
 
     assert not announced
-    assert lowered_tool.sensor.has_received_wrench
+    assert lowered_tool.sensor.readings_received == 1
     np.testing.assert_allclose(lowered_tool.sensor.measured_wrench.force, np.zeros(3))
 
 
-def test_a_landed_tool_is_pressed_along_the_sensors_own_axis(lowered_tool):
+def test_a_landed_tool_is_pressed_along_the_sensors_own_axis(
+    lowered_tool: LoweredToolWorld, tool_drop: ToolDrop
+) -> None:
     """
-    The floor pushes up, and the sensor is mounted upside down, so a sensor reporting the
-    push as its own +z would have the press driving the tool further into the floor.
+    The floor pushes the tool up with its weight, which the upside-down sensor reads
+    along its own -z.
     """
-    reading = PhysicallySimulatedContactWrench(
-        world=lowered_tool.world,
-        tool=lowered_tool.tool,
-        simulation=lowered_tool.simulation,
+    reading = lowered_tool.contact_wrench()
+    lowered_tool.simulation.step_simulation(tool_drop.settling_time)
+    model = lowered_tool.simulation.simulator._mj_model
+    weight = float(model.body(lowered_tool.tool.name.name).mass[0]) * abs(
+        float(model.opt.gravity[2])
     )
-    lowered_tool.simulation.step_simulation(SETTLING_TIME)
 
     reading.apply()
 
-    force = lowered_tool.sensor.measured_wrench.force
-    assert force[2] < 0.0
-    np.testing.assert_allclose(force[:2], np.zeros(2), atol=1e-6)
-
-
-def test_the_torque_is_the_push_about_the_sensors_own_origin(lowered_tool):
-    """
-    The sensor sits beside the tool, so the push it feels is a torque, which is what
-    tells a plan how the tool is loaded rather than only how hard.
-    """
-    reading = PhysicallySimulatedContactWrench(
-        world=lowered_tool.world,
-        tool=lowered_tool.tool,
-        simulation=lowered_tool.simulation,
+    np.testing.assert_allclose(
+        lowered_tool.sensor.measured_wrench.force,
+        [0.0, 0.0, -weight],
+        rtol=1e-2,
+        atol=1e-3,
     )
-    lowered_tool.simulation.step_simulation(SETTLING_TIME)
+
+
+def test_the_torque_is_the_push_about_the_sensors_own_origin(
+    lowered_tool: LoweredToolWorld, tool_drop: ToolDrop
+) -> None:
+    """
+    The sensor sits beside the tool, so the push it feels is a torque.
+    """
+    reading = lowered_tool.contact_wrench()
+    lowered_tool.simulation.step_simulation(tool_drop.settling_time)
 
     reading.apply()
 
-    sensor_P_contact = np.array([-SENSOR_OFFSET, 0.0, TOOL_WIDTH / 2.0])
+    sensor_P_contact = np.array(
+        [-tool_drop.sensor_offset, 0.0, tool_drop.tool_width / 2.0]
+    )
     np.testing.assert_allclose(
         lowered_tool.sensor.measured_wrench.torque,
         np.cross(sensor_P_contact, lowered_tool.sensor.measured_wrench.force),
         atol=1e-3,
     )
+
+
+def test_a_tool_the_simulation_does_not_hold_is_reported(
+    lowered_tool: LoweredToolWorld,
+) -> None:
+    """
+    A tool the simulation does not know fails the reading instead of writing garbage.
+    """
+    stranger = Body(name=PrefixedName("stranger"))
+    reading = PhysicallySimulatedContactWrench(
+        world=lowered_tool.world,
+        tool=stranger,
+        sensor=lowered_tool.sensor,
+        simulation=lowered_tool.simulation,
+    )
+
+    with pytest.raises(ContactWrenchUnavailableError):
+        reading.apply()

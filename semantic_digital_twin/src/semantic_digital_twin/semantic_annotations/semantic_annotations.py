@@ -14,6 +14,9 @@ from random_events.product_algebra import SimpleEvent
 from semantic_digital_twin.datastructures.alignment import AlignmentPair
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.datastructures.variables import SpatialVariables
+from semantic_digital_twin.semantic_annotations.exceptions import (
+    ToolWithoutFootprintError,
+)
 from semantic_digital_twin.exceptions import (
     NoGraspGeometry,
     HandleWiderThanLong,
@@ -1751,18 +1754,40 @@ class Tool(HasGraspCandidates, ABC):
         return end_effector
 
     @property
+    def bounding_box_in_tool_frame(self) -> VolumetricBoundingBox:
+        """
+        The box around the tool's collision shapes, in the frame that follows a tool
+        path.
+        """
+        return self.root.collision.as_bounding_box_collection_in_frame(
+            self.get_tool_frame()
+        ).bounding_box()
+
+    @property
     def contact_face_distance(self) -> float:
         """
         How far the face that meets the surface sits from the frame that follows a tool
         path, in m, along the tool's own z axis, which is the axis pointing away from
         the gripper.
         """
-        tool_frame = self.get_tool_frame()
-        return float(
-            self.root.collision.as_bounding_box_collection_in_frame(tool_frame)
-            .bounding_box()
-            .max_z
-        )
+        return float(self.bounding_box_in_tool_frame.max_z)
+
+    @property
+    def contact_face_span(self) -> float:
+        """
+        The narrow side of the face that meets the surface, in m: the widest strip the
+        tool covers whichever way it is turned about its z axis.
+
+        :raises ToolWithoutFootprintError: If the tool has no shape or its face no
+            extent.
+        """
+        if not self.root.collision:
+            raise ToolWithoutFootprintError(tool=self)
+        box = self.bounding_box_in_tool_frame
+        span = min(box.depth, box.width)
+        if span <= 0.0:
+            raise ToolWithoutFootprintError(tool=self)
+        return span
 
     @abstractmethod
     def tool_alignment(self, target: Body | Pose) -> list[AlignmentPair]:

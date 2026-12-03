@@ -6,6 +6,7 @@ springs in its fingers and the drive moving its base across the floor.
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -14,7 +15,7 @@ from scipy.spatial.transform import Rotation
 
 from ...pytest_environment import runs_in_continuous_integration
 
-from semantic_digital_twin.adapters.multi_sim import MujocoSim
+from semantic_digital_twin.adapters.multi_sim import MujocoBuilder, MujocoSim
 from semantic_digital_twin.datastructures.definitions import (
     GripperState,
     StaticJointState,
@@ -179,6 +180,41 @@ def test_the_drive_servos_have_the_gains_the_base_declares(hsrb):
         drive_servos.translation_gains
     )
     assert gains_by_degree_of_freedom[drive.yaw] == drive_servos.rotation_gains
+
+
+def test_the_arm_servos_have_the_gains_the_arm_declares(hsrb: HSRB) -> None:
+    """
+    Each joint of the arm is servoed with the gains its arm declares for it.
+    """
+    world = hsrb._world
+    arm = hsrb.mobile_base.torso.arm
+    gains_by_degree_of_freedom = {
+        degree_of_freedom: actuator.gains
+        for actuator in world.actuators
+        for degree_of_freedom in actuator.dofs
+    }
+
+    for joint, drive in arm.drive_of_each_joint.items():
+        degree_of_freedom = world.get_connection_by_name(joint).raw_dof
+        assert gains_by_degree_of_freedom[degree_of_freedom] == drive.gains
+
+
+def test_the_built_scene_drives_every_commanded_joint(
+    hsrb: HSRB, tmp_path: Path
+) -> None:
+    """
+    The MuJoCo scene built from the world has an actuator for each joint a controller
+    commands.
+    """
+    world = hsrb._world
+    commanded = {
+        world.get_connection_by_name(joint).raw_dof.name.name for joint in HSRBJoint
+    }
+    builder = MujocoBuilder()
+
+    builder.build_world(world=world, file_path=str(tmp_path / "scene.xml"))
+
+    assert commanded <= {actuator.target for actuator in builder.spec.actuators}
 
 
 def test_every_body_standing_on_the_base_carries_its_own_weight(hsrb):

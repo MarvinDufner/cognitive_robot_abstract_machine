@@ -14,6 +14,8 @@ from rclpy.executors import MultiThreadedExecutor
 from giskardpy.ros2_tools.wrench_compensation_node import WrenchCompensationNode
 from semantic_digital_twin.robots.hsrb import HSRBWristForceTorqueSensor
 
+# %% running the node
+
 
 def main() -> None:
     """

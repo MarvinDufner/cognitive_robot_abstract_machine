@@ -1,3 +1,7 @@
+"""
+Monitors that watch what a force/torque sensor measures.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -21,10 +25,7 @@ from semantic_digital_twin.world_description.world_entity import Body
 class ContactForceReached(SucceedsOnObservingTrue, MotionStatechartNode):
     """
     Observes ``True`` once the force/torque sensor measuring for a link reports a force
-    above :attr:`threshold`.
-
-    Reads the sensor annotation rather than a topic, so the same node serves a real
-    sensor and one a simulation writes.
+    above :attr:`contact_threshold` in enough readings in a row.
     """
 
     tip_link: Body
@@ -32,17 +33,15 @@ class ContactForceReached(SucceedsOnObservingTrue, MotionStatechartNode):
     Link whose contact is watched, measured by the sensor closest to it on the chain.
     """
 
-    threshold: float = 2.0
+    threshold: float | None = None
     """
-    Force magnitude that counts, in N.
-
-    Above the noise of carrying the tool and below the force a press holds.
+    Force magnitude that counts as contact, in N, or ``None`` for the sensor's own :attr
+    :`~semantic_digital_twin.robots.robot_parts.ForceTorqueSensor.contact_threshold`.
     """
 
     confirming_readings: int = 3
     """
-    How many readings in a row have to be above :attr:`threshold`, so that an isolated
-    spike in the sensor's data path cannot end a descent in mid-air.
+    How many readings in a row have to be above :attr:`contact_threshold`.
     """
 
     _sensor: ForceTorqueSensor | None = field(init=False, default=None, repr=False)
@@ -57,7 +56,7 @@ class ContactForceReached(SucceedsOnObservingTrue, MotionStatechartNode):
 
     _readings_above_threshold: int = field(init=False, default=0, repr=False)
     """
-    How many of the most recent readings in a row were above :attr:`threshold`.
+    How many of the most recent readings in a row were above :attr:`contact_threshold`.
     """
 
     _observation: ObservationStateValues = field(
@@ -67,20 +66,26 @@ class ContactForceReached(SucceedsOnObservingTrue, MotionStatechartNode):
     What the last reading was observed as, held while no new one arrives.
     """
 
+    @property
+    def contact_threshold(self) -> float:
+        """
+        The force magnitude that counts as contact, in N.
+        """
+        if self.threshold is None:
+            return self._sensor.contact_threshold
+        return self.threshold
+
     def build_artifacts(self) -> MotionNodeArtifacts:
         """
-        Resolve the sensor.
-
-        The observation itself is written by :meth:`on_tick`, since the wrench lives
-        with the sensor rather than in the controller's own data.
+        Resolve the sensor; the observation is written by :meth:`on_tick`.
         """
-        self._sensor = ForceTorqueSensor.for_tip(self.context.world, self.tip_link)
+        self._sensor = ForceTorqueSensor.measuring_sensor(self.tip_link)
         return MotionNodeArtifacts()
 
     def on_tick(self) -> ObservationStateValues | None:
         """
-        Counts readings rather than control cycles, which run faster than some sensors
-        publish, so that one spike cannot confirm itself.
+        Observe the latest reading; a tick without a new reading keeps the last
+        observation.
         """
         if self._sensor.readings_received == self._readings_counted:
             return self._observation
@@ -91,10 +96,9 @@ class ContactForceReached(SucceedsOnObservingTrue, MotionStatechartNode):
     def _observe(self, force: np.ndarray) -> ObservationStateValues:
         """
         :param force: The force of the reading just taken.
-        :return: What it amounts to. Only its magnitude counts: the tool meets a surface
-            at whatever angle it is held.
+        :return: What it amounts to, judged by its magnitude alone.
         """
-        if np.linalg.norm(force) <= self.threshold:
+        if np.linalg.norm(force) <= self.contact_threshold:
             self._readings_above_threshold = 0
             return ObservationStateValues.FALSE
         self._readings_above_threshold += 1
@@ -103,6 +107,10 @@ class ContactForceReached(SucceedsOnObservingTrue, MotionStatechartNode):
         return ObservationStateValues.FALSE
 
     def on_reset(self) -> None:
+        """
+        Restarts counting readings and forgets the observation, see
+        :meth:`~cramph.node.StatechartNode.on_reset`.
+        """
         self._readings_above_threshold = 0
         self._observation = ObservationStateValues.UNKNOWN
         self._readings_counted = self._sensor.readings_received

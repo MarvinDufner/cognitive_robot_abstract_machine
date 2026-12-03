@@ -1,103 +1,65 @@
 """
-Exceptions raised while a force/torque sensor's readings are compensated, and the
-outcomes one of them carries.
+Exceptions raised while a force/torque sensor's readings are compensated.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
+
+from typing_extensions import TYPE_CHECKING
 
 from giskardpy.data_types.exceptions import SetupException
-from giskardpy.middleware.ros2.exceptions import ExecutionException
 
-# %% what a re-tare settles on
+if TYPE_CHECKING:
+    from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 
-
-class RetareOutcome(StrEnum):
-    """
-    What a re-tare request settled on.
-    """
-
-    TIMED_OUT = "re-tare timed out waiting for samples"
-    MOVED = "the sensor was not held still, so the bias is unchanged"
-    APPLIED = "bias applied"
-
-
-# %% what can go wrong
-
-
-@dataclass
-class WrenchCompensationUnavailable(SetupException):
-    """
-    Raised when nothing offers the service that re-tares a force/torque sensor.
-    """
-
-    service: str
-    """
-    The service that went unanswered.
-    """
-
-    def error_message(self) -> str:
-        return f'No wrench compensation node offers "{self.service}".'
-
-    def suggest_correction(self) -> str:
-        return (
-            "Start a wrench compensation node for this sensor, reading the topic its "
-            "driver publishes."
-        )
-
-
-@dataclass
-class ForceTorqueSensorNotTared(ExecutionException):
-    """
-    Raised when a force/torque sensor could not be tared before it is used.
-
-    Pressing with an untared sensor drives the tool by whatever the reading holds
-    besides contact, which is mostly the weight of what hangs past the sensor.
-    """
-
-    service: str
-    """
-    The re-tare service that was asked.
-    """
-
-    outcome: RetareOutcome
-    """
-    What the compensation node settled on instead.
-    """
-
-    def error_message(self) -> str:
-        return f'Re-taring through "{self.service}" failed: {self.outcome}'
-
-    def suggest_correction(self) -> str:
-        return "Hold the sensor still and out of contact, then ask again."
+# %% a sensor a compensation node cannot be started for
 
 
 @dataclass
 class SensorNeedsNoCompensationError(SetupException):
     """
-    Raised when a compensation node is started for a sensor that has nothing to
-    compensate, or whose output is the reading it would have to read.
+    Raised when a compensation node is started for a sensor whose driver already
+    publishes the contact wrench.
     """
 
-    sensor_type: type
+    sensor_type: type[ForceTorqueSensor]
+    """
+    The sensor the node was started for.
+    """
+
+    def error_message(self) -> str:
+        return f"{self.sensor_type.__name__} states no wrench compensation."
+
+    def suggest_correction(self) -> str:
+        return "Read the sensor straight off its driver."
+
+
+@dataclass
+class CompensationFeedsItselfError(SetupException):
+    """
+    Raised when a compensation node would publish onto the topic it reads.
+    """
+
+    sensor_type: type[ForceTorqueSensor]
     """
     The sensor the node was started for.
     """
 
     def error_message(self) -> str:
         return (
-            f"{self.sensor_type.__name__} states no wrench compensation, or states one "
-            f"that publishes onto the very topic it reads."
+            f"The wrench compensation of {self.sensor_type.__name__} publishes onto "
+            f"the topic it reads."
         )
 
     def suggest_correction(self) -> str:
         return (
-            "Read the sensor straight off its driver, or give its annotation a "
-            "compensation whose uncompensated topic differs from the one the sensor is "
-            "read from."
+            "Give the sensor's compensation an uncompensated topic that differs from "
+            "the one the sensor is read from."
         )
+
+
+# %% replaying a recording
 
 
 @dataclass

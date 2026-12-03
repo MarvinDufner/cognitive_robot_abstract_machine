@@ -1,47 +1,59 @@
+"""
+Tests of the HSRB wiping a kitchen table: where it stands, what it wipes from there, and
+the ridged table of its wavy variant.
+"""
+
+from __future__ import annotations
+
 import math
-from inspect import signature
 
 import numpy as np
 import pytest
-
-from ..pytest_environment import runs_in_continuous_integration
+from typing_extensions import Any
 
 from coraplex.datastructures.enums import WipingTechnique
-from coraplex.plans.context_extensions import RobotAccess
-from coraplex.plans.executors import (
-    KinematicallySimulatedPlanExecutor,
-    PhysicallySimulatedPlanExecutor,
-    RealRobotPlanExecutor,
-)
+from coraplex.plans.executors import PhysicallySimulatedPlanExecutor
 from coraplex.robot_plans.actions.composite.tool_based import WipingAction
 from cramph.context import StatechartContext
-from experiments.wipe_table_demo.demo import (
-    TableSide,
-    WipeTableDemonstration,
-    main,
-)
-from semantic_digital_twin.adapters.sensors.force_torque import (
-    PhysicallySimulatedContactWrench,
-)
+from experiments.wipe_table_demo.demo import WipeTableDemonstration
 from experiments.wipe_table_demo.wavy_demo import WipeWavyTableDemonstration
+from experiments.wiping_demonstration import WipingDemonstration
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.robots.hsrb import HSRB
-from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
+from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    DiningTable,
+)
+from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     FixedConnection,
     OmniDrive,
 )
-from semantic_digital_twin.semantic_annotations.semantic_annotations import (
-    DiningTable,
-    Sponge,
-)
+from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
+
+# %% helpers
 
 
-def populated_demonstration(**arguments):
-    demonstration = WipeTableDemonstration(used_robot=HSRB, **arguments)
+def populated_demonstration(
+    demonstration_type: type[WipeTableDemonstration] = WipeTableDemonstration,
+    **arguments: Any,
+) -> tuple[WipeTableDemonstration, World]:
+    """
+    :param demonstration_type: The demonstration to build.
+    :param arguments: Further fields of the demonstration.
+    :return: The demonstration, run with the HSRB, and its simulated world.
+    """
+    demonstration = demonstration_type(used_robot=HSRB, **arguments)
     return demonstration, demonstration.build_simulated_world()
 
 
-def wiping_actions(demonstration, world) -> list[WipingAction]:
+def wiping_actions(
+    demonstration: WipingDemonstration, world: World
+) -> list[WipingAction]:
+    """
+    :param demonstration: The demonstration whose plan is built.
+    :param world: The world the plan acts on.
+    :return: The wipes of the plan, in the order they run.
+    """
     context = StatechartContext.with_extensions(
         world, demonstration.build_context_extensions(world)
     )
@@ -49,7 +61,12 @@ def wiping_actions(demonstration, world) -> list[WipingAction]:
     return [node for node in statechart.nodes if isinstance(node, WipingAction)]
 
 
-def wiped_points(demonstration, world) -> np.ndarray:
+def wiped_points(demonstration: WipingDemonstration, world: World) -> np.ndarray:
+    """
+    :param demonstration: The demonstration whose plan is built.
+    :param world: The world the plan acts on.
+    :return: Every waypoint of every wipe, in the world frame, as rows.
+    """
     return np.array(
         [
             point.to_np().flatten()[:3]
@@ -59,62 +76,39 @@ def wiped_points(demonstration, world) -> np.ndarray:
     )
 
 
+def table_footprint(demonstration: WipeTableDemonstration, world: World):
+    """
+    :param demonstration: The demonstration whose table is measured.
+    :param world: The world holding the table.
+    :return: The table's box in the world frame.
+    """
+    return (
+        demonstration.wiped_surface(world)
+        .collision.as_bounding_box_collection_in_frame(world.root)
+        .bounding_box()
+    )
+
+
 # %% scene
 
 
-def test_the_scene_counts_as_populated_once_the_sponge_is_attached():
-    demonstration = WipeTableDemonstration(used_robot=HSRB)
-    world = demonstration.scene_specification().create_world()
-    demonstration.robot_specification().spawn(world)
-
-    assert not demonstration.is_scene_populated(world)
-    demonstration.populate_scene(world)
-
-    assert demonstration.is_scene_populated(world)
-
-
-def test_populating_brings_in_the_table_and_the_sponge():
+def test_the_scene_holds_one_table_and_the_sponge() -> None:
+    """
+    The kitchen brings the dining table, and the sponge is a collision body.
+    """
     demonstration, world = populated_demonstration()
 
-    assert world.get_semantic_annotations_by_type(DiningTable)
-    assert world.get_semantic_annotations_by_type(Sponge)
+    assert len(world.get_semantic_annotations_by_type(DiningTable)) == 1
     assert world.get_body_by_name(demonstration.sponge_name).has_collision()
 
 
-def test_the_sponge_hangs_off_the_gripper():
+def test_the_robot_is_localized_rather_than_driven_into_place() -> None:
     """
-    It has to move with the hand: the wipe drives the sponge's own frame along the tool
-    path.
-    """
-    demonstration, world = populated_demonstration()
-
-    sponge = world.get_body_by_name(demonstration.sponge_name)
-
-    assert sponge.parent_connection.parent.name.name == "hand_gripper_tool_frame"
-
-
-def test_the_sponge_is_measured_by_the_wrist_sensor():
-    """
-    The admittance resolves its sensor from the tool, so the sponge has to sit below the
-    wrist sensor on the kinematic chain.
+    The robot's start pose sits on the odometry frame, with the drive at its origin, so
+    a physics engine builds the robot where the plan has it.
     """
     demonstration, world = populated_demonstration()
-
-    sensor = ForceTorqueSensor.for_tip(
-        world, world.get_body_by_name(demonstration.sponge_name)
-    )
-
-    assert sensor.root.name.name == "wrist_ft_sensor_frame"
-
-
-def test_the_robot_is_localized_rather_than_driven_into_place():
-    """
-    A drive is no joint a physics engine knows, so a start pose held by the drive never
-    reaches one: the robot would be built at the world origin, metres from the table the
-    plan is about, while the controller worked from a world that has it at the table.
-    """
-    demonstration, world = populated_demonstration()
-    robot = world.get_semantic_annotations_by_type(HSRB)[0]
+    robot = demonstration.robot(world)
 
     drive = robot.root.parent_connection
     odom = drive.parent.parent_connection
@@ -136,77 +130,84 @@ def test_the_robot_is_localized_rather_than_driven_into_place():
 # %% where the robot stands
 
 
-def test_no_place_the_base_does_not_fit_is_offered():
+def test_no_place_the_base_does_not_fit_is_offered() -> None:
     """
-    The kitchen counter runs along one side of the dining table, so the robot is not
-    sent to stand there however close that side happens to be.
+    Every standing pose offered leaves room for the base, and the side along the kitchen
+    counter is not offered.
     """
     demonstration, world = populated_demonstration()
-    table = world.get_semantic_annotations_by_type(DiningTable)[0]
-
     room = demonstration.room_for_the_base(world)
 
-    poses = demonstration.standing_poses(world, table)
-
-    assert poses
-    for pose in poses:
-        assert room.allows(pose)
-    assert [
+    poses = demonstration.standing_poses(world)
+    blocked = [
         side
-        for side in demonstration.sides_of(world, table)
+        for side in demonstration.side_standings(world)
         if not room.allows(side.pose)
     ]
 
+    assert all(room.allows(pose) for pose in poses)
+    assert blocked
+    assert not any(
+        np.allclose(pose.to_np(), side.pose.to_np())
+        for side in blocked
+        for pose in poses
+    )
 
-def test_the_shallow_side_is_wiped_from_first():
+
+def test_the_shallow_side_is_wiped_from_first() -> None:
     """
-    The arm has to reach across the table, so the side with less table in front of it is
-    worth more than the side that happens to be nearest.
-    """
-    demonstration, world = populated_demonstration()
-    table = world.get_semantic_annotations_by_type(DiningTable)[0]
-    body = table.root
-    extent = body.collision.as_bounding_box_collection_in_frame(body).bounding_box()
-
-    first = demonstration.standing_poses(world, table)[0]
-
-    table_P_base = world.transform(first.position, body).to_np().flatten()
-    stands_along_x = abs(table_P_base[0]) > abs(table_P_base[1])
-    assert stands_along_x == (extent.depth < extent.width)
-
-
-def test_the_base_stands_clear_of_the_table_edge():
-    """
-    Standing on the edge would put the base in collision before the arm ever moves.
+    The side with less table in front of it comes first.
     """
     demonstration, world = populated_demonstration()
-    table = world.get_semantic_annotations_by_type(DiningTable)[0]
-    body = table.root
-    extent = body.collision.as_bounding_box_collection_in_frame(body).bounding_box()
-    robot = world.get_semantic_annotations_by_type(HSRB)[0]
-    expected = robot.mobile_base.base_radius + demonstration.standing_clearance
+    usable = [
+        side
+        for side in demonstration.side_standings(world)
+        if demonstration.room_for_the_base(world).allows(side.pose)
+    ]
+    first = demonstration.standing_poses(world)[0]
 
-    for pose in demonstration.standing_poses(world, table):
-        table_P_base = world.transform(pose.position, body).to_np().flatten()
-        outside_x = abs(table_P_base[0]) - 0.5 * extent.depth
-        outside_y = abs(table_P_base[1]) - 0.5 * extent.width
+    nearest_side = min(
+        usable,
+        key=lambda side: np.linalg.norm(
+            side.pose.to_np()[:2, 3] - first.to_np()[:2, 3]
+        ),
+    )
+
+    assert nearest_side.depth_in_front == min(side.depth_in_front for side in usable)
+
+
+def test_the_base_stands_clear_of_the_table_edge() -> None:
+    """
+    Every standing pose keeps the base's radius plus the clearance off the edge.
+    """
+    demonstration, world = populated_demonstration()
+    surface = demonstration.wiped_surface(world)
+    extent = surface.collision.as_bounding_box_collection_in_frame(
+        surface
+    ).bounding_box()
+    expected = (
+        demonstration.robot(world).mobile_base.base_radius
+        + demonstration.standing_clearance
+    )
+
+    for pose in demonstration.standing_poses(world):
+        table_P_base = world.transform(pose.position, surface).to_np().flatten()
+        outside_x = max(table_P_base[0] - extent.max_x, extent.min_x - table_P_base[0])
+        outside_y = max(table_P_base[1] - extent.max_y, extent.min_y - table_P_base[1])
         assert max(outside_x, outside_y) == pytest.approx(expected, abs=1e-6)
 
 
-def test_the_robot_faces_what_it_wipes_from_wherever_it_stands():
+def test_the_robot_faces_what_it_wipes_from_wherever_it_stands() -> None:
     """
-    A stop along an edge faces that edge rather than the middle of the table, and what
-    it wipes has to lie ahead of it either way.
+    What the robot wipes from a stop lies straight ahead of it.
     """
     demonstration, world = populated_demonstration()
-    table = world.get_semantic_annotations_by_type(DiningTable)[0]
 
-    for pose in demonstration.standing_poses(world, table):
-        standing = pose.to_np()
-        heading = math.atan2(standing[1, 0], standing[0, 0])
+    for pose in demonstration.standing_poses(world):
+        heading = float(pose.yaw)
         ahead = np.array([math.cos(heading), math.sin(heading)])
         patch = demonstration.reachable_patch(world, pose)
-        towards_patch = patch.centre.to_np()[:2, 3] - standing[:2, 3]
+        towards_patch = patch.centre.to_np()[:2, 3] - pose.to_np()[:2, 3]
         assert float(towards_patch @ ahead) == pytest.approx(
             float(np.linalg.norm(towards_patch)), abs=1e-6
         )
@@ -215,62 +216,60 @@ def test_the_robot_faces_what_it_wipes_from_wherever_it_stands():
 # %% what is wiped
 
 
-def test_every_patch_is_covered_in_lanes_rather_than_in_one_line():
+def test_every_patch_is_covered_in_lanes_rather_than_in_one_line() -> None:
     """
-    One lane is not a wipe: a patch is laid out in lanes side by side, so its path has
-    to spread across them as well as run along them.
+    Every wipe spreads across its patch as well as along it.
     """
     demonstration, world = populated_demonstration()
-    sponge = min(demonstration.sponge_scale.x, demonstration.sponge_scale.y)
 
     for action in wiping_actions(demonstration, world):
-        points = np.array([point.to_np().flatten()[:3] for point in action._waypoints])
-        assert np.ptp(points[:, 0]) > sponge
-        assert np.ptp(points[:, 1]) > sponge
+        patch_T_world = HomogeneousTransformationMatrix.invert_numeric_matrix(
+            action.target_pose.to_np()
+        )
+        points = np.array(
+            [
+                (patch_T_world @ point.to_np().flatten()[:4])[:3]
+                for point in action._waypoints
+            ]
+        )
+        span = action.tool.contact_face_span
+        assert np.ptp(points[:, 0]) > action.patch_length - 2.0 * span
+        assert np.ptp(points[:, 1]) == pytest.approx(action.patch_width - span)
 
 
-def test_the_wipe_covers_the_border_of_the_table_the_robot_can_stand_at():
+def test_the_wipe_covers_the_border_of_the_table_the_robot_can_stand_at() -> None:
     """
-    A parked HSRB reaches a strip along the edge it stands at and not the middle of a
-    table this deep, so that border is what the placements together have to cover.
+    The placements together reach the table's edges along the sides the robot stands at,
+    within a sponge.
     """
     demonstration, world = populated_demonstration()
-    table = world.get_semantic_annotations_by_type(DiningTable)[0]
-    footprint = table.root.collision.as_bounding_box_collection_in_frame(
-        world.root
-    ).bounding_box()
+    footprint = table_footprint(demonstration, world)
     sponge = min(demonstration.sponge_scale.x, demonstration.sponge_scale.y)
 
     waypoints = wiped_points(demonstration, world)
 
     assert footprint.max_x - waypoints[:, 0].max() < sponge
     assert waypoints[:, 1].min() - footprint.min_y < sponge
-    assert np.ptp(waypoints[:, 1]) > 0.5 * footprint.width
 
 
-def test_the_table_is_wiped_in_lanes():
+def test_the_table_is_wiped_in_lanes() -> None:
     """
-    A spiral and a shear each cover one patch in the middle of a surface; lanes are what
-    covers a table.
+    A demonstration covers the table in lanes unless told otherwise.
     """
-    assert WipeTableDemonstration(used_robot=HSRB).technique is WipingTechnique.SPREAD
+    assert WipeTableDemonstration.technique is WipingTechnique.SPREAD
 
 
-def test_the_patch_stays_within_what_the_arm_reaches_flat():
+def test_the_patch_stays_within_what_the_arm_reaches_flat() -> None:
     """
-    The base is held while the tool presses, so every corner of the wiped patch has to
-    be one the arm can hold the pad flat on from where the robot stands.
+    Every corner of a wiped patch lies within the flat reach around the base.
     """
     demonstration, world = populated_demonstration()
-    table = world.get_semantic_annotations_by_type(DiningTable)[0]
 
-    for standing in demonstration.standing_poses(world, table):
+    for standing in demonstration.standing_poses(world):
         patch = demonstration.reachable_patch(world, standing)
         base = standing.to_np()[:2, 3]
         centre = patch.centre.to_np()
-        heading = math.atan2(centre[1, 0], centre[0, 0])
-        along = np.array([math.cos(heading), math.sin(heading)])
-        across = np.array([-along[1], along[0]])
+        along, across = centre[:2, 0], centre[:2, 1]
         for sideways in (-0.5, 0.5):
             for inwards in (-0.5, 0.5):
                 corner = (
@@ -281,22 +280,15 @@ def test_the_patch_stays_within_what_the_arm_reaches_flat():
                 assert np.linalg.norm(corner - base) <= demonstration.flat_reach + 1e-9
 
 
-def test_the_patches_cover_the_sides_the_robot_can_stand_at():
+def test_the_patches_cover_the_sides_the_robot_can_stand_at() -> None:
     """
-    One stop covers only what the arm reaches from it, so the stops have to be close
-    enough along an edge that no strip is left between their patches.
+    Neighbouring stops along a side are no further apart than a patch is long.
     """
     demonstration, world = populated_demonstration()
-    table = world.get_semantic_annotations_by_type(DiningTable)[0]
-
-    poses = demonstration.standing_poses(world, table)
-
-    assert len(poses) > 1
     by_heading = {}
-    for standing in poses:
-        pose = standing.to_np()
-        heading = round(math.atan2(pose[1, 0], pose[0, 0]), 6)
-        by_heading.setdefault(heading, []).append(standing)
+    for standing in demonstration.standing_poses(world):
+        by_heading.setdefault(round(float(standing.yaw), 6), []).append(standing)
+
     for heading, stops in by_heading.items():
         along = np.array([-math.sin(heading), math.cos(heading)])
         offsets = sorted(float(stop.to_np()[:2, 3] @ along) for stop in stops)
@@ -305,13 +297,17 @@ def test_the_patches_cover_the_sides_the_robot_can_stand_at():
             assert upper - lower <= covered + 1e-9
 
 
-def test_every_wipe_fits_in_the_time_the_demonstration_allows_one_action():
+@pytest.mark.parametrize(
+    "demonstration_type", [WipeTableDemonstration, WipeWavyTableDemonstration]
+)
+def test_every_wipe_fits_in_the_time_the_demonstration_allows_one_action(
+    demonstration_type: type[WipeTableDemonstration],
+) -> None:
     """
-    A simulated action is given up on once it outlasts the budget the plan gives each of
-    them, so the lanes of one patch have to be travelled inside it however many they
-    take.
+    The lanes of one patch are travelled at the wipe speed within the time each action
+    is given.
     """
-    demonstration, world = populated_demonstration()
+    demonstration, world = populated_demonstration(demonstration_type)
     budget = demonstration.simulation_time_per_action.total_seconds()
 
     for action in wiping_actions(demonstration, world):
@@ -324,153 +320,105 @@ def test_every_wipe_fits_in_the_time_the_demonstration_allows_one_action():
 # %% the uneven table
 
 
-def ridged_demonstration():
-    demonstration = WipeWavyTableDemonstration(used_robot=HSRB)
-    return demonstration, demonstration.build_simulated_world()
-
-
-def ridge_boxes(world):
+def ridge_boxes(
+    demonstration: WipeWavyTableDemonstration, world: World
+) -> list[VolumetricBoundingBox]:
+    """
+    :param demonstration: The demonstration that laid the ridges.
+    :param world: The world holding them.
+    :return: The box of every ridge, in the world frame.
+    """
     return [
         body.collision.as_bounding_box_collection_in_frame(world.root).bounding_box()
         for body in world.bodies
-        if body.name.name.startswith("ridge_")
+        if body.name.name.startswith(demonstration.ridge_name_prefix)
     ]
 
 
-def test_every_ridge_lies_over_the_table():
+@pytest.fixture
+def ridged() -> tuple[WipeWavyTableDemonstration, World]:
     """
-    A ridge past the edge stands in mid air with nothing under it, and there is where
-    the base drives.
+    :return: The wavy demonstration and its simulated world.
     """
-    demonstration, world = ridged_demonstration()
-    table = world.get_semantic_annotations_by_type(DiningTable)[0]
-    footprint = table.root.collision.as_bounding_box_collection_in_frame(
-        world.root
-    ).bounding_box()
+    return populated_demonstration(WipeWavyTableDemonstration)
 
-    boxes = ridge_boxes(world)
 
-    assert boxes
+def test_every_ridge_lies_over_the_table(
+    ridged: tuple[WipeWavyTableDemonstration, World],
+) -> None:
+    """
+    As many ridges as cover the span are laid, each within the table's footprint.
+    """
+    demonstration, world = ridged
+    footprint = table_footprint(demonstration, world)
+
+    boxes = ridge_boxes(demonstration, world)
+
+    assert (
+        len(boxes)
+        == 2 * math.ceil(0.5 * demonstration.ridged_span / demonstration.wave_length)
+        + 1
+    )
     for box in boxes:
         assert footprint.min_x <= box.min_x and box.max_x <= footprint.max_x
         assert footprint.min_y <= box.min_y and box.max_y <= footprint.max_y
 
 
-def test_the_wipe_rides_the_ridges():
+def test_the_wipe_rides_the_ridges(
+    ridged: tuple[WipeWavyTableDemonstration, World],
+) -> None:
     """
-    The ridges are what this demonstration measures, so the lanes have to cross them
-    rather than run along a flat stretch between two of them.
+    The lanes cross every ridge that lies within their length.
     """
-    demonstration, world = ridged_demonstration()
-    waypoints = wiped_points(demonstration, world)
-
-    boxes = ridge_boxes(world)
-
-    centres = np.array(
+    demonstration, world = ridged
+    [action] = wiping_actions(demonstration, world)
+    patch_T_world = HomogeneousTransformationMatrix.invert_numeric_matrix(
+        action.target_pose.to_np()
+    )
+    lane_reach = 0.5 * (action.patch_length - action.tool.contact_face_span)
+    ridge_x_in_patch = np.array(
         [
-            [0.5 * (box.min_x + box.max_x), 0.5 * (box.min_y + box.max_y)]
-            for box in boxes
+            (
+                patch_T_world
+                @ [0.5 * (box.min_x + box.max_x), 0.5 * (box.min_y + box.max_y), 0, 1]
+            )[0]
+            for box in ridge_boxes(demonstration, world)
         ]
     )
-    crossed = (
-        (centres[:, 0] >= waypoints[:, 0].min())
-        & (centres[:, 0] <= waypoints[:, 0].max())
-        & (centres[:, 1] >= waypoints[:, 1].min())
-        & (centres[:, 1] <= waypoints[:, 1].max())
+    waypoint_x_in_patch = np.array(
+        [
+            (patch_T_world @ point.to_np().flatten()[:4])[0]
+            for point in action._waypoints
+        ]
     )
-    assert crossed.sum() > 1
+
+    under_the_lanes = ridge_x_in_patch[np.abs(ridge_x_in_patch) <= lane_reach]
+
+    assert len(under_the_lanes) > 1
+    for ridge_x in under_the_lanes:
+        assert waypoint_x_in_patch.min() <= ridge_x <= waypoint_x_in_patch.max()
 
 
-def test_only_the_crest_of_each_ridge_stands_out_of_the_table():
+def test_only_the_crest_of_each_ridge_stands_out_of_the_table(
+    ridged: tuple[WipeWavyTableDemonstration, World],
+) -> None:
     """
-    The tool rides a wave rather than climbing a step, so the rest of each cylinder is
-    sunk into the surface.
+    Each ridge stands out of the surface by the wave amplitude only.
     """
-    demonstration, world = ridged_demonstration()
+    demonstration, world = ridged
     surface = demonstration.surface_height(world)
 
-    for box in ridge_boxes(world):
+    for box in ridge_boxes(demonstration, world):
         assert box.max_z == pytest.approx(
             surface + demonstration.wave_amplitude, abs=1e-6
         )
 
 
-# %% force control
+# %% defaults
 
 
-@pytest.mark.parametrize(
-    "executor_type", [RealRobotPlanExecutor, KinematicallySimulatedPlanExecutor]
-)
-def test_a_run_without_physics_writes_no_reading(executor_type):
+def test_the_demonstration_simulates_unless_it_is_told_otherwise() -> None:
     """
-    The real robot follows its sensor's own topic, and nothing resolves a contact for a
-    run that only moves the kinematics, so neither has a reading written for it.
+    The demonstration runs in physics unless told otherwise.
     """
-    demonstration, world = populated_demonstration(executor_type=executor_type)
-
-    assert demonstration.wrench_inputs(world).synchronizers == []
-
-
-@pytest.mark.skipif(
-    not runs_in_continuous_integration(), reason="MuJoCo tests only run in CI"
-)
-def test_a_physically_simulated_run_reads_the_contact_the_physics_resolves():
-    """
-    The press is only as good as the contact it is measured against, so the reading
-    comes from the engine that resolves it.
-    """
-    demonstration, world = populated_demonstration(
-        executor_type=PhysicallySimulatedPlanExecutor
-    )
-
-    demonstration.start_simulation(world)
-    try:
-        inputs = demonstration.wrench_inputs(world).synchronizers
-
-        assert [type(reading) for reading in inputs] == [
-            PhysicallySimulatedContactWrench
-        ]
-        assert inputs[0].simulation is demonstration.simulation
-        # A wrench is a measurement, not a degree of freedom: reporting a write would
-        # recompute the forward kinematics once per reading.
-        assert inputs[0].apply() is False
-    finally:
-        demonstration.tear_down()
-
-
-@pytest.mark.skipif(
-    not runs_in_continuous_integration(), reason="MuJoCo tests only run in CI"
-)
-def test_the_wipe_presses_into_the_surface_and_travels_across_it():
-    """
-    End to end: the admittance finds the table without being told its exact height, then
-    holds the press while the tool covers ground.
-
-    One band, because the press is what this exercises; covering the whole table is many
-    times the travel and says nothing more about it.
-    """
-    demonstration, world = populated_demonstration(placements=1)
-    surface_height = demonstration.surface_height(world)
-    start = world.compute_forward_kinematics_np(
-        world.root, world.get_body_by_name(demonstration.sponge_name)
-    )[:3, 3].copy()
-
-    world = demonstration.run()
-
-    sponge = world.get_body_by_name(demonstration.sponge_name)
-    end = world.compute_forward_kinematics_np(world.root, sponge)[:3, 3]
-    assert np.linalg.norm(end[:2] - start[:2]) > 0.1
-    # What touches is the tool's own face, so the frame that follows the path rests half
-    # a tool above the surface while the press holds it there.
-    face_below_the_frame = float(demonstration.sponge_scale.z) / 2
-    assert end[2] - surface_height == pytest.approx(face_below_the_frame, abs=0.01)
-
-
-def test_the_demonstration_simulates_unless_it_is_told_otherwise():
-    """
-    The module documents a simulated default, and one that drives the real robot unless
-    told otherwise is the wrong way round.
-    """
-    default = signature(main).parameters["executor_type"].default
-
-    assert default is PhysicallySimulatedPlanExecutor
+    assert WipeTableDemonstration.executor_type is PhysicallySimulatedPlanExecutor

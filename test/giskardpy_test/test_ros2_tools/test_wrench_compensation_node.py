@@ -1,32 +1,46 @@
-from dataclasses import dataclass
+"""
+Tests of the wrench compensation: removing the load from a reading, re-taring the bias,
+and the ROS 2 node that does both for a sensor.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
 
 import numpy as np
 import pytest
+from geometry_msgs.msg import TransformStamped, WrenchStamped
+from rclpy.node import Node
 from std_srvs.srv import Trigger
-from typing_extensions import Any
+from typing_extensions import Iterator
 
 from giskardpy.ros2_tools.exceptions import (
-    ForceTorqueSensorNotTared,
-    WrenchCompensationUnavailable,
+    CompensationFeedsItselfError,
+    SensorNeedsNoCompensationError,
 )
 from giskardpy.ros2_tools.wrench_compensation_node import (
     BiasEstimator,
     RetareOutcome,
-    WrenchCompensationClient,
+    WrenchCompensationNode,
     WrenchGravityCompensator,
 )
-from krrood_spatial_math.spatial_types import RotationMatrix
+from krrood.ormatic.utils import classproperty
+from krrood_spatial_math.spatial_types import Quaternion, RotationMatrix
 from semantic_digital_twin.datastructures.wrench import Wrench
-from semantic_digital_twin.robots.hsrb import HSRBService
+from semantic_digital_twin.robots.hsrb import (
+    HSRBFrame,
+    HSRBService,
+    HSRBWristForceTorqueSensor,
+)
 from semantic_digital_twin.robots.robot_parts import (
     ForceTorqueSensor,
-    ForceTorqueSensorLoad,
+    WrenchCompensation,
 )
+from semantic_digital_twin.robots.tracy import TracyLeftForceTorqueSensor
+from semantic_digital_twin.world_description.world_entity import Body
 
-UPRIGHT = np.eye(3)
-"""
-Sensor axes aligned with the gravity frame, so gravity points along sensor -z.
-"""
+# %% readings of a sensor at rest
 
 
 def rotated_about_x(angle: float) -> np.ndarray:
@@ -37,13 +51,16 @@ def rotated_about_x(angle: float) -> np.ndarray:
     return RotationMatrix.from_rpy(roll=angle).to_np()[:3, :3]
 
 
-def reading_at_rest(load: ForceTorqueSensorLoad, base_R_sensor: np.ndarray) -> Wrench:
+def reading_at_rest(
+    compensator: WrenchGravityCompensator, gravity_frame_R_sensor: np.ndarray
+) -> Wrench:
     """
-    The raw wrench the identified model predicts when nothing touches the tool.
+    :param compensator: The compensator whose load and gravity the reading follows.
+    :param gravity_frame_R_sensor: How the sensor is turned against gravity.
+    :return: The raw wrench the load predicts when nothing touches the tool.
     """
-    gravity_in_sensor = base_R_sensor.T @ np.array(
-        [0.0, 0.0, -WrenchGravityCompensator().gravity]
-    )
+    load = compensator.load
+    gravity_in_sensor = compensator.gravity_in_sensor(gravity_frame_R_sensor)
     return Wrench(
         force=load.force_offset + load.mass * gravity_in_sensor,
         torque=load.torque_offset + np.cross(load.first_moment, gravity_in_sensor),
@@ -51,276 +68,458 @@ def reading_at_rest(load: ForceTorqueSensorLoad, base_R_sensor: np.ndarray) -> W
 
 
 @pytest.fixture
-def wrist_load(hsr_world_copy) -> ForceTorqueSensorLoad:
+def wrist_compensator() -> WrenchGravityCompensator:
     """
-    The identified wrist load, read off the robot annotation as the bringup does.
+    :return: A compensator for the identified load of the HSR's wrist sensor.
     """
-    return ForceTorqueSensor.for_tip(
-        hsr_world_copy, hsr_world_copy.get_body_by_name("hand_gripper_tool_frame")
-    ).compensation.load
+    return WrenchGravityCompensator(load=HSRBWristForceTorqueSensor.compensation.load)
 
 
 # %% removing the load
 
 
 @pytest.mark.parametrize("angle", [0.0, 0.5, np.pi / 2, np.pi, -1.3])
-def test_a_resting_sensor_reports_no_contact_in_any_pose(angle, wrist_load):
+def test_a_resting_sensor_reports_no_contact_in_any_pose(
+    angle: float, wrist_compensator: WrenchGravityCompensator
+) -> None:
     """
-    The load's weight swings through the sensor axes as the wrist turns, so it has to be
-    removed using the live orientation rather than a fixed offset.
+    The load's weight is removed using the live orientation, whichever it is.
     """
-    load = wrist_load
-    compensator = WrenchGravityCompensator(load=load)
-    base_R_sensor = rotated_about_x(angle)
+    gravity_frame_R_sensor = rotated_about_x(angle)
 
-    contact = compensator.contact_wrench(
-        reading_at_rest(load, base_R_sensor), base_R_sensor
+    contact = wrist_compensator.contact_wrench(
+        wrist_compensator.load_compensated_residual(
+            reading_at_rest(wrist_compensator, gravity_frame_R_sensor),
+            gravity_frame_R_sensor,
+        )
     )
 
     np.testing.assert_allclose(contact.force, np.zeros(3), atol=1e-9)
     np.testing.assert_allclose(contact.torque, np.zeros(3), atol=1e-9)
 
 
-def test_a_push_survives_the_compensation(wrist_load):
-    load = wrist_load
-    compensator = WrenchGravityCompensator(load=load)
-    at_rest = reading_at_rest(load, UPRIGHT)
+def test_a_push_survives_the_compensation(
+    wrist_compensator: WrenchGravityCompensator,
+) -> None:
+    """
+    A force on top of the load is all that is left of the reading.
+    """
+    upright = rotated_about_x(0.0)
+    at_rest = reading_at_rest(wrist_compensator, upright)
     push = np.array([0.0, 0.0, -8.0])
 
-    contact = compensator.contact_wrench(
-        Wrench(force=at_rest.force + push, torque=at_rest.torque), UPRIGHT
+    contact = wrist_compensator.contact_wrench(
+        wrist_compensator.load_compensated_residual(
+            Wrench(force=at_rest.force + push, torque=at_rest.torque), upright
+        )
     )
 
     np.testing.assert_allclose(contact.force, push, atol=1e-9)
 
 
-def test_an_unidentified_sensor_passes_its_reading_through():
+def test_an_unidentified_sensor_passes_its_reading_through() -> None:
     """
-    The default load is nothing mounted, so compensation must not invent a correction.
+    With nothing mounted the reading stays as it was.
     """
     compensator = WrenchGravityCompensator()
     reading = np.array([1.0, -2.0, 3.0])
 
-    contact = compensator.contact_wrench(Wrench(force=reading, torque=reading), UPRIGHT)
+    contact = compensator.contact_wrench(
+        compensator.load_compensated_residual(
+            Wrench(force=reading, torque=reading), rotated_about_x(0.0)
+        )
+    )
 
     np.testing.assert_allclose(contact.force, reading)
     np.testing.assert_allclose(contact.torque, reading)
 
 
-def test_gravity_points_down_in_a_level_sensor():
+def test_gravity_points_down_in_a_level_sensor() -> None:
+    """
+    In a level sensor gravity points along its -z.
+    """
     compensator = WrenchGravityCompensator()
 
     np.testing.assert_allclose(
-        compensator.gravity_in_sensor(UPRIGHT), [0.0, 0.0, -compensator.gravity]
+        compensator.gravity_in_sensor(rotated_about_x(0.0)),
+        [0.0, 0.0, -compensator.gravity],
     )
+
+
+def test_a_measured_bias_is_subtracted_from_later_readings() -> None:
+    """
+    The re-tare bias is taken off every residual.
+    """
+    drift = np.array([0.0, 0.0, 2.5])
+    compensator = WrenchGravityCompensator(bias=Wrench(force=drift))
+
+    contact = compensator.contact_wrench(Wrench(force=drift))
+
+    np.testing.assert_allclose(contact.force, np.zeros(3))
 
 
 # %% re-taring
 
 
-def test_a_still_sensor_yields_its_mean_residual():
+def test_a_still_sensor_yields_its_mean_residual() -> None:
+    """
+    The bias of a still window is the mean of its residuals.
+    """
     estimator = BiasEstimator(required_samples=10)
     residual = np.array([0.4, -0.2, 1.1])
     generator = np.random.default_rng(0)
+    forces = residual + generator.normal(
+        scale=0.01, size=(estimator.required_samples, 3)
+    )
 
-    for _ in range(estimator.required_samples):
-        estimator.add(
-            Wrench(
-                force=residual + generator.normal(scale=0.01, size=3), torque=residual
-            )
-        )
+    for force in forces:
+        estimator.add_residual(Wrench(force=force, torque=residual))
 
-    bias = estimator.result()
-    np.testing.assert_allclose(bias.force, residual, atol=0.05)
+    bias = estimator.mean_bias()
+    np.testing.assert_allclose(bias.force, forces.mean(axis=0))
     np.testing.assert_allclose(bias.torque, residual)
 
 
-def test_a_moving_sensor_is_refused():
+def test_a_moving_sensor_is_refused() -> None:
     """
-    Averaging while the arm moves would fold real motion into the bias.
+    A window whose forces spread too far yields no bias.
     """
     estimator = BiasEstimator(required_samples=10, stationary_force_spread=0.5)
 
     for sample in range(estimator.required_samples):
-        estimator.add(Wrench(force=np.array([float(sample), 0.0, 0.0])))
+        estimator.add_residual(Wrench(force=np.array([float(sample), 0.0, 0.0])))
 
-    assert estimator.result() is None
+    assert estimator.mean_bias() is None
 
 
-def test_a_window_counts_what_it_collected():
+def test_a_window_counts_what_it_collected() -> None:
     """
-    A re-tare that ran out of time reports how far it got, which is what tells a reader
-    the readings are arriving too slowly.
+    A window counts its residuals until it is cleared.
     """
     estimator = BiasEstimator(required_samples=4)
 
     assert estimator.collected == 0
-    estimator.add(Wrench())
-    estimator.add(Wrench())
+    estimator.add_residual(Wrench())
+    estimator.add_residual(Wrench())
 
     assert estimator.collected == 2
 
-    estimator.reset()
+    estimator.clear_window()
 
     assert estimator.collected == 0
 
 
-def test_a_window_reports_how_far_its_forces_spread():
+def test_a_window_reports_how_far_its_forces_spread() -> None:
     """
-    A rejected window is only actionable if it says by how much, since the bar has to
-    sit above whatever the sensor reads at rest.
+    The spread is the largest per-axis standard deviation of the forces.
     """
     estimator = BiasEstimator(required_samples=2)
 
-    estimator.add(Wrench(force=np.array([0.0, 0.0, 1.0])))
-    estimator.add(Wrench(force=np.array([0.0, 0.0, 3.0])))
+    estimator.add_residual(Wrench(force=np.array([0.0, 0.0, 1.0])))
+    estimator.add_residual(Wrench(force=np.array([0.0, 0.0, 3.0])))
 
     assert estimator.force_spread == pytest.approx(1.0)
 
 
-def test_noise_averages_out_between_the_halves_of_a_window():
+def test_noise_averages_out_between_the_halves_of_a_window() -> None:
     """
-    A reading that only jitters has to look different from one that is walking away, or
-    a re-tare cannot say which stopped it.
+    A jittering reading does not shift between the halves of a window.
     """
     estimator = BiasEstimator(required_samples=4)
     for force in (-1.0, 1.0, -1.0, 1.0):
-        estimator.add(Wrench(force=np.array([0.0, 0.0, force])))
+        estimator.add_residual(Wrench(force=np.array([0.0, 0.0, force])))
 
     assert estimator.force_shift == pytest.approx(0.0)
 
 
-def test_a_drifting_reading_shows_up_as_a_shift_across_the_window():
+def test_a_drifting_reading_shows_up_as_a_shift_across_the_window() -> None:
+    """
+    A drifting reading shifts by the difference of the halves' means.
+    """
     estimator = BiasEstimator(required_samples=4)
     for force in (0.0, 1.0, 2.0, 3.0):
-        estimator.add(Wrench(force=np.array([0.0, 0.0, force])))
+        estimator.add_residual(Wrench(force=np.array([0.0, 0.0, force])))
 
     # The halves average 0.5 and 2.5.
     assert estimator.force_shift == pytest.approx(2.0)
 
 
-def test_a_short_window_is_not_a_result():
+def test_a_short_window_is_not_a_result() -> None:
+    """
+    A window short of its count yields no bias.
+    """
     estimator = BiasEstimator(required_samples=10)
 
-    assert not estimator.add(Wrench())
-    assert estimator.result() is None
+    assert not estimator.add_residual(Wrench())
+    assert estimator.mean_bias() is None
 
 
-def test_the_window_is_full_only_at_the_requested_count():
+def test_the_window_is_full_only_at_the_requested_count() -> None:
+    """
+    Adding a residual reports a full window exactly at the requested count.
+    """
     estimator = BiasEstimator(required_samples=3)
 
-    assert [estimator.add(Wrench()) for _ in range(3)] == [
+    assert [estimator.add_residual(Wrench()) for _ in range(3)] == [
         False,
         False,
         True,
     ]
 
 
-def test_a_measured_bias_is_subtracted_from_later_readings():
-    drift = np.array([0.0, 0.0, 2.5])
-    compensator = WrenchGravityCompensator(bias=Wrench(force=drift))
-
-    contact = compensator.contact_wrench(Wrench(force=drift), UPRIGHT)
-
-    np.testing.assert_allclose(contact.force, np.zeros(3))
-
-
 # %% the load comes from the robot annotation
 
 
-def test_the_wrist_load_is_read_from_the_robot(hsr_world_copy):
-    sensor = ForceTorqueSensor.for_tip(
-        hsr_world_copy, hsr_world_copy.get_body_by_name("hand_gripper_tool_frame")
+def test_the_wrist_load_is_read_from_the_robot(hsr_tool_frame: Body) -> None:
+    """
+    The sensor measuring for the HSR's hand carries the identified wrist load.
+    """
+    sensor = ForceTorqueSensor.measuring_sensor(hsr_tool_frame)
+    expected = HSRBWristForceTorqueSensor.compensation.load
+
+    load = sensor.compensation.load
+
+    assert load.mass == expected.mass
+    np.testing.assert_array_equal(load.first_moment, expected.first_moment)
+    np.testing.assert_array_equal(load.force_offset, expected.force_offset)
+    np.testing.assert_array_equal(load.torque_offset, expected.torque_offset)
+
+
+# %% the node
+
+
+@dataclass(eq=False)
+class SensorCompensatedOntoItsOwnTopic(HSRBWristForceTorqueSensor):
+    """
+    A sensor whose compensation would publish onto the topic it reads.
+    """
+
+    @classproperty
+    def compensation(cls) -> WrenchCompensation:
+        return WrenchCompensation(
+            uncompensated_topic_name=cls.topic_name,
+            gravity_frame=HSRBFrame.BASE_FOOTPRINT,
+            retare_service=HSRBService.RETARE_WRENCH,
+        )
+
+
+@dataclass
+class TransformsAtOneRotation:
+    """
+    Stands in for a tf buffer that places the sensor at one fixed rotation.
+    """
+
+    gravity_frame_R_sensor: np.ndarray
+    """
+    The rotation every lookup answers with.
+    """
+
+    available: bool = True
+    """
+    Whether any transform is available.
+    """
+
+    def can_transform(self, target: str, source: str, time: object) -> bool:
+        return self.available
+
+    def lookup_transform(
+        self, target: str, source: str, time: object
+    ) -> TransformStamped:
+        quaternion = Quaternion.from_rotation_matrix(
+            RotationMatrix(data=self.gravity_frame_R_sensor)
+        ).to_np()
+        transform = TransformStamped()
+        rotation = transform.transform.rotation
+        rotation.x, rotation.y, rotation.z, rotation.w = map(float, quaternion)
+        return transform
+
+
+@dataclass
+class RecordingPublisher:
+    """
+    Stands in for a publisher, keeping what is published.
+    """
+
+    published: list[WrenchStamped] = field(default_factory=list)
+    """
+    The messages published so far.
+    """
+
+    def publish(self, message: WrenchStamped) -> None:
+        self.published.append(message)
+
+
+def wrench_message(wrench: Wrench) -> WrenchStamped:
+    """
+    :param wrench: The reading the message carries.
+    :return: A raw reading of the wrist sensor.
+    """
+    message = WrenchStamped()
+    message.header.frame_id = HSRBWristForceTorqueSensor.frame_name
+    message.wrench.force.x, message.wrench.force.y, message.wrench.force.z = map(
+        float, wrench.force
+    )
+    message.wrench.torque.x, message.wrench.torque.y, message.wrench.torque.z = map(
+        float, wrench.torque
+    )
+    return message
+
+
+@pytest.fixture
+def compensation_node(rclpy_node: Node) -> Iterator[WrenchCompensationNode]:
+    """
+    :return: A node compensating the wrist sensor, held upright, publishing into a
+        recording.
+    """
+    node = WrenchCompensationNode(
+        sensor=HSRBWristForceTorqueSensor,
+        node_name="wrench_compensation_under_test",
+        estimator=BiasEstimator(required_samples=3),
+        retare_timeout=5.0,
+    )
+    node.tf_buffer = TransformsAtOneRotation(gravity_frame_R_sensor=np.eye(3))
+    node.publisher = RecordingPublisher()
+    yield node
+    node.destroy_node()
+
+
+def test_a_sensor_whose_driver_compensates_it_gets_no_node(rclpy_node: Node) -> None:
+    """
+    A sensor that declares no compensation cannot be compensated.
+    """
+    with pytest.raises(SensorNeedsNoCompensationError):
+        WrenchCompensationNode(sensor=TracyLeftForceTorqueSensor)
+
+
+def test_a_node_never_publishes_onto_the_topic_it_reads(rclpy_node: Node) -> None:
+    """
+    A compensation whose output is its input is refused.
+    """
+    with pytest.raises(CompensationFeedsItselfError):
+        WrenchCompensationNode(sensor=SensorCompensatedOntoItsOwnTopic)
+
+
+def test_the_node_publishes_the_contact_of_each_reading(
+    compensation_node: WrenchCompensationNode,
+) -> None:
+    """
+    A reading at rest plus a push is published as the push alone.
+    """
+    upright = np.eye(3)
+    at_rest = reading_at_rest(compensation_node.compensator, upright)
+    push = np.array([0.0, 0.0, -8.0])
+
+    compensation_node._on_message(
+        wrench_message(Wrench(force=at_rest.force + push, torque=at_rest.torque))
     )
 
-    assert sensor.compensation.load.mass > 0.0
-    assert sensor.compensation.load.first_moment.shape == (3,)
+    [published] = compensation_node.publisher.published
+    force = published.wrench.force
+    np.testing.assert_allclose([force.x, force.y, force.z], push, atol=1e-9)
 
 
-# %% asking for a re-tare
-
-RETARE_SERVICE = HSRBService.RETARE_WRENCH
-
-
-@dataclass
-class ServiceAnsweringOneOutcome:
+def test_a_reading_tf_cannot_place_is_dropped(
+    compensation_node: WrenchCompensationNode,
+) -> None:
     """
-    Stands in for a service client, answering every request the same way.
+    Without the sensor's orientation nothing is published.
     """
+    compensation_node.tf_buffer.available = False
 
-    outcome: RetareOutcome
+    compensation_node._on_message(wrench_message(Wrench()))
+
+    assert compensation_node.publisher.published == []
+
+
+def retare_while_feeding(
+    node: WrenchCompensationNode, readings: list[Wrench]
+) -> Trigger.Response:
     """
-    What the answer reports.
+    Ask the node for a re-tare and feed it readings until it answers.
+
+    :param node: The node to re-tare.
+    :param readings: The readings to feed, in turn, as long as the re-tare runs.
+    :return: The node's answer.
     """
+    answers: list[Trigger.Response] = []
+    asking = threading.Thread(
+        target=lambda: answers.append(
+            node._on_retare(Trigger.Request(), Trigger.Response())
+        )
+    )
+    asking.start()
+    while not node._collecting and asking.is_alive():
+        asking.join(timeout=0.001)
+    for reading in readings:
+        node._on_message(wrench_message(reading))
+    asking.join()
+    return answers[0]
 
-    offered: bool = True
+
+def test_a_still_window_applies_its_bias(
+    compensation_node: WrenchCompensationNode,
+) -> None:
     """
-    Whether anything offers the service at all.
+    A window taken at rest with a constant drift sets that drift as the bias.
     """
+    at_rest = reading_at_rest(compensation_node.compensator, np.eye(3))
+    drift = np.array([0.0, 0.0, 2.5])
+    drifted = Wrench(force=at_rest.force + drift, torque=at_rest.torque)
 
-    calls: int = 0
+    answer = retare_while_feeding(
+        compensation_node,
+        [drifted] * compensation_node.estimator.required_samples,
+    )
+
+    assert answer.success
+    assert answer.message == RetareOutcome.APPLIED
+    np.testing.assert_allclose(compensation_node.compensator.bias.force, drift)
+
+
+def test_a_window_that_moved_leaves_the_bias(
+    compensation_node: WrenchCompensationNode,
+) -> None:
     """
-    How many requests were answered.
+    A window whose forces spread too far is refused, and the bias stays.
     """
+    at_rest = reading_at_rest(compensation_node.compensator, np.eye(3))
+    spread = 10.0 * compensation_node.estimator.stationary_force_spread
+    moving = [
+        Wrench(force=at_rest.force + [step * spread, 0.0, 0.0], torque=at_rest.torque)
+        for step in range(compensation_node.estimator.required_samples)
+    ]
 
-    def wait_for_service(self, timeout_sec: float) -> bool:
-        return self.offered
+    answer = retare_while_feeding(compensation_node, moving)
 
-    def call(self, request: Trigger.Request) -> Trigger.Response:
-        self.calls += 1
-        response = Trigger.Response()
-        response.success = self.outcome is RetareOutcome.APPLIED
-        response.message = self.outcome
-        return response
+    assert not answer.success
+    assert answer.message == RetareOutcome.MOVED
+    np.testing.assert_array_equal(compensation_node.compensator.bias.force, np.zeros(3))
 
 
-@dataclass
-class NodeOfferingOneService:
+def test_a_window_without_readings_times_out(
+    compensation_node: WrenchCompensationNode,
+) -> None:
     """
-    Stands in for a ROS node, handing out one prepared service client.
+    A re-tare that receives no readings answers that it timed out.
     """
+    compensation_node.retare_timeout = 0.01
 
-    client: ServiceAnsweringOneOutcome
+    answer = compensation_node._on_retare(Trigger.Request(), Trigger.Response())
+
+    assert not answer.success
+    assert answer.message == RetareOutcome.TIMED_OUT
+    assert not compensation_node._collecting
+
+
+def test_a_second_retare_is_refused_while_one_runs(
+    compensation_node: WrenchCompensationNode,
+) -> None:
     """
-    The client every request is made through.
+    A re-tare asked for while another collects its window is refused.
     """
+    compensation_node._collecting = True
 
-    def create_client(self, service_type: type[Any], service_name: str):
-        return self.client
+    answer = compensation_node._on_retare(Trigger.Request(), Trigger.Response())
 
-
-def test_a_sensor_that_was_tared_needs_nothing_further():
-    client = ServiceAnsweringOneOutcome(outcome=RetareOutcome.APPLIED)
-
-    WrenchCompensationClient(
-        node=NodeOfferingOneService(client=client), service=RETARE_SERVICE
-    ).retare()
-
-    assert client.calls == 1
-
-
-@pytest.mark.parametrize("outcome", [RetareOutcome.MOVED, RetareOutcome.TIMED_OUT])
-def test_a_refused_window_stops_the_plan_instead_of_pressing_on(outcome):
-    """
-    Pressing with an untared sensor drives the tool by the weight of the gripper.
-    """
-    client = ServiceAnsweringOneOutcome(outcome=outcome)
-
-    with pytest.raises(ForceTorqueSensorNotTared) as raised:
-        WrenchCompensationClient(
-            node=NodeOfferingOneService(client=client), service=RETARE_SERVICE
-        ).retare()
-
-    assert raised.value.outcome is outcome
-    assert raised.value.service == RETARE_SERVICE
-
-
-def test_a_compensation_node_that_is_not_running_is_reported():
-    client = ServiceAnsweringOneOutcome(outcome=RetareOutcome.APPLIED, offered=False)
-
-    with pytest.raises(WrenchCompensationUnavailable):
-        WrenchCompensationClient(
-            node=NodeOfferingOneService(client=client), service=RETARE_SERVICE
-        ).retare()
-
-    assert client.calls == 0
+    assert not answer.success
+    assert answer.message == RetareOutcome.BUSY

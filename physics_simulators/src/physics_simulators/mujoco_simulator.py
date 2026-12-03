@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, InitVar
 from enum import StrEnum
 from threading import RLock
-from typing_extensions import Any
+from typing_extensions import Any, Iterator
 
 import mujoco
 import mujoco.viewer
@@ -17,6 +17,24 @@ from physics_simulators.base_simulator import (
     SimulatorCallbackResult,
     SimulatorState,
 )
+
+
+@dataclass(kw_only=True, eq=False)
+class ContactWrench:
+    """
+    The force and torque the contacts of a scene exert on a group of bodies, both in
+    the world frame.
+    """
+
+    force: numpy.ndarray
+    """
+    The total contact force, in N.
+    """
+
+    torque: numpy.ndarray
+    """
+    The total contact torque, in N m, about the point it was asked for.
+    """
 
 
 class HeadlessGraphicsBackend(StrEnum):
@@ -396,42 +414,39 @@ class MujocoSimulator(BaseSimulator):
 
     @BaseSimulator.simulator_callback
     def get_contact_wrench(
-        self, body_names: list[str], about_position: numpy.ndarray
+        self, body_names: list[str], torque_reference_point: numpy.ndarray
     ) -> SimulatorCallbackResult:
         """
         Get the wrench the rest of the scene presses onto a group of bodies with.
 
         Contacts within the group cancel each other out and are left out, so the result
         is what a sensor carrying the group would measure, bar the group's own weight and
-        inertia.
+        inertia. Only the named bodies form the group, not their children.
 
         :param body_names: The names of the bodies that are touched.
-        :param about_position: The point the torque is taken about, in the world frame.
-        :return: A SimulatorCallbackResult with a numpy array of shape (6,): the force
-            and then the torque, both in the world frame.
+        :param torque_reference_point: The point the torque is taken about, in the world
+            frame.
+        :return: A SimulatorCallbackResult with a :class:`ContactWrench` as the result.
         """
-        body_ids = set()
-        for body_name in body_names:
-            get_body = self.get_body(body_name)
-            if (
-                get_body.type
-                != SimulatorCallbackResult.ResultType.SUCCESS_WITHOUT_EXECUTION
-            ):
-                return get_body
-            body_ids.add(get_body.result.id)
+        if not body_names:
+            return SimulatorCallbackResult(
+                type=SimulatorCallbackResult.ResultType.FAILURE_WITHOUT_EXECUTION,
+                info="A contact wrench needs at least one body to act on",
+            )
         force = numpy.zeros(3)
         torque = numpy.zeros(3)
         with self._model_lock:
-            for index in range(self._mj_data.ncon):
+            body_ids = set()
+            for body_name in body_names:
+                get_body = self.get_body(body_name)
+                if (
+                    get_body.type
+                    != SimulatorCallbackResult.ResultType.SUCCESS_WITHOUT_EXECUTION
+                ):
+                    return get_body
+                body_ids.add(get_body.result.id)
+            for index in self._contacts_crossing(body_ids):
                 contact = self._mj_data.contact[index]
-                group_holds_second = (
-                    self._mj_model.geom_bodyid[contact.geom2] in body_ids
-                )
-                group_holds_first = (
-                    self._mj_model.geom_bodyid[contact.geom1] in body_ids
-                )
-                if group_holds_second == group_holds_first:
-                    continue
                 contact_wrench = numpy.zeros(6)
                 mujoco.mj_contactForce(
                     self._mj_model, self._mj_data, index, contact_wrench
@@ -439,17 +454,32 @@ class MujocoSimulator(BaseSimulator):
                 # MuJoCo reports the wrench in the contact's own frame, acting on the
                 # body of the second geom.
                 contact_R_world = contact.frame.reshape(3, 3)
+                group_holds_second = (
+                    self._mj_model.geom_bodyid[contact.geom2] in body_ids
+                )
                 sign = 1.0 if group_holds_second else -1.0
                 contact_force = sign * (contact_R_world.T @ contact_wrench[:3])
                 force += contact_force
                 torque += sign * (contact_R_world.T @ contact_wrench[3:]) + numpy.cross(
-                    contact.pos - about_position, contact_force
+                    contact.pos - torque_reference_point, contact_force
                 )
         return SimulatorCallbackResult(
             type=SimulatorCallbackResult.ResultType.SUCCESS_WITHOUT_EXECUTION,
             info=f"Getting the contact wrench on {body_names}",
-            result=numpy.concatenate([force, torque]),
+            result=ContactWrench(force=force, torque=torque),
         )
+
+    def _contacts_crossing(self, body_ids: set[int]) -> Iterator[int]:
+        """
+        :param body_ids: The ids of the bodies that form a group.
+        :return: The indices of the contacts between a body of the group and a body
+            outside it.
+        """
+        for index, contact in enumerate(self._mj_data.contact):
+            first_in_group = self._mj_model.geom_bodyid[contact.geom1] in body_ids
+            second_in_group = self._mj_model.geom_bodyid[contact.geom2] in body_ids
+            if first_in_group != second_in_group:
+                yield index
 
     @BaseSimulator.simulator_callback
     def get_geom_friction(self, geom_name: str) -> SimulatorCallbackResult:
@@ -1191,15 +1221,11 @@ class MujocoSimulator(BaseSimulator):
             body_ids.update(self.get_children_ids(body_id).result)
 
         contact_body_ids = set()
-        for contact in self._mj_data.contact:
-            geom_1_id = contact.geom1
-            geom_2_id = contact.geom2
-            body_1_id = self._mj_model.geom_bodyid[geom_1_id]
-            body_2_id = self._mj_model.geom_bodyid[geom_2_id]
-            if body_1_id in body_ids and body_2_id not in body_ids:
-                contact_body_ids.add(body_2_id)
-            elif body_2_id in body_ids and body_1_id not in body_ids:
-                contact_body_ids.add(body_1_id)
+        for index in self._contacts_crossing(body_ids):
+            contact = self._mj_data.contact[index]
+            body_1_id = self._mj_model.geom_bodyid[contact.geom1]
+            body_2_id = self._mj_model.geom_bodyid[contact.geom2]
+            contact_body_ids.add(body_2_id if body_1_id in body_ids else body_1_id)
 
         contact_body_names = {
             self._mj_model.body(contact_body_id).name

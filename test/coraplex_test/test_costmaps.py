@@ -801,43 +801,64 @@ def test_a_map_asked_for_no_candidates_says_so(pr2_apartment_context, asked_for)
 # %% asking a map about one pose
 
 
-def test_a_map_says_whether_it_leaves_anything_at_a_pose(pr2_apartment_context):
+@pytest.fixture
+def single_free_cell(pr2_apartment_context) -> Costmap:
     """
-    A caller holding a pose need not sample the map to find out whether it leaves the
-    robot anything there.
-    """
-    world, _, _ = pr2_apartment_context
-    centre = Pose.from_xyz_rpy(x=1.0, y=2.0, reference_frame=world.root)
-    costmap = Costmap(
-        resolution=0.1,
-        width=3,
-        height=3,
-        world=world,
-        origin=centre,
-        map=np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]),
-    )
-
-    assert costmap.allows(centre)
-    assert not costmap.allows(
-        Pose.from_xyz_rpy(x=1.1, y=2.0, reference_frame=world.root)
-    )
-
-
-def test_a_map_leaves_nothing_beyond_its_own_edge(pr2_apartment_context):
-    """
-    A pose off the map is as good as occupied: the map says nothing about it, and a
-    caller that read it as free would stand the robot somewhere nothing was checked.
+    :return: A map of three by three cells, only the middle one of which is free.
     """
     world, _, _ = pr2_apartment_context
-    costmap = Costmap(
+    return Costmap(
         resolution=0.1,
         width=3,
         height=3,
         world=world,
         origin=Pose.from_xyz_rpy(x=1.0, y=2.0, reference_frame=world.root),
-        map=np.ones((3, 3)),
+        map=np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]),
     )
 
-    assert not costmap.allows(
-        Pose.from_xyz_rpy(x=5.0, y=2.0, reference_frame=world.root)
+
+def test_a_map_says_whether_it_leaves_anything_at_a_pose(
+    single_free_cell: Costmap,
+) -> None:
+    """
+    The middle cell is free, and its neighbour one resolution further along x is not.
+    """
+    origin = single_free_cell.origin
+    world = single_free_cell.world
+    beside = Pose.from_xyz_rpy(
+        x=float(origin.x) + single_free_cell.resolution,
+        y=float(origin.y),
+        reference_frame=world.root,
     )
+
+    assert single_free_cell.allows(origin)
+    assert not single_free_cell.allows(beside)
+
+
+def test_a_map_reads_a_pose_given_in_another_frame(single_free_cell: Costmap) -> None:
+    """
+    A pose expressed relative to another body is looked up where it lies in the world.
+    """
+    world = single_free_cell.world
+    body = world.bodies[1]
+    body_T_origin = world.transform(single_free_cell.origin, body)
+
+    assert single_free_cell.allows(body_T_origin)
+
+
+@pytest.mark.parametrize("offset", [-0.2, 0.2])
+def test_a_map_leaves_nothing_beyond_its_own_edge(
+    single_free_cell: Costmap, offset: float
+) -> None:
+    """
+    A pose off the map, on either side, is as good as occupied.
+    """
+    origin = single_free_cell.origin
+    off_the_map = Pose.from_xyz_rpy(
+        x=float(origin.x) + offset,
+        y=float(origin.y),
+        reference_frame=single_free_cell.world.root,
+    )
+    single_free_cell.map = np.ones((3, 3))
+
+    assert not single_free_cell.allows(off_the_map)

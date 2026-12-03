@@ -12,7 +12,7 @@ import numpy.typing as npt
 # %% what acts on a frame
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, eq=False)
 class Wrench:
     """
     A force and a torque acting at one frame, laid out like ``geometry_msgs/Wrench``.
@@ -28,7 +28,7 @@ class Wrench:
     The torque, in N m, about the axes of the frame it acts at.
     """
 
-    def rotated_into(self, target_R_frame: npt.NDArray[np.float64]) -> Wrench:
+    def rotated(self, target_R_frame: npt.NDArray[np.float64]) -> Wrench:
         """
         The same wrench read in another frame that shares the point it acts at.
 

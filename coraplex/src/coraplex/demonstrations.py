@@ -271,6 +271,16 @@ class RobotDemonstration(ABC):
         :param world: The scene, which holds no robot yet.
         """
 
+    def populate_scene_with_robot(self, world: World) -> None:
+        """
+        Add what the plan needs once the robot stands in the scene, such as a tool held
+        in its hand.
+
+        Adds nothing unless a demonstration says what it needs.
+
+        :param world: The world holding the scene and the robot.
+        """
+
     @abstractmethod
     def build_context_extensions(self, world: World) -> list[ContextExtension]:
         """
@@ -331,18 +341,21 @@ class RobotDemonstration(ABC):
     def build_simulated_world(self) -> World:
         """
         Build the world for a simulated run, without contacting a controller: the scene,
-        with the robot of :meth:`robot_specification` put into it.
+        with the robot of :meth:`robot_specification` put into it, populated by
+        :meth:`populate_scene_with_robot`.
 
         :return: A world holding the scene and the robot.
         """
         world = self.build_scene()
         self.robot_specification().spawn(world)
+        self.populate_scene_with_robot(world)
         return world
 
     def fetch_real_world(self) -> World:
         """
         Fetch the world the controller serves and keep it synchronized with it, and
-        merge the scene into it unless :meth:`is_scene_populated` finds it there already.
+        merge the scene into it and populate it with what depends on the robot unless
+        :meth:`is_scene_populated` finds the scene there already.
 
         The scene's root is fixed to the root of the fetched world, which is the map frame
         the robot localizes in.
@@ -357,6 +370,7 @@ class RobotDemonstration(ABC):
                 scene,
                 root_connection=FixedConnection(parent=world.root, child=scene.root),
             )
+            self.populate_scene_with_robot(world)
         return world
 
     def acquire_world(self) -> World:
@@ -400,8 +414,9 @@ class RobotDemonstration(ABC):
         """
         :param world: The world the plan is performed in.
         :return: An executor of :attr:`executor_type`, set up the way this demonstration
-            performs its plan in :attr:`simulation`, if there is one, showing its runs
-            with :attr:`visualization`.
+            performs its plan in :attr:`simulation`, if there is one, carrying the
+            extensions of :meth:`build_executor_extensions` and showing its runs with
+            :attr:`visualization`.
         """
         executor_type = self.executor_type
         if self.simulation is not None:

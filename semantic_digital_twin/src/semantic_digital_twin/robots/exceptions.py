@@ -10,6 +10,10 @@ from semantic_digital_twin.exceptions import UsageError
 if TYPE_CHECKING:
     from semantic_digital_twin.robots.input_source import InputSource
     from semantic_digital_twin.robots.robot_part_mixins import RobotPartMixin
+    from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
+    from semantic_digital_twin.world_description.world_entity import (
+        KinematicStructureEntity,
+    )
 
 # %% assumptions a robot part makes about what is attached to it
 
@@ -290,3 +294,55 @@ class InvalidRobotAnnotation(UsageError):
 
     def suggest_correction(self) -> str:
         return "Restore consistent world entities, a default camera and robot part ownership."
+
+
+# %% finding the force/torque sensor that measures for a tip
+
+
+@dataclass
+class NoForceTorqueSensorForTipError(UsageError):
+    """
+    Raised when no force/torque sensor lies on the kinematic chain to a tip.
+    """
+
+    tip: KinematicStructureEntity
+    """
+    The tip whose kinematic chain carries no force/torque sensor.
+    """
+
+    def error_message(self) -> str:
+        return f"No ForceTorqueSensor lies on the kinematic chain to {self.tip.name}."
+
+    def suggest_correction(self) -> str:
+        return (
+            "Annotate a ForceTorqueSensor on a body between the world root and this "
+            "tip, or on a body fixed to one of them."
+        )
+
+
+@dataclass
+class AmbiguousForceTorqueSensorError(UsageError):
+    """
+    Raised when several force/torque sensors are equally close to a tip on its kinematic
+    chain.
+    """
+
+    tip: KinematicStructureEntity
+    """
+    The tip whose measurements are wanted.
+    """
+
+    sensors: list[ForceTorqueSensor]
+    """
+    The sensors bolted to the same body of the chain.
+    """
+
+    def error_message(self) -> str:
+        names = [str(sensor.name) for sensor in self.sensors]
+        return (
+            f"The ForceTorqueSensors {names} are equally close to {self.tip.name} on "
+            f"its kinematic chain."
+        )
+
+    def suggest_correction(self) -> str:
+        return "Annotate only one ForceTorqueSensor per body of the chain."
