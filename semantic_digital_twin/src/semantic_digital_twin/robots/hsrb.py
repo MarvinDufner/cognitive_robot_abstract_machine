@@ -259,14 +259,17 @@ class HSRBGripper(
     def setup_default_configuration_in_world_below_robot_root(
         cls, robot_root: KinematicStructureEntity
     ) -> Self:
-        return cls(
-            root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "hand_palm_link"
-            ),
-            tool_frame=robot_root._world.get_body_in_branch_by_name(
+        world = robot_root._world
+        palm = world.get_body_in_branch_by_name(robot_root, "hand_palm_link")
+        # HACK: real HSR URDF (from /robot_description) has no hand_gripper_tool_frame;
+        # fall back to hand_palm_link (same orientation, no tool-tip offset).
+        try:
+            tool_frame = world.get_body_in_branch_by_name(
                 robot_root, "hand_gripper_tool_frame"
-            ),
-        )
+            )
+        except Exception:
+            tool_frame = palm
+        return cls(root=palm, tool_frame=tool_frame)
 
 
 @dataclass(eq=False)

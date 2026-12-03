@@ -52,6 +52,7 @@ from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
     Point3,
     Pose,
+    Pose2D,
 )
 from semantic_digital_twin.adapters.multi_sim import MujocoSim
 from semantic_digital_twin.datastructures.definitions import TorsoState
@@ -779,7 +780,7 @@ class LaundryBasketDemonstration(RobotDemonstration):
             []
             if simulated
             else [
-                LookAtAction(target=Pose(reference_frame=basket.root)),
+                LookAtAction(look_target=Pose(reference_frame=basket.root)),
                 self.build_basket_search(basket=basket),
             ]
         )
@@ -801,13 +802,13 @@ class LaundryBasketDemonstration(RobotDemonstration):
                     MoveTorsoAction(torso_state=TorsoState.LOW),
                     *finding_the_basket,
                     NavigateAction(
-                        target_location=Pose.from_xyz_rpy(
+                        planar_goal_pose=Pose2D.from_xy_yaw(
                             x=self.standing_distance,
                             yaw=math.pi,
                             reference_frame=basket.root,
                         )
                     ),
-                    LookAtAction(target=Pose(reference_frame=basket.root)),
+                    LookAtAction(look_target=Pose(reference_frame=basket.root)),
                     laundry_grasp,
                     StatementNode(
                         statement=a(PickUpAction)(
