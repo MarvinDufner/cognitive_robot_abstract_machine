@@ -75,11 +75,15 @@ from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Bowl,
+    Cloth,
     LaundryBasket,
     Milk,
 )
 from semantic_digital_twin.specifications.connections import (
     Connection6DoFSpecification,
+)
+from semantic_digital_twin.specifications.kinematic_structure_entities import (
+    BodySpecification,
 )
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
 from krrood_spatial_math.spatial_types import Pose
@@ -1325,12 +1329,25 @@ def doing_laundry_engine(rclpy_node):
 
 
 @pytest.fixture
-def streamed_grasp(laundry_basket: LaundryBasket) -> HomogeneousTransformationMatrix:
+def laundry(laundry_basket: LaundryBasket) -> Cloth:
     """
-    :return: A grasp on the laundry in the basket, in the basket's world frame.
+    :return: The laundry in the basket, a cloth without collision geometry.
+    """
+    world = laundry_basket._world
+    body = BodySpecification(name="laundry").spawn(world, parent=laundry_basket.root)
+    with world.modify_world():
+        cloth = Cloth(root=body)
+        world.add_semantic_annotation(cloth)
+    return cloth
+
+
+@pytest.fixture
+def streamed_grasp(laundry: Cloth) -> HomogeneousTransformationMatrix:
+    """
+    :return: A grasp on the laundry, in its world frame.
     """
     return HomogeneousTransformationMatrix.from_xyz_rpy(
-        x=0.6, y=0.1, z=0.35, yaw=0.3, reference_frame=laundry_basket._world.root
+        x=0.6, y=0.1, z=0.35, yaw=0.3, reference_frame=laundry._world.root
     )
 
 
@@ -1352,35 +1369,36 @@ def tick_until_observed(
     return observation
 
 
-def test_the_streamed_laundry_grasp_is_recorded_on_the_basket(
-    laundry_basket, streamed_grasp, rclpy_node, doing_laundry_engine
+def test_the_streamed_laundry_grasp_is_recorded_as_the_pinch_on_the_laundry(
+    laundry, streamed_grasp, rclpy_node, doing_laundry_engine
 ) -> None:
     """
-    The grasp the engine streams ends up on the basket, read in the world's root frame.
+    The grasp the engine streams becomes the pinch on the laundry, read in the world's
+    root frame.
     """
     doing_laundry_engine(world_T_grasp=streamed_grasp)
-    node = LaundryGraspPerception(basket=laundry_basket)
-    build_perception_task(node, laundry_basket._world, rclpy_node)
+    node = LaundryGraspPerception(laundry=laundry)
+    build_perception_task(node, laundry._world, rclpy_node)
 
     node.on_start()
     tick_until_observed(node)
 
-    recorded = laundry_basket.laundry_grasp_pose
-    assert recorded.reference_frame is laundry_basket._world.root
+    recorded = laundry.pinch_pose
+    assert recorded.reference_frame is laundry._world.root
     assert recorded.to_np().flatten().tolist() == pytest.approx(
         streamed_grasp.to_np().flatten().tolist()
     )
 
 
 def test_the_engine_is_asked_for_its_t_shirt_pile_grasp(
-    laundry_basket, streamed_grasp, rclpy_node, doing_laundry_engine
+    laundry, streamed_grasp, rclpy_node, doing_laundry_engine
 ) -> None:
     """
     The grasp on the laundry is what the engine streams after the T-shirt pile query.
     """
     engine = doing_laundry_engine(world_T_grasp=streamed_grasp)
-    node = LaundryGraspPerception(basket=laundry_basket)
-    build_perception_task(node, laundry_basket._world, rclpy_node)
+    node = LaundryGraspPerception(laundry=laundry)
+    build_perception_task(node, laundry._world, rclpy_node)
 
     node.on_start()
     tick_until_observed(node)
@@ -1389,14 +1407,14 @@ def test_the_engine_is_asked_for_its_t_shirt_pile_grasp(
 
 
 def test_ending_the_node_cancels_the_streaming_query(
-    laundry_basket, streamed_grasp, rclpy_node, doing_laundry_engine
+    laundry, streamed_grasp, rclpy_node, doing_laundry_engine
 ) -> None:
     """
     The engine streams until it is told to stop, so the node stops it once it is done.
     """
     engine = doing_laundry_engine(world_T_grasp=streamed_grasp)
-    node = LaundryGraspPerception(basket=laundry_basket)
-    build_perception_task(node, laundry_basket._world, rclpy_node)
+    node = LaundryGraspPerception(laundry=laundry)
+    build_perception_task(node, laundry._world, rclpy_node)
     node.on_start()
     tick_until_observed(node)
 
@@ -1406,33 +1424,31 @@ def test_ending_the_node_cancels_the_streaming_query(
 
 
 def test_a_query_ended_without_a_grasp_fails_the_node(
-    laundry_basket, rclpy_node, doing_laundry_engine
+    laundry, rclpy_node, doing_laundry_engine
 ) -> None:
     """
     A query the engine aborts before it streamed a grasp records none and fails the
     node, instead of leaving it waiting for a grasp that never comes.
     """
     doing_laundry_engine(world_T_grasp=None)
-    node = LaundryGraspPerception(basket=laundry_basket)
-    build_perception_task(node, laundry_basket._world, rclpy_node)
+    node = LaundryGraspPerception(laundry=laundry)
+    build_perception_task(node, laundry._world, rclpy_node)
 
     node.on_start()
 
     assert tick_until_observed(node) == ObservationStateValues.FALSE
-    assert laundry_basket.laundry_grasp_pose is None
+    assert laundry.pinch_pose is None
 
 
-def test_a_missing_doing_laundry_engine_is_reported(laundry_basket, rclpy_node) -> None:
+def test_a_missing_doing_laundry_engine_is_reported(laundry, rclpy_node) -> None:
     """
     Without the engine the node gives up when it is built, instead of waiting forever.
     """
     pytest.importorskip("robokudo_msgs")
-    node = LaundryGraspPerception(
-        basket=laundry_basket, server_timeout=timedelta(seconds=1)
-    )
+    node = LaundryGraspPerception(laundry=laundry, server_timeout=timedelta(seconds=1))
 
     with pytest.raises(PerceptionSourceUnavailable):
-        build_perception_task(node, laundry_basket._world, rclpy_node)
+        build_perception_task(node, laundry._world, rclpy_node)
 
 
 # %% finding the laundry basket with RoboKudo's doing-laundry engine

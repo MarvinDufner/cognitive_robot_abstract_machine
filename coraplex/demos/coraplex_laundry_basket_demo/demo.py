@@ -71,6 +71,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cloth,
     Floor,
     LaundryBasket,
+    TShirt,
 )
 from semantic_digital_twin.specifications.connections import (
     Connection6DoFSpecification,
@@ -88,7 +89,6 @@ from semantic_digital_twin.world_description.inertial_properties import (
     Inertial,
 )
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection
-from semantic_digital_twin.world_description.world_entity import Body
 
 logger = logging.getLogger("coraplex.laundry_basket_demo")
 
@@ -341,37 +341,36 @@ class Crumpling:
 @dataclass(eq=False, repr=False, kw_only=True)
 class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
     """
-    Statechart node that records on a basket a grasp from above on the highest point of
-    a T-shirt, where RoboKudo's doing-laundry engine grasps the laundry, in place of
+    Statechart node that records on a T-shirt a pinch from above on its highest point,
+    where RoboKudo's doing-laundry engine grasps the laundry, in place of
     :class:`~coraplex.perception.LaundryGraspPerception` while the simulation has no
     perception.
     """
 
-    basket: LaundryBasket
-    """
-    The basket to record the grasp on.
-    """
-
-    t_shirt: Body
+    t_shirt: TShirt
     """
     The T-shirt on top of the laundry in the basket.
     """
 
     def on_tick(self) -> ObservationStateValues:
         """
-        :meth:`StatechartNode.on_tick`, recording the grasp where the T-shirt lies now
+        :meth:`StatechartNode.on_tick`, recording the pinch where the T-shirt lies now
         and observing true.
         """
         world = self.context.world
-        [surface] = self.t_shirt.visual.shapes
+        [surface] = self.t_shirt.root.visual.shapes
         x, y, z = max(
             surface.mesh_in_frame(world.root).vertices.tolist(),
             key=lambda vertex: vertex[2],
         )
         with world.modify_world():
-            self.basket.update_laundry_grasp_pose(
-                Pose.from_xyz_rpy(
-                    x=x, y=y, z=z, pitch=math.pi / 2, reference_frame=world.root
+            self.t_shirt.update_pinch_pose(
+                pinch_pose=Pose.from_xyz_rpy(
+                    x=x,
+                    y=y,
+                    z=z,
+                    pitch=math.pi / 2,
+                    reference_frame=world.root,
                 )
             )
         return ObservationStateValues.TRUE
@@ -670,7 +669,9 @@ class LaundryBasketDemonstration(RobotDemonstration):
             ),
         )
         with world.modify_world():
-            world.add_semantic_annotation(Cloth(root=laundry))
+            world.add_semantic_annotation(
+                Cloth(root=laundry, pinch_depth=self.pinch_depth)
+            )
 
     def build_simulated_world(self) -> World:
         """
@@ -684,7 +685,9 @@ class LaundryBasketDemonstration(RobotDemonstration):
             world_T_t_shirt.reference_frame = world.root
             body.parent_connection.origin = world_T_t_shirt
             with world.modify_world():
-                world.add_semantic_annotation(Cloth(root=body))
+                world.add_semantic_annotation(
+                    TShirt(root=body, pinch_depth=self.pinch_depth)
+                )
         return world
 
     def fetch_real_world(self) -> World:
@@ -764,16 +767,9 @@ class LaundryBasketDemonstration(RobotDemonstration):
     def build_statechart(self, context: StatechartContext) -> Statechart:
         """
         Park the arm and lower the torso, drive in front of the basket, look into it,
-        find a grasp on the laundry and lift the T-shirt out by it, grounded once it was
-        found:
-
-        turned half a turn first, which the HSR reaches without turning its base, and
-        closed once the fingers stall on the cloth.
-
-        A simulated run assumes the grasp on the highest point of the top T-shirt, while
-        a real run asks RoboKudo's doing-laundry engine for it. A real run first looks
-        where it assumes the basket and finds it there with the engine, so that it
-        stands in front of the basket where it was found.
+        find a pinch on the laundry and lift it out by it, turned half a turn first, which
+        the HSR reaches without turning its base, and closed once the fingers stall. A simulated run assumes the pinch on the top T-shirt; a
+        real run finds the basket and the pinch with RoboKudo's doing-laundry engine.
         """
         hsrb = context.require_extension(extension_type=RobotAccess).robot
         [basket] = context.world.get_semantic_annotations_by_type(LaundryBasket)
@@ -787,14 +783,16 @@ class LaundryBasketDemonstration(RobotDemonstration):
                 self.build_basket_search(basket=basket),
             ]
         )
-        laundry_grasp = (
-            AssumedLaundryGrasp(
-                basket=basket,
-                t_shirt=context.world.get_body_by_name(SceneBody.TOP_T_SHIRT.value),
-            )
-            if simulated
-            else LaundryGraspPerception(basket=basket)
-        )
+        if simulated:
+            [laundry] = [
+                t_shirt
+                for t_shirt in context.world.get_semantic_annotations_by_type(TShirt)
+                if t_shirt.root.name.name == SceneBody.TOP_T_SHIRT
+            ]
+            laundry_grasp = AssumedLaundryGrasp(t_shirt=laundry)
+        else:
+            laundry = basket.laundry
+            laundry_grasp = LaundryGraspPerception(laundry=laundry)
         statechart = Statechart(context=context)
         statechart.add_node(
             node=Sequence(
@@ -813,11 +811,8 @@ class LaundryBasketDemonstration(RobotDemonstration):
                     laundry_grasp,
                     StatementNode(
                         statement=a(PickUpAction)(
-                            grasp=a(
-                                basket.grasp_on_laundry, target_type=GraspCandidate
-                            )(
-                                pinch_depth=self.pinch_depth,
-                                turned_about_approach=variable_from([True, False]),
+                            grasp=a(laundry.pinch_grasp, target_type=GraspCandidate)(
+                                turned_about_approach=variable_from([True, False])
                             ),
                             arm=arm,
                             approach_clearance=self.approach_clearance,

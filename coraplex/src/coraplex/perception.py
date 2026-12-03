@@ -40,6 +40,7 @@ from semantic_digital_twin.reasoning.robot_predicates import VisibleTo
 from semantic_digital_twin.robots.robot_parts import AbstractRobot
 from semantic_digital_twin.semantic_annotations.mixins import IsPerceivable
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Cloth,
     LaundryBasket,
 )
 from krrood_spatial_math.spatial_types import (
@@ -821,13 +822,15 @@ class LaundryGraspPerception(
 ):
     """
     Statechart node that asks RoboKudo's doing-laundry engine where to take hold of the
-    laundry in a basket and records the first grasp the engine streams on the basket,
-    read in the world's root frame. Ending the node cancels the query.
+    laundry in a basket and records the first grasp the engine streams as the pinch on
+    the laundry, read in the world's root frame. Ending the node cancels the query.
     """
 
-    basket: LaundryBasket
+    laundry: Cloth
     """
-    The basket whose laundry to take hold of.
+    The laundry to take hold of, such as the
+    :attr:`~semantic_digital_twin.semantic_annotations.semantic_annotations.LaundryBasket.laundry`
+    of a basket.
     """
 
     server_timeout: timedelta = field(default=timedelta(seconds=10))
@@ -914,7 +917,7 @@ class LaundryGraspPerception(
 
     def _record_streamed_grasp(self) -> None:
         """
-        Record the latest streamed grasp on the basket.
+        Record the latest streamed grasp as the pinch on the laundry.
         """
         data = self._streamed_grasp.data
         columns = self._streamed_grasp.layout.dim[-1].size
@@ -926,16 +929,17 @@ class LaundryGraspPerception(
             ],
             reference_frame=world.root,
         )
-        basket_P_grasp = world.transform(world_T_grasp, self.basket.root)
+        laundry_P_grasp = world.transform(world_T_grasp, self.laundry.root)
         logger.info(
             f"RoboKudo streamed a grasp on the laundry at "
             f"x={float(world_T_grasp.x):.2f} y={float(world_T_grasp.y):.2f} "
             f"z={float(world_T_grasp.z):.2f} in {world.root.name}, "
-            f"x={float(basket_P_grasp.x):+.2f} y={float(basket_P_grasp.y):+.2f} "
-            f"z={float(basket_P_grasp.z):+.2f} from the middle of the basket."
+            f"x={float(laundry_P_grasp.x):+.2f} y={float(laundry_P_grasp.y):+.2f} "
+            f"z={float(laundry_P_grasp.z):+.2f} from the origin of "
+            f"{self.laundry.name.name}."
         )
         with world.modify_world():
-            self.basket.update_laundry_grasp_pose(world_T_grasp.pose)
+            self.laundry.update_pinch_pose(pinch_pose=world_T_grasp.pose)
 
     @called_positionally
     def _keep_streamed_grasp(self, grasp: Float64MultiArray) -> None:
