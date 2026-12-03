@@ -19,15 +19,12 @@ from semantic_digital_twin.robots.hsrb import HSRBWristForceTorqueSensor
 
 def main() -> None:
     """
-    Compensate the wrist sensor until the process is stopped.
+    Compensate the wrist sensor until the process is interrupted.
     """
     rclpy.init()
-    node = WrenchCompensationNode(sensor=HSRBWristForceTorqueSensor)
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-    executor.spin()
-    node.destroy_node()
-    rclpy.shutdown()
+    with MultiThreadedExecutor() as executor:
+        executor.add_node(WrenchCompensationNode(sensor=HSRBWristForceTorqueSensor))
+        executor.spin()
 
 
 if __name__ == "__main__":
