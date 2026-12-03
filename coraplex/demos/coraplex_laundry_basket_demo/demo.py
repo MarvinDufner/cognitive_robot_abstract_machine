@@ -43,7 +43,7 @@ from coraplex.robot_plans.actions.core.robot_body import (
 )
 from cramph.composites import RepeatUntil, Sequence, StatementNode
 from cramph.context import ContextExtension, StatechartContext
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 from cramph.monitors import CountNodeResets
 from cramph.node import StatechartNode, SucceedsOnObservingTrue
 from cramph.statechart import Statechart
@@ -352,7 +352,7 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
     The T-shirt on top of the laundry in the basket.
     """
 
-    def on_tick(self) -> ObservationStateValues:
+    def on_tick(self) -> ObservationStateValue:
         """
         :meth:`StatechartNode.on_tick`, recording the pinch where the T-shirt lies now
         and observing true.
@@ -373,7 +373,7 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
                     reference_frame=world.root,
                 )
             )
-        return ObservationStateValues.TRUE
+        return ObservationStateValue.TRUE
 
 
 # %% the scene
@@ -811,13 +811,13 @@ class LaundryBasketDemonstration(RobotDemonstration):
                     laundry_grasp,
                     StatementNode(
                         statement=a(PickUpAction)(
-                            grasp=a(laundry.pinch_grasp, target_type=GraspCandidate)(
-                                turned_about_approach=variable_from([True, False])
-                            ),
+                            grasp_candidate=a(
+                                laundry.pinch_grasp, target_type=GraspCandidate
+                            )(turned_about_approach=variable_from([True, False])),
                             arm=arm,
                             approach_clearance=self.approach_clearance,
                             retreat_distance=self.lift_height,
-                            tolerate_grasp_stall=True,
+                            tolerate_finger_stall=True,
                         )
                     ),
                 ]
