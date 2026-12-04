@@ -153,9 +153,10 @@ class NavigateAction(DrivesBase, GoalAction, HasPlanarGoalPoseParameter):
             goal lies from the base, and where the localization puts the drive's parent.
         """
         world = self.world
-        target_frame = self.target_location.reference_frame or world.root
+        target_frame = self.planar_goal_pose.reference_frame or world.root
         world_T_goal = world.transform(
-            self.robot.mobile_base.pose_facing(self.target_location), world.root
+            self.robot.mobile_base.pose_facing(heading=self.planar_goal_pose),
+            world.root,
         )
         base_T_goal = world.transform(world_T_goal, self.robot.root)
         drive = self.robot.mobile_base.drive

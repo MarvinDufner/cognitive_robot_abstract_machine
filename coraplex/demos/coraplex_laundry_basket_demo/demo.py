@@ -8,9 +8,12 @@ this folder::
 
     python demo.py
 
-On the real HSR, RoboKudo's doing-laundry engine finds the basket and the grasp. Run it
-from this folder, with the HSR's Giskard and the engine running::
+On the real HSR, RoboKudo's doing-laundry engine finds the basket and the grasp, and the
+wrist's force/torque sensor weighs what was lifted: laundry heavier than one T-shirt is
+let go of and grasped again. Run it from this folder, with the HSR's Giskard, the engine
+and the wrist's wrench compensation running::
 
+    python3 giskardpy/scripts/ros2-tools/hsrb_wrench_compensation.py
     python -c "from coraplex.hsrb_hand import RealHSRBPlanExecutor; \
 from demo import main; main(executor_type=RealHSRBPlanExecutor)"
 """
@@ -40,6 +43,7 @@ from coraplex.robot_plans.actions.core.pick_up import PickUpAction
 from coraplex.robot_plans.actions.core.robot_body import (
     MoveTorsoAction,
     ParkArmsAction,
+    SetGripperAction,
 )
 from cramph.composites import RepeatUntil, Sequence, StatementNode
 from cramph.context import ContextExtension, StatechartContext
@@ -47,6 +51,13 @@ from cramph.data_types import ObservationStateValue
 from cramph.monitors import CountNodeResets
 from cramph.node import StatechartNode, SucceedsOnObservingTrue
 from cramph.statechart import Statechart
+from cramph.world_modification_nodes import MoveBranch
+from giskardpy.motion_statechart.ros2_nodes.force_torque_monitor import (
+    AverageForceLimit,
+)
+from giskardpy.motion_statechart.ros2_nodes.force_torque_tare import (
+    RetareForceTorqueSensor,
+)
 from krrood.entity_query_language.factories import a, variable_from
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
@@ -55,7 +66,7 @@ from krrood_spatial_math.spatial_types import (
     Pose2D,
 )
 from semantic_digital_twin.adapters.multi_sim import MujocoSim
-from semantic_digital_twin.datastructures.definitions import TorsoState
+from semantic_digital_twin.datastructures.definitions import GripperState, TorsoState
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.pipeline.mesh_decomposition.vhacd import (
     VHACDMeshDecomposer,
@@ -64,7 +75,7 @@ from semantic_digital_twin.predefined_maps.kitchen_environment import (
     KitchenEnvironment,
 )
 from semantic_digital_twin.robots.hsrb import HSRB
-from semantic_digital_twin.robots.robot_parts import AbstractRobot
+from semantic_digital_twin.robots.robot_parts import AbstractRobot, Arm
 from semantic_digital_twin.collision_checking.collision_rules import (
     AllowCollisionBetweenGroups,
 )
@@ -558,6 +569,20 @@ class LaundryBasketDemonstration(RobotDemonstration):
     answer comes from a single camera frame, which can miss the basket.
     """
 
+    lifted_weight_limit: float = 2.5
+    """
+    The most the laundry a real run lifted may weigh on the wrist's force/torque sensor
+    to count as a single T-shirt, in newtons.
+
+    .. note:: A placeholder until it is measured with T-shirts on the real HSR.
+    """
+
+    pick_up_attempts: int = 3
+    """
+    How often a real run lifts laundry out of the basket before it gives up on lifting a
+    single T-shirt.
+    """
+
     standing_distance: float = 0.65
     """
     How far in front of the middle of the basket the robot's base stands to take the
@@ -767,33 +792,36 @@ class LaundryBasketDemonstration(RobotDemonstration):
 
     def build_statechart(self, context: StatechartContext) -> Statechart:
         """
-        Park the arm and lower the torso, drive in front of the basket, look into it,
-        find a pinch on the laundry and lift it out by it, turned half a turn first, which
-        the HSR reaches without turning its base, and closed once the fingers stall. A simulated run assumes the pinch on the top T-shirt; a
-        real run finds the basket and the pinch with RoboKudo's doing-laundry engine.
+        Park the arm and lower the torso, drive in front of the basket, look into it and
+        lift a T-shirt out of it. A simulated run assumes the pinch on the top T-shirt; a
+        real run finds the basket with RoboKudo's doing-laundry engine and lifts a single
+        T-shirt, see :meth:`build_single_t_shirt_lift`.
         """
         hsrb = context.require_extension(extension_type=RobotAccess).robot
         [basket] = context.world.get_semantic_annotations_by_type(LaundryBasket)
         [arm] = hsrb.all_arms
-        simulated = issubclass(self.executor_type, SimulatedPlanExecutor)
-        finding_the_basket = (
-            []
-            if simulated
-            else [
-                LookAtAction(look_target=Pose(reference_frame=basket.root)),
-                self.build_basket_search(basket=basket),
-            ]
-        )
-        if simulated:
-            [laundry] = [
+        if issubclass(self.executor_type, SimulatedPlanExecutor):
+            finding_the_basket = []
+            [top_t_shirt] = [
                 t_shirt
                 for t_shirt in context.world.get_semantic_annotations_by_type(TShirt)
                 if t_shirt.root.name.name == SceneBody.TOP_T_SHIRT
             ]
-            laundry_grasp = AssumedLaundryGrasp(t_shirt=laundry)
+            lifting_a_t_shirt = [
+                AssumedLaundryGrasp(t_shirt=top_t_shirt),
+                self.build_pick_up(laundry=top_t_shirt, arm=arm),
+            ]
         else:
-            laundry = basket.laundry
-            laundry_grasp = LaundryGraspPerception(laundry=laundry)
+            finding_the_basket = [
+                LookAtAction(look_target=Pose(reference_frame=basket.root)),
+                self.build_basket_search(basket=basket),
+            ]
+            lifting_a_t_shirt = [
+                RetareForceTorqueSensor(
+                    retare_service=HSRB.wrist_wrench_compensation.retare_service
+                ),
+                self.build_single_t_shirt_lift(basket=basket, arm=arm),
+            ]
         statechart = Statechart(context=context)
         statechart.add_node(
             node=Sequence(
@@ -809,22 +837,67 @@ class LaundryBasketDemonstration(RobotDemonstration):
                         )
                     ),
                     LookAtAction(look_target=Pose(reference_frame=basket.root)),
-                    laundry_grasp,
-                    StatementNode(
-                        statement=a(PickUpAction)(
-                            grasp_candidate=a(
-                                laundry.pinch_grasp, target_type=GraspCandidate
-                            )(turned_about_approach=variable_from([True, False])),
-                            arm=arm,
-                            approach_clearance=self.approach_clearance,
-                            retreat_distance=self.lift_height,
-                            tolerate_finger_stall=True,
-                        )
-                    ),
+                    *lifting_a_t_shirt,
                 ]
             )
         )
         return statechart
+
+    def build_pick_up(self, *, laundry: Cloth, arm: Arm) -> StatementNode:
+        """
+        :param laundry: The laundry whose pinch was recorded.
+        :param arm: The arm lifting it.
+        :return: A node lifting `laundry` out of the basket by its pinch, turned half a
+            turn first, which the HSR reaches without turning its base, and closed once
+            the fingers stall.
+        """
+        return StatementNode(
+            statement=a(PickUpAction)(
+                grasp_candidate=a(laundry.pinch_grasp, target_type=GraspCandidate)(
+                    turned_about_approach=variable_from([True, False])
+                ),
+                arm=arm,
+                approach_clearance=self.approach_clearance,
+                retreat_distance=self.lift_height,
+                tolerate_finger_stall=True,
+            )
+        )
+
+    def build_single_t_shirt_lift(
+        self, *, basket: LaundryBasket, arm: Arm
+    ) -> RepeatUntil:
+        """
+        :param basket: The basket to lift a single T-shirt out of.
+        :param arm: The arm lifting it.
+        :return: A node that lets go of what the hand holds, finds a pinch on the laundry
+            with RoboKudo, lifts the laundry by it and weighs it on the wrist, again from
+            letting go while it weighs more than :attr:`lifted_weight_limit`, at most
+            :attr:`pick_up_attempts` times.
+        """
+        laundry = basket.laundry
+        attempt = Sequence(
+            nodes=[
+                SetGripperAction(
+                    gripper_configuration=arm.end_effector.default_configuration(
+                        GripperState.OPEN
+                    )
+                ),
+                MoveBranch(branch_root=laundry.root, new_parent=basket.root),
+                ParkArmsAction(arms=[arm]),
+                LaundryGraspPerception(laundry=laundry),
+                self.build_pick_up(laundry=laundry, arm=arm),
+                AverageForceLimit(
+                    topic_name=HSRB.wrist_wrench_compensation.compensated_topic_name,
+                    force_limit=self.lifted_weight_limit,
+                ),
+            ]
+        )
+        return RepeatUntil(
+            task=attempt,
+            stop_retry_monitor=CountNodeResets(
+                node=attempt, target=self.pick_up_attempts - 1
+            ),
+        )
 
     def build_basket_search(self, *, basket: LaundryBasket) -> RepeatUntil:
         """
