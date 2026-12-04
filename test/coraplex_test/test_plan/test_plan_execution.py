@@ -25,6 +25,7 @@ from coraplex.plans.failures import (
 from coraplex.robot_plans.actions.core.pick_up import ReachAction
 from coraplex.robot_plans.plan_transformations import DetectBeforeGrasp
 from coraplex.robot_plans.actions.core.robot_body import (
+    MoveManipulatorAction,
     MoveTorsoAction,
     ParkArmsAction,
 )
@@ -37,7 +38,7 @@ from cramph.data_types import LifeCycleValues, ObservationStateValues
 from cramph.executor import Pacer, StatechartExecutor
 from cramph.node import CancelStatechart
 from cramph.nodes_for_testing import NodeFailingOnObservingFalse
-from giskardpy.motion_control import MotionControl
+from giskardpy.motion_control import MotionControl, WorldStateInputSynchronization
 from giskardpy.motion_statechart.exceptions import CollisionViolatedError
 from giskardpy.motion_statechart.goals.collision_avoidance import (
     ExternalCollisionAvoidance,
@@ -45,17 +46,24 @@ from giskardpy.motion_statechart.goals.collision_avoidance import (
 )
 from giskardpy.motion_statechart.graph_node import EndMotion
 from giskardpy.motion_statechart.monitors.progress_monitors import StillProgressing
+from giskardpy.motion_statechart.tasks.admittance_tasks import HandGuidance
+from giskardpy.qp.qp_controller_config import QPControllerConfig
+import numpy as np
+from semantic_digital_twin.adapters.sensors.force_torque import Push, ScheduledPushes
+from semantic_digital_twin.input_synchronization import WorldStateInputs
+from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.datastructures.definitions import TorsoState
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.robots.pr2 import PR2Joint
 from semantic_digital_twin.robots.stretch import Stretch
 from semantic_digital_twin.robots.tiago import Tiago
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Pose
 from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.world import World
 from ..conftest import physically_simulated_executor
 from ...plan_running import (
+    context_of,
     robot_extensions,
     run_plan,
     simulated_executor,
@@ -328,6 +336,82 @@ def test_a_plan_that_violates_collision_avoidance_fails_as_a_plan_failure(
         executor.execute()
 
     assert failure.value.violation is violation
+
+
+# %% leading a hand while a plan runs
+
+
+def reach_in_front(world: World, robot) -> MoveManipulatorAction:
+    """
+    :param world: The world the robot stands in.
+    :param robot: The robot reaching.
+    :return: Moving the robot's hand 15 cm forward, keeping its orientation.
+    """
+    end_effector = robot.all_arms[0].end_effector
+    return MoveManipulatorAction(
+        target_pose=world.transform(
+            Pose.from_xyz_rpy(x=0.15, reference_frame=end_effector.tool_frame),
+            world.root,
+        ),
+        end_effector=end_effector,
+        allow_gripper_collision=True,
+    )
+
+
+def test_hand_guidance_is_compiled_for_every_arm_of_the_robot(
+    hsr_apartment_context,
+) -> None:
+    """
+    Each hand of the robot performing the plan is led by its own guidance.
+    """
+    world, robot, extensions = hsr_apartment_context
+    executor = simulated_executor(extensions, hand_guidance=True)
+
+    executor.compile(statechart_of(executor, ParkArmsAction(arms=robot.all_arms)))
+
+    guidance = executor.statechart.get_nodes_by_type(HandGuidance)
+    assert [hand.tip_link for hand in guidance] == [
+        arm.end_effector.tool_frame for arm in robot.all_arms
+    ]
+
+
+def test_a_plan_carries_on_after_its_hand_was_held_longer_than_it_may_stall(
+    hsr_apartment_context,
+) -> None:
+    """
+    A hand led away from where the plan moves it, for longer than the plan may go
+    without progress, holds the plan instead of failing it, and once let go the plan
+    succeeds.
+    """
+    world, robot, extensions = hsr_apartment_context
+    plan = reach_in_front(world, robot)
+    push = Push(
+        start=timedelta(0),
+        duration=StillProgressing.timeout + timedelta(seconds=2),
+        force=np.array([0.0, 8.0, 0.0]),
+    )
+    inputs = WorldStateInputs(world=world)
+    inputs.add_input(
+        ScheduledPushes(
+            world=world,
+            sensor=ForceTorqueSensor.measuring_sensor(
+                robot.all_arms[0].end_effector.tool_frame
+            ),
+            pushes=[push],
+            cycle_duration=QPControllerConfig.create_with_fast_simulation_defaults().control_time_step,
+        )
+    )
+    executor = KinematicallySimulatedPlanExecutor(
+        context_of(extensions),
+        hand_guidance=True,
+        extensions=[WorldStateInputSynchronization(inputs=inputs)],
+    )
+
+    executor.compile(statechart_of(executor, plan))
+    executor.execute()
+
+    assert plan.life_cycle_state == LifeCycleValues.SUCCEEDED
+    assert timedelta(seconds=executor.time) > push.start + push.duration
 
 
 # %% avoiding collisions in a world with several robots

@@ -178,6 +178,12 @@ class RobotDemonstration(ABC):
     Whether collision avoidance is added to every motion state chart of this run.
     """
 
+    hand_guidance: bool = False
+    """
+    Whether a person can lead the robot's hands by pushing them while the plan runs,
+    see :attr:`~coraplex.plans.executors.PlanExecutor.hand_guidance`.
+    """
+
     event_segmentation: bool = True
     """
     Whether the events of this run are segmented while the plan is performed, as
@@ -427,6 +433,7 @@ class RobotDemonstration(ABC):
             ),
             ros_node=self.ros_node,
             collision_avoidance=self.collision_avoidance,
+            hand_guidance=self.hand_guidance,
             debug=self.debug,
             extensions=[
                 *self.build_executor_extensions(world),

@@ -18,7 +18,7 @@ from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.exceptions import (
-    NegativePressParameterError,
+    NegativeAdmittanceParameterError,
     NonPositiveContactSettlingTimeError,
     NonPositiveVirtualMassError,
     SilentForceTorqueSensorError,
@@ -27,7 +27,7 @@ from giskardpy.motion_statechart.graph_node import EndMotion
 from giskardpy.motion_statechart.tasks.admittance_tasks import (
     AdmittanceCartesianTrajectory,
     Press,
-    PressParameter,
+    AdmittanceParameter,
 )
 from krrood_spatial_math.spatial_types import Point3, Vector3
 from semantic_digital_twin.datastructures.wrench import Wrench
@@ -311,14 +311,14 @@ def test_a_mass_that_cannot_be_integrated_is_rejected(hsr_tool_frame: Body) -> N
         build_admittance(hsr_tool_frame, mass=Vector3(x=1.0, y=1.0, z=0.0))
 
 
-@pytest.mark.parametrize("parameter", list(PressParameter))
+@pytest.mark.parametrize("parameter", list(AdmittanceParameter))
 def test_a_negative_press_parameter_is_rejected(
-    hsr_tool_frame: Body, parameter: PressParameter
+    hsr_tool_frame: Body, parameter: AdmittanceParameter
 ) -> None:
     """
     A damping, stiffness or maximum offset below zero on any axis is rejected.
     """
-    with pytest.raises(NegativePressParameterError):
+    with pytest.raises(NegativeAdmittanceParameterError):
         build_admittance(hsr_tool_frame, **{parameter: Vector3(x=0.0, y=-1.0, z=0.0)})
 
 
@@ -724,4 +724,4 @@ def test_a_reset_press_counts_its_silence_afresh(hsr_tool_frame: Body) -> None:
 
     for _ in range(admittance.silent_ticks_allowed):
         admittance.task.on_tick()
-    assert admittance.task._silent_ticks == admittance.silent_ticks_allowed
+    assert admittance.task._sensor_watch.silent_ticks == admittance.silent_ticks_allowed

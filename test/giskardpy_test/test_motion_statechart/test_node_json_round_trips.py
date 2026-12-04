@@ -4,6 +4,7 @@ Every motion statechart node class sent through JSON inside a statechart.
 
 from __future__ import annotations
 
+from datetime import timedelta
 import pytest
 
 from cramph.context import StatechartContext
@@ -78,6 +79,7 @@ from giskardpy.motion_statechart.monitors.progress_monitors import (
 )
 from giskardpy.motion_statechart.tasks.admittance_tasks import (
     AdmittanceCartesianTrajectory,
+    HandGuidance,
     Press,
 )
 from giskardpy.motion_statechart.tasks.align_planes import AlignPlanes
@@ -896,6 +898,18 @@ def _force_cases() -> list[NodeRoundTripCase]:
                         Point3(x=0.6, y=0.0, z=0.7, reference_frame=world.root),
                     ],
                     press=Press(force=Vector3(z=12.0), lead_time=0.03),
+                )
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+        NodeRoundTripCase(
+            HandGuidance,
+            lambda world: [
+                HandGuidance(
+                    root_link=world.root,
+                    tip_link=_measured_tip(world),
+                    leading_force=7.0,
+                    release_time=timedelta(milliseconds=300),
                 )
             ],
             WorldFixture.HSR_WORLD,

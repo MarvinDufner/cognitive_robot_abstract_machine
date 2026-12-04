@@ -1,6 +1,6 @@
 """
-Motions that hold a tool against what it works on with a given force, yielding to the
-force a force/torque sensor measures.
+Motions that yield to the force a force/torque sensor measures: a tool held against what
+it works on with a given force, and a hand a person leads by pushing it.
 """
 
 from __future__ import annotations
@@ -16,15 +16,21 @@ from krrood.ormatic.utils import classproperty
 
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.exceptions import (
-    NegativePressParameterError,
+    NegativeAdmittanceParameterError,
     NonPositiveContactSettlingTimeError,
+    NonPositiveLeadingForceError,
     NonPositiveVirtualMassError,
     SilentForceTorqueSensorError,
 )
-from giskardpy.motion_statechart.graph_node import MotionNodeArtifacts
+from giskardpy.motion_statechart.graph_node import (
+    MotionNodeArtifacts,
+    MotionStatechartNode,
+    Task,
+)
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     CartesianPositionTrajectory,
 )
+from giskardpy.motion_statechart.weights import VelocityScale
 import krrood.symbolic_math.symbolic_math as sm
 from krrood.symbolic_math.symbolic_math import (
     CompiledFunction,
@@ -36,6 +42,9 @@ from krrood.symbolic_math.symbolic_math import (
 )
 from krrood_spatial_math.spatial_types import Point3, Vector3
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
+from semantic_digital_twin.world_description.world_entity import (
+    KinematicStructureEntity,
+)
 
 
 # %% axes and quantities
@@ -72,9 +81,9 @@ class AdmittanceQuantity(StrEnum):
     """
 
 
-class PressParameter(StrEnum):
+class AdmittanceParameter(StrEnum):
     """
-    The parameters of a :class:`Press` that may not be negative on any axis.
+    The parameters of an :class:`Admittance` that may not be negative on any axis.
     """
 
     DAMPING = "damping"
@@ -82,14 +91,150 @@ class PressParameter(StrEnum):
     MAXIMUM_OFFSET = "maximum_offset"
 
 
+# %% how a tip yields to force
+
+
+@dataclass(frozen=True, kw_only=True)
+class Admittance:
+    """
+    The virtual dynamics a tip yields to the force it feels with, per axis:
+    ``mass * acceleration + damping * velocity + stiffness * displacement = force``.
+    """
+
+    mass: Vector3 = field(default_factory=lambda: Vector3(x=1.0, y=1.0, z=1.0))
+    """
+    Virtual mass the tip yields with, per axis, in kg.
+    """
+
+    damping: Vector3 = field(default_factory=lambda: Vector3(x=20.0, y=20.0, z=100.0))
+    """
+    Virtual damping the tip yields with, per axis, in N s/m.
+    """
+
+    stiffness: Vector3 = field(default_factory=Vector3)
+    """
+    Virtual stiffness pulling the tip back by its displacement, per axis, in N/m.
+
+    Zero lets the displacement persist once the force is balanced.
+    """
+
+    def validate(self, node: MotionStatechartNode) -> None:
+        """
+        :param node: The node yielding with these dynamics, named by the errors.
+        :raises NonPositiveVirtualMassError: If any axis has a non-positive mass.
+        :raises NegativeAdmittanceParameterError: If the damping or stiffness is
+            negative on any axis.
+        """
+        if any(float(self.mass[axis]) <= 0 for axis in CartesianAxis):
+            raise NonPositiveVirtualMassError(node=node, mass=self.mass)
+        for parameter, value in (
+            (AdmittanceParameter.DAMPING, self.damping),
+            (AdmittanceParameter.STIFFNESS, self.stiffness),
+        ):
+            if any(float(value[axis]) < 0 for axis in CartesianAxis):
+                raise NegativeAdmittanceParameterError(
+                    node=node, parameter=parameter, value=value
+                )
+
+    def next_velocity(
+        self,
+        axis: CartesianAxis,
+        velocity: sm.ScalarData,
+        force: sm.ScalarData,
+        displacement: sm.ScalarData,
+        control_time_step: float,
+    ) -> sm.Scalar:
+        """
+        One implicit Euler step of the dynamics along one axis, stable for any positive
+        parameters.
+
+        :param axis: The axis stepped.
+        :param velocity: The velocity before the step, in m/s.
+        :param force: The force driving the step, in N.
+        :param displacement: How far the stiffness pulls back from, in m.
+        :param control_time_step: How long the step lasts, in s.
+        :return: The velocity after the step, in m/s.
+        """
+        mass, damping, stiffness = (
+            self.mass[axis],
+            self.damping[axis],
+            self.stiffness[axis],
+        )
+        return (
+            mass * velocity + (force - stiffness * displacement) * control_time_step
+        ) / (mass + damping * control_time_step + stiffness * control_time_step**2)
+
+
+# %% noticing new readings
+
+
+@dataclass
+class ForceTorqueSensorWatch:
+    """
+    Tells a node, tick by tick, whether its force/torque sensor has written a new
+    reading, and fails it once the sensor has been silent for longer than it may be.
+    """
+
+    sensor: ForceTorqueSensor
+    """
+    The sensor watched.
+    """
+
+    maximum_silence: timedelta
+    """
+    How long the sensor may go without a new reading, counted from the first tick.
+    """
+
+    control_time_step: timedelta
+    """
+    How long one tick lasts.
+    """
+
+    readings_seen: int = field(init=False, default=0)
+    """
+    How many readings the sensor had written when the node last looked.
+    """
+
+    silent_ticks: int = field(init=False, default=0)
+    """
+    How many ticks in a row brought no new reading.
+    """
+
+    def has_new_reading(self) -> bool:
+        """
+        Look at the sensor once per tick.
+
+        :return: Whether it wrote a reading since the last look.
+        :raises SilentForceTorqueSensorError: If no new reading arrived for longer than
+            :attr:`maximum_silence`.
+        """
+        readings = self.sensor.readings_received
+        if readings != self.readings_seen:
+            self.readings_seen = readings
+            self.silent_ticks = 0
+            return True
+        self.silent_ticks += 1
+        silence = self.silent_ticks * self.control_time_step
+        if silence > self.maximum_silence:
+            raise SilentForceTorqueSensorError(sensor=self.sensor, silence=silence)
+        return False
+
+    def restart(self) -> None:
+        """
+        Count the silence afresh, from the sensor's latest reading.
+        """
+        self.readings_seen = self.sensor.readings_received
+        self.silent_ticks = 0
+
+
 # %% how hard a tool is held against what it works on
 
 
 @dataclass(frozen=True, kw_only=True)
-class Press:
+class Press(Admittance):
     """
-    The force a motion holds against what it works on, and how it may yield to reach
-    that force.
+    The force a motion holds against what it works on, and the dynamics it yields with
+    to reach that force, displaced from where it has found contact.
     """
 
     force: Vector3 = field(default_factory=Vector3)
@@ -98,31 +243,13 @@ class Press:
     names none.
     """
 
-    mass: Vector3 = field(default_factory=lambda: Vector3(x=1.0, y=1.0, z=1.0))
-    """
-    Virtual mass the press yields with, per axis, in kg.
-    """
-
-    damping: Vector3 = field(default_factory=lambda: Vector3(x=20.0, y=20.0, z=100.0))
-    """
-    Virtual damping the press yields with, per axis, in N s/m.
-    """
-
-    stiffness: Vector3 = field(default_factory=Vector3)
-    """
-    Virtual stiffness the press yields with, per axis, in N/m, pulling the offset back
-    to where the press has found contact.
-
-    Zero lets the offset persist once the force is balanced.
-    """
-
     maximum_offset: Vector3 = field(
         default_factory=lambda: Vector3(x=0.02, y=0.02, z=0.02)
     )
     """
-    How far the press may move the tool beyond where it has found contact, per axis,
-    in m. That place may itself lie up to this far off the trajectory, so the press
-    reaches its force on any surface within twice this distance.
+    How far the press may move the tool beyond where it has found contact, per axis, in
+    m. That place may itself lie up to this far off the trajectory, so the press reaches
+    its force on any surface within twice this distance.
 
     .. note:: Zero on an axis keeps the tip rigid along it.
     """
@@ -140,6 +267,28 @@ class Press:
     follows the offset. A bounce lasts too short to move it.
     """
 
+    def validate(self, node: MotionStatechartNode) -> None:
+        """
+        Differs from :meth:`Admittance.validate` in also checking the contact settling
+        time and the maximum offset.
+
+        :raises NonPositiveContactSettlingTimeError: If the contact settling time is not
+            positive.
+        :raises NegativeAdmittanceParameterError: If the maximum offset is negative on
+            any axis.
+        """
+        super().validate(node)
+        if self.contact_settling_time <= 0:
+            raise NonPositiveContactSettlingTimeError(
+                node=node, contact_settling_time=self.contact_settling_time
+            )
+        if any(float(self.maximum_offset[axis]) < 0 for axis in CartesianAxis):
+            raise NegativeAdmittanceParameterError(
+                node=node,
+                parameter=AdmittanceParameter.MAXIMUM_OFFSET,
+                value=self.maximum_offset,
+            )
+
 
 # %% yielding to contact force
 
@@ -150,8 +299,8 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
     Follow a trajectory while yielding to contact force.
 
     Without virtual stiffness the offset seeks contact itself, and its bound counts from
-    where the press has found contact, so neither the surface height nor the tool's
-    give need be known.
+    where the press has found contact, so neither the surface height nor the tool's give
+    need be known.
     """
 
     press: Press = field(default_factory=Press, kw_only=True)
@@ -196,24 +345,9 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
     Wrench rotation and one integration step, compiled together.
     """
 
-    _force_torque_sensor: ForceTorqueSensor | None = field(init=False, default=None)
+    _sensor_watch: ForceTorqueSensorWatch | None = field(init=False, default=None)
     """
-    Live sensor annotation, resolved from :attr:`tip_link`.
-    """
-
-    _readings_seen: int = field(init=False, default=0)
-    """
-    How many readings the sensor had written when this task last looked.
-    """
-
-    _silent_ticks: int = field(init=False, default=0)
-    """
-    How many ticks in a row brought no new reading.
-    """
-
-    _control_time_step: timedelta = field(init=False, default=timedelta())
-    """
-    How long one tick of the loop this task was compiled for lasts.
+    Watches the sensor measuring for :attr:`tip_link`.
     """
 
     @property
@@ -221,6 +355,7 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         """
         Offset by what the press has yielded, see
         :attr:`~giskardpy.motion_statechart.tasks.cartesian_tasks.
+
         CartesianPositionTrajectory.tracked_point`.
         """
         return self.goal_reference_frame_P_current_target_point + (
@@ -232,6 +367,7 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         """
         What the press has yielded, see
         :attr:`~giskardpy.motion_statechart.tasks.cartesian_tasks.
+
         CartesianPositionTrajectory.offset_from_trajectory`.
         """
         return self._offset + self.press.lead_time * self._offset_rate
@@ -249,10 +385,13 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         the tip to the offset point.
         """
         super().set_up()
-        self._force_torque_sensor = ForceTorqueSensor.measuring_sensor(self.tip_link)
-        self._control_time_step = self.context.require_extension(
-            MotionControlContext
-        ).qp_controller_config.control_time_step
+        self._sensor_watch = ForceTorqueSensorWatch(
+            sensor=ForceTorqueSensor.measuring_sensor(self.tip_link),
+            maximum_silence=self.maximum_silence,
+            control_time_step=self.context.require_extension(
+                MotionControlContext
+            ).qp_controller_config.control_time_step,
+        )
         self._compile_step()
 
     def on_tick(self) -> ObservationStateValues | None:
@@ -263,20 +402,11 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         :raises SilentForceTorqueSensorError: If no new reading arrived for longer than
             :attr:`maximum_silence`.
         """
-        readings = self._force_torque_sensor.readings_received
-        if readings == self._readings_seen:
-            self._silent_ticks += 1
-            silence = self._silent_ticks * self._control_time_step
-            if silence > self.maximum_silence:
-                raise SilentForceTorqueSensorError(
-                    sensor=self._force_torque_sensor, silence=silence
-                )
+        if not self._sensor_watch.has_new_reading():
             return super().on_tick()
-        self._readings_seen = readings
-        self._silent_ticks = 0
         stepped = self._compiled_step(
             self.context.world.state.positions,
-            self._force_torque_sensor.wrench_data.data,
+            self._sensor_watch.sensor.wrench_data.data,
             self._offset,
             self._offset_rate,
             self._contact_offset,
@@ -298,8 +428,7 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         self._offset[:] = 0.0
         self._offset_rate[:] = 0.0
         self._contact_offset[:] = 0.0
-        self._readings_seen = self._force_torque_sensor.readings_received
-        self._silent_ticks = 0
+        self._sensor_watch.restart()
         self.context.float_variable_data.set_value(
             self._admittance_position, self._offset
         )
@@ -315,10 +444,11 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         :raises NonPositiveVirtualMassError: If any axis has a non-positive mass.
         :raises NonPositiveContactSettlingTimeError: If the contact settling time is not
             positive.
-        :raises NegativePressParameterError: If the damping, stiffness or maximum offset
-            is negative on any axis.
+        :raises NegativeAdmittanceParameterError: If the damping, stiffness or maximum
+            offset is negative on any axis.
         """
-        self._validate_press()
+        self.press.validate(self)
+        sensor = self._sensor_watch.sensor
         position_variables, velocity_variables, contact_variables = (
             [
                 FloatVariable(name=f"{self.name}/{quantity}.{axis.name.lower()}")
@@ -331,52 +461,23 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         )
         self.context.float_variable_data.register_expression(self._admittance_position)
 
-        goal_T_sensor = self.context.world.compose_forward_kinematics_expression(
-            self.goal_reference_frame, self._force_torque_sensor.root
-        )
-        measured_force = goal_T_sensor.rotation_matrix @ self._force_torque_sensor.force
         self._compiled_step = self._yielding_step(
-            measured_force=measured_force,
+            measured_force=sensor.force_in_frame(self.goal_reference_frame),
             pressed_force=self._pressed_force_in_goal_frame(),
             positions=position_variables,
             velocities=velocity_variables,
             contact_offsets=contact_variables,
-            control_time_step=self._control_time_step.total_seconds(),
+            control_time_step=self._sensor_watch.control_time_step.total_seconds(),
         ).compile(
             parameters=VariableParameters.from_lists(
                 self.context.world.state.position_float_variables,
-                self._force_torque_sensor.wrench_data.variables,
+                sensor.wrench_data.variables,
                 position_variables,
                 velocity_variables,
                 contact_variables,
             ),
             sparse=False,
         )
-
-    def _validate_press(self) -> None:
-        """
-        :raises NonPositiveVirtualMassError: If any axis has a non-positive mass.
-        :raises NonPositiveContactSettlingTimeError: If the contact settling time is not
-            positive.
-        :raises NegativePressParameterError: If the damping, stiffness or maximum offset
-            is negative on any axis.
-        """
-        press = self.press
-        if any(float(press.mass[axis]) <= 0 for axis in CartesianAxis):
-            raise NonPositiveVirtualMassError(node=self, mass=press.mass)
-        if press.contact_settling_time <= 0:
-            raise NonPositiveContactSettlingTimeError(
-                node=self, contact_settling_time=press.contact_settling_time
-            )
-        for parameter, value in (
-            (PressParameter.DAMPING, press.damping),
-            (PressParameter.STIFFNESS, press.stiffness),
-            (PressParameter.MAXIMUM_OFFSET, press.maximum_offset),
-        ):
-            if any(float(value[axis]) < 0 for axis in CartesianAxis):
-                raise NegativePressParameterError(
-                    node=self, parameter=parameter, value=value
-                )
 
     def _pressed_force_in_goal_frame(self) -> Vector3:
         """
@@ -401,10 +502,9 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         control_time_step: float,
     ) -> sm.Vector:
         """
-        One step of the virtual dynamics, per axis: ``mass * acceleration + damping *
-        velocity + stiffness * (position - contact_offset) = measured_force -
-        pressed_force``, within :attr:`Press.maximum_offset` of the contact offset.
-        Stable for any positive parameters.
+        One step of the press's :class:`Admittance`, per axis, driven by
+        ``measured_force - pressed_force`` and displaced from the contact offset, within
+        :attr:`Press.maximum_offset` of it.
 
         :return: The next offsets, rates and contact offsets, stacked.
         """
@@ -413,7 +513,7 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         # counts as touching.
         pushed_back = measured_force.dot(pressed_force)
         pushed_back_on_contact = (
-            self._force_torque_sensor.contact_threshold * pressed_force.norm()
+            self._sensor_watch.sensor.contact_threshold * pressed_force.norm()
         )
         share_settled = min(1.0, control_time_step / press.contact_settling_time)
         next_positions, next_velocities, next_contact_offsets = [], [], []
@@ -421,15 +521,12 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
             position, velocity = positions[axis], velocities[axis]
             contact_offset = contact_offsets[axis]
             travel = press.maximum_offset[axis]
-            error = measured_force[axis] - pressed_force[axis]
-            next_velocity = (
-                press.mass[axis] * velocity
-                + (error - press.stiffness[axis] * (position - contact_offset))
-                * control_time_step
-            ) / (
-                press.mass[axis]
-                + press.damping[axis] * control_time_step
-                + press.stiffness[axis] * control_time_step**2
+            next_velocity = press.next_velocity(
+                axis=axis,
+                velocity=velocity,
+                force=measured_force[axis] - pressed_force[axis],
+                displacement=position - contact_offset,
+                control_time_step=control_time_step,
             )
             next_position = limit(
                 position + next_velocity * control_time_step,
@@ -452,3 +549,257 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
                 )
             )
         return vstack(next_positions + next_velocities + next_contact_offsets)
+
+
+# %% following a hand that leads
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class HandGuidance(Task):
+    """
+    Lets a person lead :attr:`tip_link` by pushing it: the tip moves along the force its
+    force/torque sensor measures, beside whatever else the chart runs, and leaves the
+    tip to the other tasks again once it is let go. Only translates the tip.
+
+    Never ends by itself; it observes ``True`` while the tip is led.
+    """
+
+    root_link: KinematicStructureEntity
+    """
+    The frame the tip is led in.
+    """
+
+    tip_link: KinematicStructureEntity
+    """
+    The link that is led, measured by the sensor closest to it on the chain.
+    """
+
+    admittance: Admittance = field(
+        default_factory=lambda: Admittance(
+            mass=Vector3(x=2.0, y=2.0, z=2.0), damping=Vector3(x=50.0, y=50.0, z=50.0)
+        )
+    )
+    """
+    The dynamics the tip follows the force with.
+
+    A tip that is let go stays where it was led, so the stiffness has nothing to pull
+    back and only damps the tip further.
+    """
+
+    leading_force: float = 5.0
+    """
+    Force, in N, a person has to push with before the tip follows, which is subtracted
+    from every push: above the noise of the sensor and of the tip's own motion.
+    """
+
+    release_time: timedelta = timedelta(milliseconds=500)
+    """
+    How long the force has to stay below :attr:`leading_force` before the tip counts as
+    let go, so a hand that holds the tip still keeps holding it.
+    """
+
+    maximum_silence: timedelta = timedelta(milliseconds=200)
+    """
+    How long the sensor may go without a new reading before it counts as silent.
+    """
+
+    weight: float = 10.0
+    """
+    How hard the tip is held to the lead: low enough for collision avoidance to keep the
+    tip out of collision however hard it is pushed, and far above the tasks it runs
+    beside.
+    """
+
+    _velocity: Vector3 | None = field(init=False, default=None, repr=False)
+    """
+    Symbolic velocity the tip is asked to move at, whose value is written each tick.
+    """
+
+    _led: FloatVariable | None = field(init=False, default=None, repr=False)
+    """
+    Symbolic 1 while the tip is led and 0 otherwise, scaling the weight.
+    """
+
+    _velocity_values: np.ndarray = field(
+        init=False, default_factory=lambda: np.zeros(3), repr=False
+    )
+    """
+    Live value of :attr:`_velocity`, in m/s: an input and an output of
+    :attr:`_compiled_step`.
+    """
+
+    _pushing_force: float = field(init=False, default=0.0, repr=False)
+    """
+    Magnitude of the force of the latest reading, in N.
+    """
+
+    _ticks_since_push: int = field(init=False, default=0, repr=False)
+    """
+    How many ticks in a row the force stayed below :attr:`leading_force`.
+    """
+
+    _is_led: bool = field(init=False, default=False, repr=False)
+    """
+    Whether the tip is led.
+    """
+
+    _compiled_step: CompiledFunction | None = field(
+        init=False, default=None, repr=False
+    )
+    """
+    Wrench rotation and one integration step, compiled together.
+    """
+
+    _sensor_watch: ForceTorqueSensorWatch | None = field(
+        init=False, default=None, repr=False
+    )
+    """
+    Watches the sensor measuring for :attr:`tip_link`.
+    """
+
+    @classproperty
+    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
+        """
+        Needs the controller's configuration as well, for the length of a tick.
+        """
+        return super().required_context_extensions + (MotionControlContext,)
+
+    def set_up(self) -> None:
+        """
+        Resolve the sensor and compile how the tip follows its force.
+
+        :raises NonPositiveVirtualMassError: If any axis has a non-positive mass.
+        :raises NegativeAdmittanceParameterError: If the damping is negative on any
+            axis.
+        :raises NonPositiveLeadingForceError: If :attr:`leading_force` is not positive.
+        """
+        super().set_up()
+        self.admittance.validate(self)
+        if self.leading_force <= 0:
+            raise NonPositiveLeadingForceError(
+                node=self, leading_force=self.leading_force
+            )
+        self._sensor_watch = ForceTorqueSensorWatch(
+            sensor=ForceTorqueSensor.measuring_sensor(self.tip_link),
+            maximum_silence=self.maximum_silence,
+            control_time_step=self.context.require_extension(
+                MotionControlContext
+            ).qp_controller_config.control_time_step,
+        )
+        velocity_variables = [
+            FloatVariable(
+                name=f"{self.name}/{AdmittanceQuantity.OFFSET_RATE}.{axis.name.lower()}"
+            )
+            for axis in CartesianAxis
+        ]
+        self._velocity = Vector3(*velocity_variables, reference_frame=self.root_link)
+        self.context.float_variable_data.register_expression(self._velocity)
+        self._led = FloatVariable(name=f"{self.name}/led")
+        self.context.float_variable_data.register_expression(self._led)
+        self._compiled_step = self._following_step(velocity_variables).compile(
+            parameters=VariableParameters.from_lists(
+                self.context.world.state.position_float_variables,
+                self._sensor_watch.sensor.wrench_data.variables,
+                velocity_variables,
+            ),
+            sparse=False,
+        )
+
+    def build_artifacts(self) -> MotionNodeArtifacts:
+        """
+        Ask the tip to move at the velocity the force drives it at, weighted only while
+        it is led.
+        """
+        artifacts = MotionNodeArtifacts()
+        root_P_tip = self.context.world.compose_forward_kinematics_expression(
+            self.root_link, self.tip_link
+        ).position
+        for axis in CartesianAxis:
+            artifacts.constraints.add_velocity_eq_constraint(
+                velocity_goal=self._velocity[axis],
+                quadratic_weight=self.weight * self._led,
+                task_expression=root_P_tip[axis],
+                velocity_scale=VelocityScale.TRANSLATION,
+                name=f"velocity/{axis.name.lower()}",
+            )
+        return artifacts
+
+    def on_tick(self) -> ObservationStateValues:
+        """
+        Integrate the latest reading, if a new one arrived, and decide whether the tip
+        is led.
+
+        :raises SilentForceTorqueSensorError: If no new reading arrived for longer than
+            :attr:`maximum_silence`.
+        """
+        if self._sensor_watch.has_new_reading():
+            stepped = self._compiled_step(
+                self.context.world.state.positions,
+                self._sensor_watch.sensor.wrench_data.data,
+                self._velocity_values,
+            )
+            # Copies, because the compiled function hands back its own output buffer.
+            self._velocity_values[:] = stepped[0:3]
+            self._pushing_force = float(stepped[3])
+        if self._pushing_force > self.leading_force:
+            self._is_led = True
+            self._ticks_since_push = 0
+        else:
+            self._ticks_since_push += 1
+            if (
+                self._ticks_since_push * self._sensor_watch.control_time_step
+                >= self.release_time
+            ):
+                self._is_led = False
+        self._write_lead()
+        if self._is_led:
+            return ObservationStateValues.TRUE
+        return ObservationStateValues.FALSE
+
+    def on_reset(self) -> None:
+        """
+        Forgets the lead and restarts counting the silence, see
+        :meth:`~cramph.node.StatechartNode.on_reset`.
+        """
+        self._velocity_values[:] = 0.0
+        self._pushing_force = 0.0
+        self._ticks_since_push = 0
+        self._is_led = False
+        self._sensor_watch.restart()
+        self._write_lead()
+
+    def _write_lead(self) -> None:
+        """
+        Write the velocity the tip is asked to move at, and whether it is led, for the
+        controller to read.
+        """
+        float_variable_data = self.context.float_variable_data
+        float_variable_data.set_value(self._velocity, self._velocity_values)
+        float_variable_data.set_value(self._led, float(self._is_led))
+
+    def _following_step(self, velocities: list[FloatVariable]) -> sm.Vector:
+        """
+        One step of :attr:`admittance`, per axis of :attr:`root_link`, driven by the
+        measured force less :attr:`leading_force` along its direction.
+
+        :param velocities: The velocity before the step, per axis.
+        :return: The velocity after the step, per axis, stacked on the magnitude of the
+            measured force.
+        """
+        force = self._sensor_watch.sensor.force_in_frame(self.root_link)
+        magnitude = force.norm()
+        share_beyond_leading = sm.max(magnitude - self.leading_force, 0) / sm.max(
+            magnitude, self.leading_force
+        )
+        control_time_step = self._sensor_watch.control_time_step.total_seconds()
+        next_velocities = [
+            self.admittance.next_velocity(
+                axis=axis,
+                velocity=velocities[axis],
+                force=share_beyond_leading * force[axis],
+                displacement=0,
+                control_time_step=control_time_step,
+            )
+            for axis in CartesianAxis
+        ]
+        return vstack(next_velocities + [magnitude])

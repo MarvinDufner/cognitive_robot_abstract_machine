@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from datetime import timedelta
 
     from giskardpy.motion_statechart.monitors.progress_monitors import StillProgressing
-    from giskardpy.motion_statechart.tasks.admittance_tasks import PressParameter
+    from giskardpy.motion_statechart.tasks.admittance_tasks import AdmittanceParameter
     from krrood_spatial_math.spatial_types import Vector3
     from semantic_digital_twin.datastructures.definitions import GripperState
     from semantic_digital_twin.robots.robot_parts import (
@@ -136,13 +136,13 @@ class NonPositiveContactSettlingTimeError(NodeInitializationError):
 
 
 @dataclass
-class NegativePressParameterError(NodeInitializationError):
+class NegativeAdmittanceParameterError(NodeInitializationError):
     """
     Raised when an admittance is given a damping, stiffness or maximum offset that is
     negative on some axis.
     """
 
-    parameter: PressParameter
+    parameter: AdmittanceParameter
     """
     The rejected parameter.
     """
@@ -160,6 +160,53 @@ class NegativePressParameterError(NodeInitializationError):
 
     def suggest_correction(self) -> str:
         return f"Give every axis of the {self.parameter} a value of at least zero."
+
+
+@dataclass
+class NonPositiveLeadingForceError(NodeInitializationError):
+    """
+    Raised when a hand guidance is given a leading force that is not positive, below
+    which every reading, noise included, would lead the hand.
+    """
+
+    leading_force: float
+    """
+    The rejected force, in N.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'Hand guidance "{self.node.unique_name}" was given the leading force '
+            f"{self.leading_force} N, which is not positive."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Give the leading force a value above what the sensor reads while nobody "
+            "touches the hand."
+        )
+
+
+@dataclass
+class SensorWithoutRetareError(NodeInitializationError):
+    """
+    Raised when a force/torque sensor is to be tared whose readings nothing compensates,
+    so that no service can tare it.
+    """
+
+    sensor: ForceTorqueSensor
+    """
+    The sensor that was to be tared.
+    """
+
+    def error_message(self) -> str:
+        return f"Nothing compensates the readings of {self.sensor.name}, so nothing can tare it."
+
+    def suggest_correction(self) -> str:
+        return (
+            "Tare only a sensor whose kind states a wrench compensation, and run the "
+            "node compensating it."
+        )
 
 
 @dataclass
@@ -455,9 +502,36 @@ class EmptyDebugExpressionTrajectoryError(MotionStatechartError):
 
 
 @dataclass
+class RetareFailedError(MotionStatechartError):
+    """
+    Raised when the service taring a force/torque sensor could not tare it.
+    """
+
+    sensor: ForceTorqueSensor
+    """
+    The sensor that was to be tared.
+    """
+
+    reason: str
+    """
+    Why the service could not tare it, as the service answered.
+    """
+
+    def error_message(self) -> str:
+        return f"{self.sensor.name} could not be tared: {self.reason}."
+
+    def suggest_correction(self) -> str:
+        return (
+            "Hold the link still and away from anything it could touch while it is "
+            "tared, and check that the node compensating the sensor receives readings."
+        )
+
+
+@dataclass
 class SilentForceTorqueSensorError(MotionStatechartError):
     """
-    Raised when a press has gone longer than it may without a new reading.
+    Raised when a node reading a force/torque sensor has gone longer than it may without
+    a new reading.
     """
 
     sensor: ForceTorqueSensor

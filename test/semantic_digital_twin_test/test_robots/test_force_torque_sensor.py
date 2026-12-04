@@ -250,6 +250,28 @@ def test_the_wrench_is_expressed_in_the_sensor_frame(
     assert hsr_wrist_sensor.torque.reference_frame is hsr_wrist_sensor.root
 
 
+def test_the_force_is_rotated_into_another_frame(
+    hsr_wrist_sensor: ForceTorqueSensor,
+) -> None:
+    """
+    The force in another frame is the sensor's force rotated by how that frame and the
+    sensor stand to each other.
+    """
+    world = hsr_wrist_sensor._world
+    force = np.array([1.0, -2.0, 3.0])
+    hsr_wrist_sensor.write_wrench(Wrench(force=force))
+
+    rotated = hsr_wrist_sensor.force_in_frame(world.root)
+
+    world_R_sensor = world.compute_forward_kinematics_np(
+        world.root, hsr_wrist_sensor.root
+    )[:3, :3]
+    np.testing.assert_allclose(
+        rotated.evaluate().flatten()[:3], world_R_sensor @ force, atol=1e-12
+    )
+    assert not np.allclose(world_R_sensor, np.eye(3))
+
+
 # %% sensors bolted beside the chain
 
 

@@ -864,6 +864,16 @@ class ForceTorqueSensor(Sensor, AbstractRobotPart, HasInputSource[WrenchSource],
             entity = connection.parent
         return None
 
+    def force_in_frame(self, frame: KinematicStructureEntity) -> Vector3:
+        """
+        :param frame: The frame to express the force in.
+        :return: The symbolic :attr:`force`, rotated into ``frame`` as the robot stands.
+        """
+        frame_R_sensor = self._world.compose_forward_kinematics_expression(
+            frame, self.root
+        ).rotation_matrix
+        return frame_R_sensor @ self.force
+
     @property
     def measured_wrench(self) -> Wrench:
         """
