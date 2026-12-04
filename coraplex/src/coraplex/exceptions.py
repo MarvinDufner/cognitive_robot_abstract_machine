@@ -1,3 +1,7 @@
+"""
+Errors the plans, actions and motions of coraplex raise.
+"""
+
 from __future__ import annotations
 
 from abc import ABC
@@ -164,6 +168,25 @@ class MissingWaypoints(DataclassException):
 
     def suggest_correction(self) -> str:
         return "ensure the motion sequence samples at least one point."
+
+
+@dataclass
+class ConflictingForceControl(DataclassException):
+    """
+    Raised when a tool action is asked both to press with an admittance and to hold a
+    normal force, two ways of controlling the same contact force.
+    """
+
+    instance: Action
+    """
+    The tool action given both.
+    """
+
+    def error_message(self) -> str:
+        return f"{self.instance} was given both a press and a normal force."
+
+    def suggest_correction(self) -> str:
+        return "Give either a press or a normal force, not both."
 
 
 @dataclass

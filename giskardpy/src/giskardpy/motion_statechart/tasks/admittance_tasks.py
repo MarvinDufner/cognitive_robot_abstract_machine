@@ -1,7 +1,7 @@
 """
 Motions that yield to the force a force/torque sensor measures: a tool held against what
-it works on with a given force, a contact force kept within a window, and a hand a person
-leads by pushing it.
+it works on with a given force, a contact force kept within a window, and a hand a
+person leads by pushing it.
 """
 
 from __future__ import annotations
@@ -23,9 +23,11 @@ from giskardpy.motion_statechart.exceptions import (
     NonPositiveContactSettlingTimeError,
     NonPositiveLeadingForceError,
     NonPositiveVirtualMassError,
-    NonPositiveWindowDampingError,
+    NonPositiveDampingError,
     SilentForceTorqueSensorError,
+    SurfaceLostError,
     UnboundedForceWindowError,
+    ZeroNormalForceError,
 )
 from giskardpy.motion_statechart.graph_node import (
     MotionNodeArtifacts,
@@ -36,6 +38,7 @@ from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     CartesianPositionTrajectory,
 )
 from giskardpy.motion_statechart.weights import VelocityScale
+from giskardpy.qp.bound_cap import VectorBoundCap
 from giskardpy.qp.constraint import LargeNumber
 import krrood.symbolic_math.symbolic_math as sm
 from krrood.symbolic_math.symbolic_math import (
@@ -590,7 +593,7 @@ class ForceWindow:
         :param node: The node keeping a force within this window, named by the errors.
         :raises UnboundedForceWindowError: If neither force is given.
         :raises InvertedForceWindowError: If the minimum force exceeds the maximum.
-        :raises NonPositiveWindowDampingError: If the damping is not positive.
+        :raises NonPositiveDampingError: If the damping is not positive.
         """
         if self.minimum_force is None and self.maximum_force is None:
             raise UnboundedForceWindowError(node=node)
@@ -605,7 +608,7 @@ class ForceWindow:
                 maximum_force=self.maximum_force,
             )
         if self.damping <= 0:
-            raise NonPositiveWindowDampingError(node=node, damping=self.damping)
+            raise NonPositiveDampingError(node=node, damping=self.damping)
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
@@ -697,7 +700,7 @@ class ContactForceWindow(Task):
 
         :raises UnboundedForceWindowError: If the window has neither force.
         :raises InvertedForceWindowError: If its minimum force exceeds its maximum.
-        :raises NonPositiveWindowDampingError: If its damping is not positive.
+        :raises NonPositiveDampingError: If its damping is not positive.
         """
         super().set_up()
         self.window.validate(self)
@@ -780,6 +783,241 @@ class ContactForceWindow(Task):
         Restarts counting the silence, see :meth:`~cramph.node.StatechartNode.on_reset`.
         """
         self._sensor_watch.restart()
+
+
+# %% holding a force along the surface normal
+
+
+@dataclass(frozen=True, kw_only=True)
+class NormalForce:
+    """
+    The contact force a tool is held against a surface with along the surface normal,
+    and how fast the tool moves along the normal while the force is missed.
+    """
+
+    force: Vector3
+    """
+    Contact force to hold, in N, pointing the way the surface pushes the tool, in the
+    frame it names, or in the goal frame where it names none.
+    """
+
+    damping: float = 100.0
+    """
+    Force error, in N, per m/s the tool moves along the normal at.
+    """
+
+    maximum_depth: float = 0.1
+    """
+    How far beyond the trajectory, against :attr:`force`, the surface may lie, in m; a
+    tool that moves further has lost the surface.
+    """
+
+    def validate(self, node: MotionStatechartNode) -> None:
+        """
+        :param node: The node holding this force, named by the errors.
+        :raises ZeroNormalForceError: If the force is zero.
+        :raises NonPositiveDampingError: If the damping is not positive.
+        """
+        if float(self.force.norm()) == 0:
+            raise ZeroNormalForceError(node=node)
+        if self.damping <= 0:
+            raise NonPositiveDampingError(node=node, damping=self.damping)
+
+
+@dataclass(eq=False, repr=False)
+class HybridForceTrajectory(CartesianPositionTrajectory):
+    """
+    Follow a trajectory along a surface while holding a contact force against it: the
+    trajectory holds the tip only across the normal of :attr:`NormalForce.force`, and
+    along the normal the tip moves at the velocity the force error balances the damping
+    at, so it finds the surface wherever it lies.
+    """
+
+    normal_force: NormalForce = field(kw_only=True)
+    """
+    The force held against the surface, and how the tip moves for it.
+    """
+
+    maximum_silence: timedelta = field(
+        default=timedelta(milliseconds=200), kw_only=True
+    )
+    """
+    How long the sensor may go without a new reading before it counts as silent.
+    """
+
+    _normal: np.ndarray = field(init=False, default_factory=lambda: np.zeros(3))
+    """
+    Unit normal of the surface in the goal frame, the way the surface pushes the tip.
+    """
+
+    _measured_normal_force: FloatVariable | None = field(init=False, default=None)
+    """
+    Symbolic force measured along :attr:`_normal`, whose value is written each tick.
+    """
+
+    _compiled_normal_force: CompiledFunction | None = field(init=False, default=None)
+    """
+    The measured force along :attr:`_normal`, as the robot stands, compiled.
+    """
+
+    _sensor_watch: ForceTorqueSensorWatch | None = field(init=False, default=None)
+    """
+    Watches the sensor measuring for :attr:`tip_link`.
+    """
+
+    @property
+    def offset_from_trajectory(self) -> np.ndarray:
+        """
+        How far the tip lies off the trajectory along the normal, which only the force
+        decides, see :attr:`CartesianPositionTrajectory.offset_from_trajectory`.
+        """
+        goal_reference_frame_P_tip = (
+            self._compiled_goal_reference_frame_P_tip.evaluate()
+        )
+        return self._normal * (
+            self._normal
+            @ (goal_reference_frame_P_tip - self._goal_points_np[self.current_index])
+        )
+
+    @classproperty
+    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
+        """
+        Needs the controller's configuration as well, for the length of a tick.
+        """
+        return super().required_context_extensions + (MotionControlContext,)
+
+    def set_up(self) -> None:
+        """
+        Resolve the sensor and the surface normal, and compile the force measured along
+        it.
+
+        :raises ZeroNormalForceError: If the force is zero.
+        :raises NonPositiveDampingError: If the damping is not positive.
+        """
+        super().set_up()
+        self.normal_force.validate(self)
+        self._sensor_watch = ForceTorqueSensorWatch(
+            sensor=ForceTorqueSensor.measuring_sensor(self.tip_link),
+            maximum_silence=self.maximum_silence,
+            control_time_step=self.context.require_extension(
+                MotionControlContext
+            ).qp_controller_config.control_time_step,
+        )
+        force = self.normal_force.force
+        goal_V_force = force.to_np()[:3].flatten()
+        if force.reference_frame is not None:
+            goal_V_force = (
+                self.context.world.compute_forward_kinematics_np(
+                    self.goal_reference_frame, force.reference_frame
+                )[:3, :3]
+                @ goal_V_force
+            )
+        self._normal = goal_V_force / np.linalg.norm(goal_V_force)
+        self._measured_normal_force = FloatVariable(
+            name=f"{self.name}/measured_normal_force"
+        )
+        self.context.float_variable_data.register_expression(
+            self._measured_normal_force
+        )
+        sensor = self._sensor_watch.sensor
+        self._compiled_normal_force = (
+            sensor.force_in_frame(self.goal_reference_frame)
+            .dot(Vector3(*self._normal, reference_frame=self.goal_reference_frame))
+            .compile(
+                parameters=VariableParameters.from_lists(
+                    self.context.world.state.position_float_variables,
+                    sensor.wrench_data.variables,
+                ),
+                sparse=False,
+            )
+        )
+
+    def add_tracking_constraints(
+        self,
+        *,
+        artifacts: MotionNodeArtifacts,
+        root_P_goal: Point3,
+        root_P_current: Point3,
+    ) -> None:
+        """
+        Pull the tip towards the point it tracks only across the normal, and move it
+        along the normal for the force error, see
+        :meth:`CartesianPositionTrajectory.add_tracking_constraints`.
+        """
+        root_V_normal, *root_V_tangents = [
+            self.root_T_goal_reference_frame
+            @ Vector3(*direction, reference_frame=self.goal_reference_frame)
+            for direction in [self._normal, *self._tangents()]
+        ]
+        root_V_error = root_P_goal - root_P_current
+        tangential_errors = [root_V_error @ tangent for tangent in root_V_tangents]
+        error_cap = VectorBoundCap(vector_bounds=sm.Vector(tangential_errors))
+        for index, (tangent, error) in enumerate(
+            zip(root_V_tangents, tangential_errors)
+        ):
+            artifacts.constraints.add_equality_constraint(
+                task_expression=root_P_current.vector3 @ tangent,
+                equality_bound=error,
+                quadratic_weight=self.weight,
+                cruise_velocity=self.cruise_velocity,
+                velocity_scale=VelocityScale.TRANSLATION,
+                name=f"tangent/{index}",
+                bound_cap=error_cap,
+            )
+        artifacts.constraints.add_velocity_eq_constraint(
+            velocity_goal=(
+                self._measured_normal_force - float(self.normal_force.force.norm())
+            )
+            / self.normal_force.damping,
+            quadratic_weight=self.weight,
+            task_expression=root_P_current.vector3 @ root_V_normal,
+            velocity_scale=VelocityScale.TRANSLATION,
+            name="normal force",
+        )
+
+    def on_tick(self) -> ObservationStateValues | None:
+        """
+        Write the force the latest reading holds along the normal, before following the
+        trajectory.
+
+        :raises SilentForceTorqueSensorError: If no new reading arrived for longer than
+            :attr:`maximum_silence`.
+        :raises SurfaceLostError: If the tip moved further beyond the trajectory than
+            :attr:`NormalForce.maximum_depth`.
+        """
+        # Only counts the silence: the latest reading stands until a new one arrives.
+        self._sensor_watch.has_new_reading()
+        self.context.float_variable_data.set_value(
+            self._measured_normal_force,
+            float(
+                self._compiled_normal_force(
+                    self.context.world.state.positions,
+                    self._sensor_watch.sensor.wrench_data.data,
+                )[0]
+            ),
+        )
+        depth = -float(self._normal @ self.offset_from_trajectory)
+        if depth > self.normal_force.maximum_depth:
+            raise SurfaceLostError(
+                node=self, depth=depth, maximum_depth=self.normal_force.maximum_depth
+            )
+        return super().on_tick()
+
+    def on_reset(self) -> None:
+        """
+        Restarts counting the silence, see :meth:`~cramph.node.StatechartNode.on_reset`.
+        """
+        self._sensor_watch.restart()
+
+    def _tangents(self) -> list[np.ndarray]:
+        """
+        :return: Two unit directions across :attr:`_normal` and across each other, in
+            the goal frame.
+        """
+        least_aligned_axis = np.eye(3)[np.argmin(np.abs(self._normal))]
+        first = np.cross(self._normal, least_aligned_axis)
+        first /= np.linalg.norm(first)
+        return [first, np.cross(self._normal, first)]
 
 
 # %% following a hand that leads

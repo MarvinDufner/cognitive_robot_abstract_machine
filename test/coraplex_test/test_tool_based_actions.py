@@ -14,7 +14,7 @@ from coraplex.datastructures.enums import (
     ToolPathSegmentKind,
     WipingTechnique,
 )
-from coraplex.exceptions import WipingTargetMissing
+from coraplex.exceptions import ConflictingForceControl, WipingTargetMissing
 from coraplex.plans.failures import MotionMadeNoProgress
 from coraplex.robot_plans.actions.base import ParallelAction
 from coraplex.robot_plans.actions.core.navigation import NavigateAction
@@ -34,6 +34,8 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
     AdmittanceCartesianTrajectory,
     ContactForceWindow,
     ForceWindow,
+    HybridForceTrajectory,
+    NormalForce,
     Press,
 )
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
@@ -768,6 +770,47 @@ def test_a_pressing_wipe_aims_the_tool_frame_past_the_surface(
     trajectory = _trajectory_of(goal)
     assert isinstance(trajectory, AdmittanceCartesianTrajectory)
     assert trajectory.press is press
+
+
+def test_a_wipe_holding_a_normal_force_follows_its_path_with_a_hybrid_trajectory(
+    tool_action_world,
+) -> None:
+    """
+    A wipe holding a normal force aims the tool's face at the surface as a pressing wipe
+    does, and follows its path with a hybrid force trajectory holding that force.
+    """
+    normal_force = NormalForce(force=Vector3(z=10.0))
+    pressing = wipe_around_a_target_pose(
+        tool_action_world, press=Press(force=Vector3(z=10.0))
+    )
+    holding = wipe_around_a_target_pose(tool_action_world, normal_force=normal_force)
+    world, robot, extensions, container, tool_body = tool_action_world
+
+    [goal] = _tool_path_goals(holding, extensions)
+    expand(pressing, extensions)
+
+    np.testing.assert_allclose(
+        [point.to_np() for point in holding._waypoints],
+        [point.to_np() for point in pressing._waypoints],
+    )
+    trajectory = _trajectory_of(goal)
+    assert isinstance(trajectory, HybridForceTrajectory)
+    assert trajectory.normal_force is normal_force
+
+
+def test_a_tool_motion_given_a_press_and_a_normal_force_is_rejected(
+    tool_action_world,
+) -> None:
+    """
+    A press and a normal force control the same contact force, so a tool motion takes
+    one of them.
+    """
+    with pytest.raises(ConflictingForceControl):
+        wipe_around_a_target_pose(
+            tool_action_world,
+            press=Press(force=Vector3(z=10.0)),
+            normal_force=NormalForce(force=Vector3(z=10.0)),
+        )
 
 
 def test_a_tool_motion_is_capped_and_holds_a_base_it_may_not_drive(

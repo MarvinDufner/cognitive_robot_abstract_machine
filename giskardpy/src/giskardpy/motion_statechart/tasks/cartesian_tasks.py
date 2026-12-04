@@ -1,3 +1,7 @@
+"""
+Tasks that move a tip link to Cartesian positions, orientations and poses, along lines and trajectories, and cap how fast it moves.
+"""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -335,12 +339,8 @@ class CartesianPositionTrajectory(CartesianTask):
             self.root_link, self.tip_link
         ).position
 
-        # Add constraints to move tip towards goal
-        artifacts.geometry.add_point_goal_constraints(
-            frame_P_goal=root_P_goal,
-            frame_P_current=root_P_current,
-            cruise_velocity=self.cruise_velocity,
-            quadratic_weight=self.weight,
+        self.add_tracking_constraints(
+            artifacts=artifacts, root_P_goal=root_P_goal, root_P_current=root_P_current
         )
 
         self.add_goal_and_current_debug_expressions(
@@ -350,6 +350,28 @@ class CartesianPositionTrajectory(CartesianTask):
         self.compile_current_point_on_tick()
         artifacts.error = self.remaining_distance
         return artifacts
+
+    def add_tracking_constraints(
+        self,
+        *,
+        artifacts: MotionNodeArtifacts,
+        root_P_goal: Point3,
+        root_P_current: Point3,
+    ) -> None:
+        """
+        Add the constraints that pull the tip towards the point it tracks, on every
+        axis.
+
+        :param artifacts: The artifacts the constraints are added to.
+        :param root_P_goal: The point the tip tracks, in the root frame.
+        :param root_P_current: The tip, in the root frame.
+        """
+        artifacts.geometry.add_point_goal_constraints(
+            frame_P_goal=root_P_goal,
+            frame_P_current=root_P_current,
+            cruise_velocity=self.cruise_velocity,
+            quadratic_weight=self.weight,
+        )
 
     @property
     def tracked_point(self) -> Point3:

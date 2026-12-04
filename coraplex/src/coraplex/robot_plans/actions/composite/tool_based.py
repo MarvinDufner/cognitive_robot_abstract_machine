@@ -40,6 +40,7 @@ from coraplex.datastructures.enums import (
     WipingTechnique,
 )
 from coraplex.exceptions import (
+    ConflictingForceControl,
     MissingWaypoints,
     WipingTargetMissing,
 )
@@ -63,6 +64,8 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
     AdmittanceCartesianTrajectory,
     ContactForceWindow,
     ForceWindow,
+    HybridForceTrajectory,
+    NormalForce,
     Press,
 )
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
@@ -216,6 +219,14 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
     surface.
     """
 
+    normal_force: NormalForce | None = None
+    """
+    The force the tool is held against the target with along the path's normal, which
+    alone moves the tool along it, in place of :attr:`press`.
+
+    ``None`` follows the path along the normal as well.
+    """
+
     force_window: ForceWindow | None = None
     """
     The range the contact force along the path's normal is kept within while the tool
@@ -227,6 +238,14 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
     Cap on how fast the tool moves relative to
     :attr:`~FullBodyControlledAction.controlled_root`, in m/s, or ``None`` for no cap.
     """
+
+    def __post_init__(self) -> None:
+        """
+        :raises ConflictingForceControl: If both a press and a normal force are given.
+        """
+        super().__post_init__()
+        if self.press is not None and self.normal_force is not None:
+            raise ConflictingForceControl(self)
 
     @abstractmethod
     def _build_tool_path(self) -> ToolPath:
@@ -247,7 +266,7 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
         """
         path_frame = self._path_frame()
         _, points, _ = self._build_tool_path().sample(frame=path_frame)
-        if self.press is not None:
+        if self.press is not None or self.normal_force is not None:
             points = (
                 points + path_frame.to_np()[:3, 2] * self.tool.contact_face_distance
             )
@@ -269,15 +288,16 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
     def _tool_path_steps(self) -> list[StatechartNode]:
         """
         :return: The nodes following the sampled waypoints with the tool, yielding to
-            :attr:`press` where there is one and keeping :attr:`force_window` where
-            there is one, while holding every alignment the tool asks for, to be run
-            side by side.
+            :attr:`press` or holding :attr:`normal_force` where there is one and keeping
+            :attr:`force_window` where there is one, while holding every alignment the
+            tool asks for, to be run side by side.
         """
-        trajectory = (
-            CartesianPositionTrajectory
-            if self.press is None
-            else partial(AdmittanceCartesianTrajectory, press=self.press)
-        )
+        if self.normal_force is not None:
+            trajectory = partial(HybridForceTrajectory, normal_force=self.normal_force)
+        elif self.press is not None:
+            trajectory = partial(AdmittanceCartesianTrajectory, press=self.press)
+        else:
+            trajectory = CartesianPositionTrajectory
         root = self.controlled_root
         tip = self.tool.get_tool_frame()
         steps = self._aligned_motion(

@@ -82,6 +82,8 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
     ContactForceWindow,
     ForceWindow,
     HandGuidance,
+    HybridForceTrajectory,
+    NormalForce,
     Press,
 )
 from giskardpy.motion_statechart.tasks.align_planes import AlignPlanes
@@ -912,6 +914,21 @@ def _force_cases() -> list[NodeRoundTripCase]:
                     tip_link=_measured_tip(world),
                     normal=Vector3(z=1.0, reference_frame=world.root),
                     window=ForceWindow(minimum_force=3.0, maximum_force=40.0),
+                )
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+        NodeRoundTripCase(
+            HybridForceTrajectory,
+            lambda world: [
+                HybridForceTrajectory(
+                    root_link=world.root,
+                    tip_link=_measured_tip(world),
+                    goal_points=[
+                        Point3(x=0.5, y=0.0, z=0.7, reference_frame=world.root),
+                        Point3(x=0.6, y=0.0, z=0.7, reference_frame=world.root),
+                    ],
+                    normal_force=NormalForce(force=Vector3(z=12.0), damping=80.0),
                 )
             ],
             WorldFixture.HSR_WORLD,

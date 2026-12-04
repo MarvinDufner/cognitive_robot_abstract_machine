@@ -20,7 +20,7 @@ from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.exceptions import (
     InvertedForceWindowError,
-    NonPositiveWindowDampingError,
+    NonPositiveDampingError,
     SilentForceTorqueSensorError,
     UnboundedForceWindowError,
 )
@@ -461,7 +461,7 @@ def test_a_window_stops_when_its_sensor_falls_silent(hsr_tool_frame: Body) -> No
     [
         (ForceWindow(), UnboundedForceWindowError),
         (ForceWindow(minimum_force=5.0, maximum_force=4.0), InvertedForceWindowError),
-        (ForceWindow(maximum_force=10.0, damping=0.0), NonPositiveWindowDampingError),
+        (ForceWindow(maximum_force=10.0, damping=0.0), NonPositiveDampingError),
     ],
 )
 def test_a_window_that_cannot_be_kept_is_rejected(

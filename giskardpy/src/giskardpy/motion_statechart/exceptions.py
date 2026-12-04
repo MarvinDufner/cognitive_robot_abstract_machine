@@ -17,6 +17,7 @@ from semantic_digital_twin.collision_checking.collision_variable_managers import
 if TYPE_CHECKING:
     from datetime import timedelta
 
+    from giskardpy.motion_statechart.graph_node import MotionStatechartNode
     from giskardpy.motion_statechart.monitors.progress_monitors import StillProgressing
     from giskardpy.motion_statechart.tasks.admittance_tasks import AdmittanceParameter
     from krrood_spatial_math.spatial_types import Vector3
@@ -239,10 +240,10 @@ class InvertedForceWindowError(NodeInitializationError):
 
 
 @dataclass
-class NonPositiveWindowDampingError(NodeInitializationError):
+class NonPositiveDampingError(NodeInitializationError):
     """
-    Raised when a contact force window is given a damping that is not positive, with
-    which no force beyond the window maps to a velocity.
+    Raised when a node that moves a tip for a force is given a damping that is not
+    positive, with which no force maps to a velocity.
     """
 
     damping: float
@@ -252,12 +253,32 @@ class NonPositiveWindowDampingError(NodeInitializationError):
 
     def error_message(self) -> str:
         return (
-            f'Contact force window "{self.node.unique_name}" was given the damping '
-            f"{self.damping} N s/m, which is not positive."
+            f'"{self.node.unique_name}" was given the damping {self.damping} N s/m, '
+            f"which is not positive."
         )
 
     def suggest_correction(self) -> str:
         return "Give the damping a value greater than zero."
+
+
+@dataclass
+class ZeroNormalForceError(NodeInitializationError):
+    """
+    Raised when a hybrid force trajectory is asked to hold no force, which names no
+    direction to hold it along.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'Hybrid force trajectory "{self.node.unique_name}" was asked to hold a '
+            f"force of zero, which names no direction."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Give the force the direction the surface pushes the tool in and the "
+            "magnitude to hold, or follow the trajectory without a force."
+        )
 
 
 @dataclass
@@ -597,6 +618,42 @@ class RetareFailedError(MotionStatechartError):
         return (
             "Hold the link still and away from anything it could touch while it is "
             "tared, and check that the node compensating the sensor receives readings."
+        )
+
+
+@dataclass
+class SurfaceLostError(MotionStatechartError):
+    """
+    Raised when a tool held against a surface by force alone has moved further beyond
+    its trajectory than the surface may lie, so it no longer touches the surface.
+    """
+
+    node: MotionStatechartNode
+    """
+    The node that lost the surface.
+    """
+
+    depth: float
+    """
+    How far beyond the trajectory the tool has moved, in m.
+    """
+
+    maximum_depth: float
+    """
+    How far beyond the trajectory the surface may lie, in m.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'"{self.node.unique_name}" moved {self.depth:.3f} m beyond its trajectory, '
+            f"further than the {self.maximum_depth:.3f} m the surface may lie beyond it."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Check that the trajectory lies on the surface and inside its edges, or "
+            "allow a greater depth if the surface may lie further from where it is "
+            "modelled."
         )
 
 
