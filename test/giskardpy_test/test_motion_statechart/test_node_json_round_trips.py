@@ -82,7 +82,7 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
     ContactForceWindow,
     ForceWindow,
     HandGuidance,
-    CommandedMotion,
+    ForceLead,
     HybridForceTrajectory,
     NormalForce,
     Press,
@@ -936,7 +936,7 @@ def _force_cases() -> list[NodeRoundTripCase]:
                     normal_force=NormalForce(
                         force=Vector3(z=12.0),
                         damping=80.0,
-                        lead=CommandedMotion(
+                        lead=ForceLead(
                             lead_time=timedelta(milliseconds=50),
                             contact_stiffness=1500.0,
                         ),

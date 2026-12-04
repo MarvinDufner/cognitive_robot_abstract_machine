@@ -10,7 +10,6 @@ from datetime import timedelta
 import numpy as np
 import pytest
 
-from cramph.data_types import ObservationStateValues
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.exceptions import (
     NonPositiveContactStiffnessError,
@@ -22,9 +21,7 @@ from giskardpy.motion_statechart.exceptions import (
 )
 from giskardpy.motion_statechart.graph_node import EndMotion
 from giskardpy.motion_statechart.tasks.admittance_tasks import (
-    CommandedMotion,
     ForceLead,
-    ForceTrend,
     HybridForceTrajectory,
     NormalForce,
 )
@@ -171,14 +168,15 @@ def test_a_trajectory_stops_when_its_sensor_falls_silent(hsr_tool_frame: Body) -
         (NormalForce(force=Vector3(z=15.0), damping=0.0), NonPositiveDampingError),
         (
             NormalForce(
-                force=Vector3(z=15.0), lead=ForceTrend(lead_time=timedelta(0))
+                force=Vector3(z=15.0),
+                lead=ForceLead(lead_time=timedelta(0), contact_stiffness=1000.0),
             ),
             NonPositiveLeadTimeError,
         ),
         (
             NormalForce(
                 force=Vector3(z=15.0),
-                lead=CommandedMotion(
+                lead=ForceLead(
                     lead_time=timedelta(milliseconds=100), contact_stiffness=0.0
                 ),
             ),
@@ -200,32 +198,17 @@ def test_a_force_that_cannot_be_held_is_rejected(
 # %% predicting the force ahead of the robot's delay
 
 
-def test_a_force_trend_is_continued_over_the_lead_time() -> None:
-    """
-    A force that rose by 4 N over the last 20 ms is predicted 4 N higher 20 ms ahead.
-    """
-    lead = ForceTrend(lead_time=timedelta(milliseconds=20))
-
-    predicted = lead.predicted_force(
-        forces=[10.0, 12.0, 14.0],
-        velocities=[0.0, 0.0],
-        control_time_step=timedelta(milliseconds=10),
-    )
-
-    assert predicted == pytest.approx(18.0)
-
-
 def test_a_commanded_motion_into_the_contact_adds_to_the_force() -> None:
     """
     A motion of 2 mm into a contact of 1000 N/m that the robot has not carried out yet
     is predicted to add 2 N.
     """
-    lead = CommandedMotion(
+    lead = ForceLead(
         lead_time=timedelta(milliseconds=20), contact_stiffness=1000.0
     )
 
     predicted = lead.predicted_force(
-        forces=[10.0, 10.0, 10.0],
+        force=10.0,
         velocities=[-0.1, -0.1],
         control_time_step=timedelta(milliseconds=10),
     )
@@ -237,12 +220,12 @@ def test_a_commanded_motion_out_of_contact_predicts_no_force() -> None:
     """
     A motion towards a surface the tool does not touch yet presses into nothing.
     """
-    lead = CommandedMotion(
+    lead = ForceLead(
         lead_time=timedelta(milliseconds=20), contact_stiffness=1000.0
     )
 
     predicted = lead.predicted_force(
-        forces=[0.0, 0.0, 0.0],
+        force=0.0,
         velocities=[-0.1, -0.1],
         control_time_step=timedelta(milliseconds=10),
     )
@@ -255,7 +238,7 @@ def test_a_commanded_motion_out_of_contact_predicts_no_force() -> None:
     [
         (None, False),
         (
-            CommandedMotion(
+            ForceLead(
                 lead_time=timedelta(milliseconds=100), contact_stiffness=1000.0
             ),
             True,

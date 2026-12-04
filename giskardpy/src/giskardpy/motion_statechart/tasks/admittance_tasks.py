@@ -6,7 +6,6 @@ person leads by pushing it.
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -908,84 +907,20 @@ class ContactForceWindow(Task):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ForceLead(ABC):
+class ForceLead:
     """
     How a force loop predicts the force its tool will measure once the motion it has
-    already asked for takes effect, so that it corrects the force it is about to meet
-    rather than the one the robot's delay left it with.
+    already commanded takes effect: by adding what the motion commanded over the last
+    :attr:`lead_time`, which the robot has not carried out yet, will press into a
+    contact of :attr:`contact_stiffness`.
+
+    .. note:: Free of the sensor's noise, but off by as much as the stiffness is.
     """
 
     lead_time: timedelta
     """
-    How far ahead the force is predicted: about as long as the robot takes to carry out
-    a motion and the sensor to report its effect.
-    """
-
-    def validate(self, node: MotionStatechartNode) -> None:
-        """
-        :param node: The node predicting the force, named by the errors.
-        :raises NonPositiveLeadTimeError: If the lead time is not positive.
-        """
-        if self.lead_time <= timedelta(0):
-            raise NonPositiveLeadTimeError(node=node, lead_time=self.lead_time)
-
-    def lead_ticks(self, control_time_step: timedelta) -> int:
-        """
-        :param control_time_step: How long one tick lasts.
-        :return: How many ticks :attr:`lead_time` spans, at least one.
-        """
-        return max(1, round(self.lead_time / control_time_step))
-
-    @abstractmethod
-    def predicted_force(
-        self,
-        forces: Sequence[float],
-        velocities: Sequence[float],
-        control_time_step: timedelta,
-    ) -> float:
-        """
-        :param forces: The forces measured along the normal, in N, oldest first, over
-            the last :meth:`lead_ticks` ticks and the current one, or fewer while the
-            loop has not run that long.
-        :param velocities: The velocities along the normal, away from the surface, in
-            m/s, the controller commanded over the ticks of `forces` but the current
-            one, oldest first.
-        :param control_time_step: How long one tick lasts.
-        :return: The force predicted :attr:`lead_time` ahead, in N, never negative.
-        """
-
-
-@dataclass(frozen=True, kw_only=True)
-class ForceTrend(ForceLead):
-    """
-    Predicts the force by continuing the trend it took over the last
-    :attr:`~ForceLead.lead_time`.
-
-    .. note:: Needs no model of the contact, but carries the sensor's noise into the
-        prediction.
-    """
-
-    def predicted_force(
-        self,
-        forces: Sequence[float],
-        velocities: Sequence[float],
-        control_time_step: timedelta,
-    ) -> float:
-        span = (len(forces) - 1) * control_time_step
-        if span <= timedelta(0):
-            return max(0.0, forces[-1])
-        trend = (forces[-1] - forces[0]) * (self.lead_time / span)
-        return max(0.0, forces[-1] + trend)
-
-
-@dataclass(frozen=True, kw_only=True)
-class CommandedMotion(ForceLead):
-    """
-    Predicts the force by adding what the motion commanded over the last
-    :attr:`~ForceLead.lead_time`, which the robot has not carried out yet, will press
-    into a contact of :attr:`contact_stiffness`.
-
-    .. note:: Free of the sensor's noise, but off by as much as the stiffness is.
+    How far ahead the force is predicted: as long as the robot takes from a commanded
+    motion to the sensor reporting its effect.
     """
 
     contact_stiffness: float
@@ -996,12 +931,13 @@ class CommandedMotion(ForceLead):
 
     def validate(self, node: MotionStatechartNode) -> None:
         """
-        Differs from :meth:`ForceLead.validate` in also checking the contact stiffness.
-
+        :param node: The node predicting the force, named by the errors.
+        :raises NonPositiveLeadTimeError: If the lead time is not positive.
         :raises NonPositiveContactStiffnessError: If the contact stiffness is not
             positive.
         """
-        super().validate(node)
+        if self.lead_time <= timedelta(0):
+            raise NonPositiveLeadTimeError(node=node, lead_time=self.lead_time)
         if self.contact_stiffness <= 0:
             raise NonPositiveContactStiffnessError(
                 node=node, contact_stiffness=self.contact_stiffness
@@ -1009,17 +945,23 @@ class CommandedMotion(ForceLead):
 
     def predicted_force(
         self,
-        forces: Sequence[float],
+        force: float,
         velocities: Sequence[float],
         control_time_step: timedelta,
     ) -> float:
         """
-        Predicts nothing out of contact, where a motion presses into nothing.
+        :param force: The force measured along the normal now, in N.
+        :param velocities: The velocities along the normal, away from the surface, in
+            m/s, the controller commanded over the last :attr:`lead_time`, or less
+            while the loop has not run that long.
+        :param control_time_step: How long one tick lasts.
+        :return: The force predicted :attr:`lead_time` ahead, in N, never negative;
+            out of contact, where a motion presses into nothing, the force measured.
         """
-        if forces[-1] <= 0:
-            return forces[-1]
+        if force <= 0:
+            return force
         travel = sum(velocities) * control_time_step.total_seconds()
-        return max(0.0, forces[-1] - self.contact_stiffness * travel)
+        return max(0.0, force - self.contact_stiffness * travel)
 
 
 # %% holding a force along the surface normal
@@ -1111,12 +1053,6 @@ class HybridForceTrajectory(CartesianPositionTrajectory):
     The force the sensor measuring for :attr:`tip_link` reads along :attr:`_normal`.
     """
 
-    _recent_forces: deque[float] = field(init=False, default_factory=deque)
-    """
-    The forces measured along :attr:`_normal` over the ticks :attr:`NormalForce.lead`
-    looks back on, oldest first.
-    """
-
     _recent_velocities: deque[float] = field(init=False, default_factory=deque)
     """
     The velocities along :attr:`_normal` the controller commanded the tip over the
@@ -1190,9 +1126,11 @@ class HybridForceTrajectory(CartesianPositionTrajectory):
             maximum_silence=self.maximum_silence,
         )
         lead = self.normal_force.lead
-        lead_ticks = 0 if lead is None else lead.lead_ticks(self.control_time_step)
-        self._recent_forces = deque(maxlen=lead_ticks + 1)
-        self._recent_velocities = deque(maxlen=lead_ticks)
+        self._recent_velocities = deque(
+            maxlen=0
+            if lead is None
+            else max(1, round(lead.lead_time / self.control_time_step))
+        )
         self._normal_velocity = FloatVariable(name=f"{self.name}/normal_velocity")
         self.context.float_variable_data.register_expression(self._normal_velocity)
         self._commanded_normal_velocity = CommandedVelocityAlongDirection.from_tip(
@@ -1257,17 +1195,12 @@ class HybridForceTrajectory(CartesianPositionTrajectory):
         self._recent_velocities.append(
             self._commanded_normal_velocity.latest_velocity(state)
         )
-        self._recent_forces.append(
-            self._measured_normal_force.latest_force(state.positions)
-        )
+        force = self._measured_normal_force.latest_force(state.positions)
         lead = self.normal_force.lead
-        force = (
-            self._recent_forces[-1]
-            if lead is None
-            else lead.predicted_force(
-                self._recent_forces, self._recent_velocities, self.control_time_step
+        if lead is not None:
+            force = lead.predicted_force(
+                force, self._recent_velocities, self.control_time_step
             )
-        )
         normal_velocity = (
             force - float(self.normal_force.force.norm())
         ) / self.normal_force.damping
@@ -1283,10 +1216,9 @@ class HybridForceTrajectory(CartesianPositionTrajectory):
 
     def on_reset(self) -> None:
         """
-        Forgets the forces and velocities the lead looks back on, and restarts counting
+        Forgets the velocities the lead looks back on, and restarts counting
         the silence, see :meth:`~cramph.node.StatechartNode.on_reset`.
         """
-        self._recent_forces.clear()
         self._recent_velocities.clear()
         self._measured_normal_force.sensor_watch.restart()
 
