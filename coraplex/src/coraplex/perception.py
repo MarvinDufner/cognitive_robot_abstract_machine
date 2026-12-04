@@ -16,7 +16,7 @@ import numpy as np
 
 from krrood.patterns.classproperty import classproperty
 from cramph.node import EndedByOwner, FailsOnObservingFalse, SucceedsOnObservingTrue
-from cramph.context import ContextExtension
+from cramph.context import ContextExtension, StatechartContext
 from cramph.data_types import ObservationStateValue
 from cramph.node import StatechartNode
 from giskardpy.motion_statechart.ros_context import RosContextExtension
@@ -886,6 +886,25 @@ class CameraFrameCapture(ContextExtension):
     capture_frame: Callable[[], None]
     """Publish the camera frame for the next query."""
 
+    def __deepcopy__(self, memo: dict[int, Any]) -> Self:
+        """
+        :return: This frame capture itself, since the camera it asks renders the running
+            simulation, whatever world a copy is used with.
+        """
+        return self
+
+    @classmethod
+    def request_frame(cls, *, context: StatechartContext) -> None:
+        """
+        Have the simulated camera publish what it sees now, if ``context`` holds one; a
+        real camera publishes on its own.
+
+        :param context: The context of the node needing the frame.
+        """
+        camera = context.extensions.get(cls)
+        if camera is not None:
+            camera.capture_frame()
+
 
 @dataclass(eq=False, repr=False, kw_only=True)
 class RoboKudoQueryTask(SucceedsOnObservingTrue, FailsOnObservingFalse, StatechartNode):
@@ -925,9 +944,7 @@ class RoboKudoQueryTask(SucceedsOnObservingTrue, FailsOnObservingFalse, Statecha
         :return: The observation indicating whether the answer contains results.
         """
         if self.answer is None:
-            camera = self.context.extensions.get(CameraFrameCapture)
-            if camera is not None:
-                camera.capture_frame()
+            CameraFrameCapture.request_frame(context=self.context)
             ros_node = self.context.require_extension(
                 extension_type=RosContextExtension
             ).ros_node
@@ -1218,6 +1235,7 @@ class LaundryGraspPerception(
     Statechart node that asks RoboKudo's doing-laundry engine where to take hold of the
     laundry in a basket and records the first grasp the engine streams as the pinch on
     the laundry, read in the world's root frame. Ending the node cancels the query.
+    While it waits, every tick requests a frame of a simulated camera for the engine.
     """
 
     laundry: Cloth
@@ -1300,6 +1318,7 @@ class LaundryGraspPerception(
                 "RoboKudo ended the T-shirt pile query without streaming a grasp."
             )
             return ObservationStateValue.FALSE
+        CameraFrameCapture.request_frame(context=self.context)
         return None
 
     def on_end(self) -> None:

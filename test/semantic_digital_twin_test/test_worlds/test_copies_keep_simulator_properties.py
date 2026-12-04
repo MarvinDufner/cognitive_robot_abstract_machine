@@ -18,7 +18,11 @@ from typing_extensions import Any, Callable
 from krrood.adapters.json_serializer import from_json, to_json
 from krrood.symbolic_math.symbolic_math import SymbolicMathType
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Vector3
-from semantic_digital_twin.adapters.multi_sim import MujocoJoint, MujocoTendon
+from semantic_digital_twin.adapters.multi_sim import (
+    MujocoCamera,
+    MujocoJoint,
+    MujocoTendon,
+)
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.datastructures.soft_trunk import SoftTrunk, SoftTrunkSection
 from semantic_digital_twin.exceptions import DuplicateSimulatorPropertyError
@@ -141,6 +145,24 @@ def test_copy_keeps_properties_of_world_body_and_connection(simulated_world: Wor
         simulated_world.get_body_by_name("arm").simulator_additional_properties,
         simulated_world.connections[0].simulator_additional_properties,
     )
+
+
+def test_copy_attaches_a_camera_to_the_body_it_was_copied_with(simulated_world: World):
+    """
+    A camera naming the body it is attached to names that body's copy in a copied world.
+    """
+    arm = simulated_world.get_body_by_name("arm")
+    arm.add_simulator_property(MujocoCamera(name="eye", body=arm))
+
+    copied = deepcopy(simulated_world)
+
+    copied_arm = copied.get_body_by_name("arm")
+    [camera] = [
+        simulator_property
+        for simulator_property in copied_arm.simulator_additional_properties
+        if isinstance(simulator_property, MujocoCamera)
+    ]
+    assert camera.body is copied_arm
 
 
 # %% merging a world

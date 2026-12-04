@@ -50,7 +50,8 @@ from coraplex.robot_plans.actions.core.robot_body import (
 )
 from coraplex.robot_plans.mixins import ReattachesBranches
 from cramph.composites import Sequence, StatementNode
-from cramph.node import StatechartNode
+from cramph.data_types import ObservationStateValue
+from cramph.node import StatechartNode, SucceedsOnObservingTrue
 from giskardpy.motion_statechart.tasks.drive_tasks import HolonomicBaseGoal
 from giskardpy.motion_statechart.monitors.overwrite_state_monitors import SetOdometry
 from giskardpy.motion_statechart.tasks.gripper import MoveFingers
@@ -78,7 +79,9 @@ from coraplex.plans.context_extensions import RobotAccess
 from cramph.context import StatechartContext
 
 if TYPE_CHECKING:
+    from semantic_digital_twin.adapters.multi_sim import MujocoSim
     from semantic_digital_twin.world import World
+    from semantic_digital_twin.world_description.world_entity import Body
 
 
 # %% perceiving before a grasp
@@ -570,3 +573,70 @@ class LetContactCarryTheBodies(ConfigurationTransformation[ReattachesBranches]):
 
     def apply(self, plan_node: ReattachesBranches) -> None:
         plan_node.reattaches_in_world_model = False
+
+
+# %% holding what a gripper took hold of in physics
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class SimulationWeld(SucceedsOnObservingTrue, StatechartNode):
+    """
+    Statechart node that welds a body to another in a running physics simulation where
+    it lies now, so that the body follows the other whatever its contacts do.
+    """
+
+    simulation: MujocoSim
+    """
+    The running simulation the bodies are welded in.
+    """
+
+    body: Body
+    """
+    The body holding the other.
+    """
+
+    held_body: Body
+    """
+    The body held.
+    """
+
+    def on_tick(self) -> ObservationStateValue:
+        """
+        :meth:`StatechartNode.on_tick`, welding the bodies and observing true.
+        """
+        self.simulation.weld(body=self.body, held_body=self.held_body)
+        return ObservationStateValue.TRUE
+
+
+@dataclass(kw_only=True)
+class WeldWhatTheGripperTakes(SequentialInsertion[GraspingAction]):
+    """
+    Welds the object a gripper closed on to the gripper's tool frame in a running
+    physics simulation, right after it closed, so the object is held whether or not
+    friction holds it, as where the simulated object is a rigid stand-in for a
+    deformable one.
+    """
+
+    simulation: MujocoSim
+    """
+    The running simulation the plan is performed in.
+    """
+
+    @property
+    def position(self) -> InsertionPosition:
+        return InsertionPosition.AFTER
+
+    def is_applicable(self, plan_node: GraspingAction) -> bool:
+        return True
+
+    def anchor(self, plan_node: GraspingAction) -> StatechartNode:
+        return plan_node
+
+    def nodes_to_insert(self, plan_node: GraspingAction) -> list[StatechartNode]:
+        return [
+            SimulationWeld(
+                simulation=self.simulation,
+                body=plan_node.arm.end_effector.tool_frame,
+                held_body=plan_node.grasp_candidate.graspable.root,
+            )
+        ]

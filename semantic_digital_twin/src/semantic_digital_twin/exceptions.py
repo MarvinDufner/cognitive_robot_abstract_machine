@@ -2683,6 +2683,37 @@ class SimulationAlreadyRunningError(UsageError):
 
 
 @dataclass(kw_only=True)
+class WeldFailedError(UsageError):
+    """
+    Raised when a simulation cannot weld one body to another.
+    """
+
+    body_name: str
+    """
+    Name of the body the other was to be welded to.
+    """
+
+    held_body_name: str
+    """
+    Name of the body that was to be welded.
+    """
+
+    reason: str
+    """
+    What the simulator reported.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"The simulation could not weld {self.held_body_name} to {self.body_name}: "
+            f"{self.reason}"
+        )
+
+    def suggest_correction(self) -> str:
+        return "Weld only bodies of the world the simulation was built from."
+
+
+@dataclass(kw_only=True)
 class SnapshotDoesNotFitSimulationError(UsageError):
     """
     Raised when a simulation is restored from a snapshot of a simulation that was built

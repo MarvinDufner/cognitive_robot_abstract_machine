@@ -40,7 +40,11 @@ from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.exceptions import AlreadyBelongsToAWorldError
 from krrood_spatial_math.exceptions import ReferenceFrameMismatchError
-from semantic_digital_twin.mixin import HasSimulatorProperties, UniqueSimulatorProperty
+from semantic_digital_twin.mixin import (
+    HasSimulatorProperties,
+    SimulatorAdditionalProperty,
+    UniqueSimulatorProperty,
+)
 from semantic_digital_twin.world_description.connection_properties import (
     ServoGains,
     VelocityServoGains,
@@ -268,7 +272,8 @@ class WorldEntityWithID(WorldEntity, SubclassJSONSerializer, HasID):
     def copy_for_world(self, world: World) -> Self:
         """
         Copy the object, while updating all references to WorldEntityWithID objects,
-        including the frames of its spatial types, to point to the new world.
+        including the frames of its spatial types and the entities its simulator
+        properties name, to point to the new world.
 
         This assumes that the referenced objects are already in the new world.
         """
@@ -287,6 +292,9 @@ class WorldEntityWithID(WorldEntity, SubclassJSONSerializer, HasID):
                 return item.copy_for_world(world)
             elif isinstance(item, ShapeCollection):
                 return item.copy_without_reference_frame()
+            elif isinstance(item, SimulatorAdditionalProperty):
+                # copied once the copy of this entity exists, which it may name
+                return item
             elif isinstance(item, SpatialType):
                 copied = deepcopy(item)
                 copied.reference_frame = _resolve_frame(item.reference_frame, world)
@@ -307,7 +315,27 @@ class WorldEntityWithID(WorldEntity, SubclassJSONSerializer, HasID):
             else:
                 current_result = _resolve_item(value, world)
             result[field_.public_name] = current_result
-        return self.__class__(**result)
+        copied = self.__class__(**result)
+
+        def _resolve_simulator_property(
+            simulator_property: SimulatorAdditionalProperty,
+        ) -> SimulatorAdditionalProperty:
+            resolved_fields = {}
+            for declared_field in fields(simulator_property):
+                if not declared_field.init:
+                    continue
+                value = getattr(simulator_property, declared_field.name)
+                resolved_fields[declared_field.name] = (
+                    copied if value is self else _resolve_item(value, world)
+                )
+            return replace(simulator_property, **resolved_fields)
+
+        if isinstance(copied, HasSimulatorProperties):
+            copied.simulator_additional_properties = [
+                _resolve_simulator_property(simulator_property)
+                for simulator_property in copied.simulator_additional_properties
+            ]
+        return copied
 
 
 @dataclass

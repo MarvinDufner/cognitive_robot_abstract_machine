@@ -12,9 +12,9 @@ the wrist's wrench compensation running::
 from __future__ import annotations
 
 from coraplex.hsrb_hand import RealHSRBPlanExecutor
-from demo import main
+from demo import LaundryBasketDemonstration
 
 # %% running on the real HSR
 
 if __name__ == "__main__":
-    main(executor_type=RealHSRBPlanExecutor)
+    LaundryBasketDemonstration(executor_type=RealHSRBPlanExecutor).run()

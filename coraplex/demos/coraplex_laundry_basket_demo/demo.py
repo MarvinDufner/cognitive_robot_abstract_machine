@@ -2,9 +2,10 @@
 The HSR drives to a laundry basket on the kitchen environment's living room floor and
 lifts the top T-shirt out of it.
 
-In MuJoCo the T-shirts are rigid stand-ins, see :class:`CrumpledTShirt`, and the grasp
-is assumed on their highest point while the simulation has no perception. Run it from
-this folder::
+In MuJoCo the T-shirts are rigid stand-ins, see :class:`CrumpledTShirt`, and RoboKudo's
+doing-laundry engine finds the grasp on their highest point through the simulated head
+camera; the hand holds the T-shirt it closed on welded to it, see
+:class:`GraspWeldingPlanExecutor`. Run it from this folder::
 
     python demo.py
 
@@ -38,6 +39,7 @@ from coraplex.plans.executors import (
 )
 from coraplex.robot_plans.actions.core.navigation import LookAtAction, NavigateAction
 from coraplex.robot_plans.actions.core.pick_up import PickUpAction
+from coraplex.robot_plans.plan_transformations import WeldWhatTheGripperTakes
 from coraplex.robot_plans.actions.core.robot_body import (
     MoveTorsoAction,
     ParkArmsAction,
@@ -63,6 +65,11 @@ from krrood_spatial_math.spatial_types import (
     Pose,
     Pose2D,
 )
+from robokudo.analysis_engine_process import (
+    AnalysisEngineModule,
+    AnalysisEngineProcess,
+)
+from robokudo.io.simulated_camera import RoboKudoSimulatedPerception
 from semantic_digital_twin.adapters.multi_sim import MujocoSim
 from semantic_digital_twin.datastructures.definitions import GripperState, TorsoState
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
@@ -353,8 +360,8 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
     """
     Statechart node that records on a T-shirt a pinch from above on its highest point,
     where RoboKudo's doing-laundry engine grasps the laundry, in place of
-    :class:`~coraplex.perception.LaundryGraspPerception` while the simulation has no
-    perception.
+    :class:`~coraplex.perception.LaundryGraspPerception` in a simulated run without a
+    simulated perception.
     """
 
     t_shirt: TShirt
@@ -384,6 +391,27 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
                 )
             )
         return ObservationStateValue.TRUE
+
+
+# %% holding the T-shirt in a simulated run that perceives
+
+
+@dataclass(kw_only=True)
+class GraspWeldingPlanExecutor(PhysicallySimulatedPlanExecutor):
+    """
+    Performs a plan in MuJoCo like :class:`PhysicallySimulatedPlanExecutor`, welding
+    what the hand closes on to it, see :class:`WeldWhatTheGripperTakes`.
+
+    The rigid stand-ins of the T-shirts are held by friction only at their narrow peak,
+    which the doing-laundry engine leaves out, since cloth does not curve that sharply.
+    """
+
+    def __post_init__(self) -> None:
+        self.plan_adaptations = [
+            *self.plan_adaptations,
+            WeldWhatTheGripperTakes(simulation=self.simulation),
+        ]
+        super().__post_init__()
 
 
 # %% the scene
@@ -519,8 +547,9 @@ class LaundryBasketDemonstration(RobotDemonstration):
     executor_type: type[PlanExecutor] = PhysicallySimulatedPlanExecutor
     """
     Performs the plan in MuJoCo by default, where friction alone holds the lifted
-    T-shirt. A :class:`~coraplex.hsrb_hand.RealHSRBPlanExecutor` performs it on the
-    real HSR, whose hand moves through the grasp action of its gripper controller.
+    T-shirt, or welded to the hand by a :class:`GraspWeldingPlanExecutor`. A
+    :class:`~coraplex.hsrb_hand.RealHSRBPlanExecutor` performs it on the real HSR, whose
+    hand moves through the grasp action of its gripper controller.
     """
 
     collision_avoidance: bool = True
@@ -791,9 +820,10 @@ class LaundryBasketDemonstration(RobotDemonstration):
     def build_statechart(self, context: StatechartContext) -> Statechart:
         """
         Park the arm and lower the torso, drive in front of the basket, look into it and
-        lift a T-shirt out of it. A simulated run assumes the pinch on the top T-shirt; a
-        real run finds the basket with RoboKudo's doing-laundry engine and lifts a single
-        T-shirt, see :meth:`build_single_t_shirt_lift`.
+        lift a T-shirt out of it. A simulated run lifts the top T-shirt by the pinch
+        RoboKudo's doing-laundry engine finds on it, or assumes the pinch without a
+        :attr:`simulated_perception`; a real run finds the basket with the engine and
+        lifts a single T-shirt, see :meth:`build_single_t_shirt_lift`.
         """
         hsrb = context.require_extension(extension_type=RobotAccess).robot
         [basket] = context.world.get_semantic_annotations_by_type(LaundryBasket)
@@ -806,7 +836,11 @@ class LaundryBasketDemonstration(RobotDemonstration):
                 if t_shirt.root.name.name == SceneBody.TOP_T_SHIRT
             ]
             lifting_a_t_shirt = [
-                AssumedLaundryGrasp(t_shirt=top_t_shirt),
+                (
+                    AssumedLaundryGrasp(t_shirt=top_t_shirt)
+                    if self.simulated_perception is None
+                    else LaundryGraspPerception(laundry=top_t_shirt)
+                ),
                 self.build_pick_up(laundry=top_t_shirt, arm=arm),
             ]
         else:
@@ -921,20 +955,29 @@ class LaundryBasketDemonstration(RobotDemonstration):
         )
 
 
-def main(
-    headless: bool = False,
-    executor_type: type[PlanExecutor] = PhysicallySimulatedPlanExecutor,
-) -> World:
+def main(headless: bool = False, perceives: bool = True) -> World:
     """
-    Run the demonstration.
+    Run the demonstration in MuJoCo.
 
-    :param headless: Whether the physics of a simulated run steps without a viewer.
-    :param executor_type: The executor running the plan, which decides whether it drives
-        the real HSR or simulates it.
+    :param headless: Whether the physics steps without a viewer.
+    :param perceives: Whether RoboKudo's doing-laundry engine is started and finds the
+        grasp through the simulated head camera, which the hand then holds welded to it.
     :return: The world the T-shirt was lifted in.
     """
     return LaundryBasketDemonstration(
-        headless=headless, executor_type=executor_type
+        headless=headless,
+        executor_type=(
+            GraspWeldingPlanExecutor if perceives else PhysicallySimulatedPlanExecutor
+        ),
+        simulated_perception=(
+            RoboKudoSimulatedPerception(
+                analysis_engine=AnalysisEngineProcess(
+                    analysis_engine=AnalysisEngineModule.DOING_LAUNDRY
+                )
+            )
+            if perceives
+            else None
+        ),
     ).run()
 
 

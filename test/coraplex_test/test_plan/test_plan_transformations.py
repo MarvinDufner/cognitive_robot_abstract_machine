@@ -52,6 +52,8 @@ from coraplex.robot_plans.actions.core.robot_body import (
     SetGripperAction,
 )
 from coraplex.robot_plans.plan_transformations import (
+    SimulationWeld,
+    WeldWhatTheGripperTakes,
     CloseFingersToObjectWidth,
     DetectBeforeGrasp,
     OpenDrawerBeforeMoveAndPickUp,
@@ -748,6 +750,54 @@ def test_a_transformation_on_reaches_also_fires_inside_a_pick_up(pr2_apartment_c
 
     [detection] = detect_actions_of(plan)
     assert detection.object_sem_annotation is type(milk)
+
+
+# %% welding what the gripper took hold of
+
+
+@dataclass(kw_only=True)
+class WeldRecordingSimulation:
+    """
+    A running simulation that records the welds it is asked for.
+    """
+
+    welds: list[tuple[Body, Body]] = field(default_factory=list)
+    """
+    The body holding and the body held of each weld, in order.
+    """
+
+    def weld(self, *, body: Body, held_body: Body) -> None:
+        """
+        Record the weld.
+        """
+        self.welds.append((body, held_body))
+
+
+def test_the_gripper_welds_what_it_closed_on_right_after_closing(
+    pr2_apartment_context,
+):
+    """
+    Right after the grasp, the object is welded to the tool frame of the arm that took
+    hold of it.
+    """
+    world, view, extensions = pr2_apartment_context
+    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    simulation = WeldRecordingSimulation()
+
+    plan = rewritten(
+        pick_up_action(milk, view.right_arm),
+        extensions,
+        [WeldWhatTheGripperTakes(simulation=simulation)],
+    )
+
+    steps = steps_of(plan)
+    [grasp_index] = [
+        index for index, step in enumerate(steps) if isinstance(step, GraspingAction)
+    ]
+    weld = steps[grasp_index + 1]
+    assert isinstance(weld, SimulationWeld)
+    weld.on_tick()
+    assert simulation.welds == [(view.right_arm.end_effector.tool_frame, milk.root)]
 
 
 # %% opening the drawer an object lies in

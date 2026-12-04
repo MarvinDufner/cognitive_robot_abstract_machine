@@ -19,12 +19,14 @@ from coraplex.robot_plans.actions.core.robot_body import (
     SetGripperAction,
 )
 from cramph.composites import StatementNode
+from cramph.context import StatechartContext
 from cramph.world_modification_nodes import MoveBranch
 from giskardpy.motion_statechart.ros2_nodes.force_torque_monitor import (
     AverageForceLimit,
 )
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.robots.hsrb import HSRB
+from robokudo.io.simulated_camera import RoboKudoSimulatedPerception
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     LaundryBasket,
 )
@@ -90,6 +92,32 @@ def test_only_the_top_t_shirt_is_lifted_out_of_the_basket(laundry_basket_demo):
         assert list(end) == pytest.approx(
             [start[0], start[1], start[2] + expected_rise], abs=0.02
         )
+
+
+def test_the_simulated_camera_finds_the_grasp_on_the_top_t_shirt(laundry_basket_demo):
+    """
+    With a simulated perception, the pinch the top T-shirt is lifted by is perceived
+    instead of assumed.
+    """
+    demonstration = laundry_basket_demo.LaundryBasketDemonstration(
+        headless=True, simulated_perception=RoboKudoSimulatedPerception()
+    )
+    world = demonstration.build_simulated_world()
+
+    statechart = demonstration.build_statechart(
+        StatechartContext.with_extensions(
+            world=world, extensions=demonstration.build_context_extensions(world)
+        )
+    )
+
+    [perception] = statechart.get_nodes_by_type(node_type=LaundryGraspPerception)
+    assert (
+        perception.laundry.root.name.name == laundry_basket_demo.SceneBody.TOP_T_SHIRT
+    )
+    assert (
+        statechart.get_nodes_by_type(node_type=laundry_basket_demo.AssumedLaundryGrasp)
+        == []
+    )
 
 
 # %% assuming the basket ahead of the robot

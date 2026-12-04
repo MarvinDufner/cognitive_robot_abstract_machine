@@ -1231,6 +1231,36 @@ def test_query_requests_one_frame_before_sending(
     assert len(robokudo_query_server.received_designators) == 1
 
 
+@dataclass(kw_only=True)
+class RunningSimulatedCamera:
+    """
+    A simulated camera holding what a running one holds, which cannot be copied.
+    """
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    """
+    Guards the frames, as the simulation's lock does.
+    """
+
+    def capture_frame(self) -> None:
+        """
+        Capture nothing.
+        """
+
+
+def test_a_world_a_plan_is_tried_in_shares_the_simulated_camera(
+    pr2_apartment_context,
+) -> None:
+    """
+    Rebound to a world a candidate is tried in, the frame capture still asks the camera
+    of the running simulation, whatever it holds.
+    """
+    world, view, extensions = pr2_apartment_context
+    capture = CameraFrameCapture(capture_frame=RunningSimulatedCamera().capture_frame)
+
+    assert world.rebind_world_entities(capture) is capture
+
+
 def test_robokudo_query_task_fails_when_the_pipeline_reports_nothing(
     pr2_apartment_context, rclpy_node, query_server_reporting, query_for_a_waving_human
 ):
@@ -1581,6 +1611,19 @@ class GraspStreamingQueryServer:
     How long the server waits between two grasps it streams.
     """
 
+    reads_sent_frames: bool = False
+    """
+    Whether the server streams a grasp only for each frame it is sent, as the engine
+    does on a simulated camera, which publishes no frames on its own.
+    """
+
+    sent_frames: threading.Semaphore = field(
+        default_factory=lambda: threading.Semaphore(0)
+    )
+    """
+    Counts the frames sent to the server that it has not read yet.
+    """
+
     received_queries: list[str] = field(default_factory=list)
     """
     The names of the queries the server received, in order.
@@ -1666,6 +1709,10 @@ class GraspStreamingQueryServer:
             data=[value for row in rows for value in row],
         )
         while not goal_handle.is_cancel_requested and not self.stopped.is_set():
+            if self.reads_sent_frames and not self.sent_frames.acquire(
+                timeout=self.stream_period.total_seconds()
+            ):
+                continue
             self.publisher.publish(grasp)
             time.sleep(self.stream_period.total_seconds())
         self.query_canceled.set()
@@ -1693,12 +1740,16 @@ def doing_laundry_engine(rclpy_node):
 
     def start(
         world_T_grasp: HomogeneousTransformationMatrix | None,
+        reads_sent_frames: bool = False,
     ) -> GraspStreamingQueryServer:
         """
         :param world_T_grasp: The grasp to stream, None to stream none.
+        :param reads_sent_frames: See :attr:`GraspStreamingQueryServer.reads_sent_frames`.
         :return: The started engine.
         """
-        server = GraspStreamingQueryServer(world_T_grasp=world_T_grasp)
+        server = GraspStreamingQueryServer(
+            world_T_grasp=world_T_grasp, reads_sent_frames=reads_sent_frames
+        )
         started.append(server)
         return server
 
@@ -1783,6 +1834,29 @@ def test_the_engine_is_asked_for_its_t_shirt_pile_grasp(
     tick_until_observed(node)
 
     assert engine.received_queries == [DoingLaundryInterface.T_SHIRT_PILE_QUERY]
+
+
+def test_a_simulated_camera_is_asked_for_the_frames_the_grasp_is_found_in(
+    laundry, streamed_grasp, rclpy_node, doing_laundry_engine
+) -> None:
+    """
+    On a simulated camera, which publishes only the frames it is asked for, the engine
+    still finds the grasp, and it becomes the pinch on the laundry.
+    """
+    engine = doing_laundry_engine(world_T_grasp=streamed_grasp, reads_sent_frames=True)
+    node = LaundryGraspPerception(laundry=laundry)
+    chart = build_perception_task(node, laundry._world, rclpy_node)
+    chart.context.add_extension(
+        extension=CameraFrameCapture(capture_frame=engine.sent_frames.release)
+    )
+
+    node.on_start()
+    observation = tick_until_observed(node)
+
+    assert observation == ObservationStateValue.TRUE
+    assert laundry.pinch_pose.to_np().flatten().tolist() == pytest.approx(
+        streamed_grasp.to_np().flatten().tolist()
+    )
 
 
 def test_ending_the_node_cancels_the_streaming_query(
