@@ -23,6 +23,8 @@ from coraplex.robot_plans.actions.composite.tool_paths import ToolPath
 from coraplex.robot_plans.actions.composite.tool_based import (
     CuttingAction,
     LowerUntilContactAction,
+    MeasureContactResponseAction,
+    MeasureMotionResponseAction,
     MixingAction,
     PouringAction,
     WipingAction,
@@ -37,6 +39,10 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
     HybridForceTrajectory,
     NormalForce,
     Press,
+)
+from giskardpy.motion_statechart.tasks.response_tasks import (
+    ContactResponseMeasurement,
+    MotionResponseMeasurement,
 )
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     CartesianPositionTrajectory,
@@ -886,3 +892,55 @@ def test_a_descent_holds_a_base_the_robot_may_otherwise_drive(
 
     [hold] = [n for n in [descent, *descent.descendants] if isinstance(n, HoldPose)]
     assert hold.tip_link is robot.root
+
+
+# %% measuring how a tool responds
+
+
+def test_a_tool_motion_response_is_measured_along_the_surface_normal(
+    tool_action_world,
+) -> None:
+    """
+    A motion response is measured along the normal of the surface it is given, here
+    tilted a quarter turn about x, while the tool is kept aligned with that surface.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    surface_pose = Pose.from_xyz_rpy(
+        x=2.4, y=2.2, z=1.0, roll=np.pi / 2, reference_frame=world.root
+    )
+    action = MeasureMotionResponseAction(
+        arm=robot.right_arm, tool=Sponge(root=tool_body), surface_pose=surface_pose
+    )
+
+    expand(action, extensions)
+
+    assert isinstance(action.measurement, MotionResponseMeasurement)
+    np.testing.assert_allclose(
+        action.measurement.direction.to_np()[:3].flatten(),
+        surface_pose.to_np()[:3, 2],
+        atol=1e-12,
+    )
+    assert _alignments_of(action)
+
+
+def test_a_tool_contact_response_is_measured_at_its_target_force(
+    tool_action_world,
+) -> None:
+    """
+    A contact response is measured holding the tool against the surface with the
+    force the action is given.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    action = MeasureContactResponseAction(
+        arm=robot.right_arm,
+        tool=Sponge(root=tool_body),
+        surface_pose=Pose.from_xyz_rpy(
+            x=2.4, y=2.2, z=1.0, reference_frame=world.root
+        ),
+        target_force=7.0,
+    )
+
+    expand(action, extensions)
+
+    assert isinstance(action.measurement, ContactResponseMeasurement)
+    assert action.measurement.target_force == action.target_force

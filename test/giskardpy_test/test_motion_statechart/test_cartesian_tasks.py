@@ -1167,47 +1167,47 @@ class TestCartesianTasks:
             atol=cart_goal.translation_threshold,
         )
 
-    def test_grasp_frame_orientation(self, _hsr_world_setup: World):
+    def test_grasp_frame_orientation(self, hsr_world_copy: World):
         """
         Test combined position and orientation control in parallel.
         """
-        with _hsr_world_setup.modify_world():
+        with hsr_world_copy.modify_world():
             box = Body(
                 name=PrefixedName("muh"),
                 collision=ShapeCollection([Box(scale=Scale(0.1, 0.1, 0.1))]),
             )
             connection = FixedConnection(
-                parent=_hsr_world_setup.root,
+                parent=hsr_world_copy.root,
                 child=box,
                 parent_T_connection_expression=HomogeneousTransformationMatrix.from_xyz_rpy(
                     x=2, z=0.5
                 ),
             )
-            _hsr_world_setup.add_connection(connection)
+            hsr_world_copy.add_connection(connection)
 
-        hsr = _hsr_world_setup.get_semantic_annotations_by_type(HSRB)[0]
-        hand = _hsr_world_setup.get_semantic_annotations_by_type(EndEffector)[0]
+        hsr = hsr_world_copy.get_semantic_annotations_by_type(HSRB)[0]
+        hand = hsr_world_copy.get_semantic_annotations_by_type(EndEffector)[0]
         executor = StatechartExecutor(
-            context=StatechartContext(world=_hsr_world_setup),
+            context=StatechartContext(world=hsr_world_copy),
             extensions=[MotionControl()],
         )
         motion_statechart = Statechart(context=executor.context)
         orientation_goal = hand.tool_R_grasp.inverse()
-        orientation_goal.reference_frame = _hsr_world_setup.get_body_by_name(
+        orientation_goal.reference_frame = hsr_world_copy.get_body_by_name(
             "base_footprint"
         )
         motion_statechart.add_node(
             goal := Parallel(
                 nodes=[
                     CartesianOrientation(
-                        root_link=_hsr_world_setup.root,
+                        root_link=hsr_world_copy.root,
                         tip_link=hand.tool_frame,
                         goal_orientation=orientation_goal,
                     ),
                     CartesianPosition(
-                        root_link=_hsr_world_setup.root,
+                        root_link=hsr_world_copy.root,
                         tip_link=hand.tool_frame,
-                        goal_point=_hsr_world_setup.bodies[
+                        goal_point=hsr_world_copy.bodies[
                             -1
                         ].global_transform.position,
                     ),

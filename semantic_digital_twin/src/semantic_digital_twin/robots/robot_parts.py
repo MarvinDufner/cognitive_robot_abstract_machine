@@ -138,6 +138,8 @@ from semantic_digital_twin.world_description.world_modification import (
 )
 
 if TYPE_CHECKING:
+    from datetime import timedelta
+
     from rclpy.node import Node
 
     from semantic_digital_twin.specifications.connections import ConnectionSpecification
@@ -922,6 +924,17 @@ class ForceTorqueSensor(Sensor, AbstractRobotPart, HasInputSource[WrenchSource],
         above the noise of carrying the tool and below the force a press holds.
         """
         return 2.0
+
+    @classproperty
+    def response_time(cls) -> timedelta | None:
+        """
+        How long after a controller commands the tool to move the sensor reports the
+        force that motion causes, measured on the robot with its tool pressed against a
+        surface: the delay a force loop through this sensor has to tolerate.
+
+        ``None`` for a sensor whose robot has not been measured.
+        """
+        return None
 
     def setup_hardware_interfaces(self) -> None:
         pass

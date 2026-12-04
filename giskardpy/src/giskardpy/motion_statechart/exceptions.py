@@ -262,6 +262,102 @@ class NonPositiveDampingError(NodeInitializationError):
 
 
 @dataclass
+class NonPositiveLeadTimeError(NodeInitializationError):
+    """
+    Raised when a force loop is asked to predict its force a time ahead that is not
+    positive, which predicts nothing.
+    """
+
+    lead_time: timedelta
+    """
+    The rejected lead time.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'"{self.node.unique_name}" was given the lead time {self.lead_time}, '
+            f"which is not positive."
+        )
+
+    def suggest_correction(self) -> str:
+        return "Give the lead time a value greater than zero, or leave the lead out."
+
+
+@dataclass
+class NonPositiveContactStiffnessError(NodeInitializationError):
+    """
+    Raised when a force loop is asked to predict its force from a contact stiffness
+    that is not positive, with which no motion changes the force.
+    """
+
+    contact_stiffness: float
+    """
+    The rejected stiffness, in N/m.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'"{self.node.unique_name}" was given the contact stiffness '
+            f"{self.contact_stiffness} N/m, which is not positive."
+        )
+
+    def suggest_correction(self) -> str:
+        return "Give the contact stiffness a value greater than zero."
+
+
+@dataclass
+class TooShortResponseMeasurementError(DataclassException):
+    """
+    Raised when a response measurement recorded no more ticks than the longest dead
+    time it considers, which leaves nothing to fit a lag to.
+    """
+
+    ticks: int
+    """
+    How many ticks were recorded.
+    """
+
+    maximum_dead_time: timedelta
+    """
+    The longest dead time the fit considers.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"A response measurement of {self.ticks} ticks is too short to fit a dead "
+            f"time of up to {self.maximum_dead_time}."
+        )
+
+    def suggest_correction(self) -> str:
+        return "Measure for longer, or consider a shorter maximum dead time."
+
+
+@dataclass
+class ContactLostDuringMeasurementError(MotionStatechartError):
+    """
+    Raised when the tool of a contact response measurement left the surface while it
+    was measured, so the force it recorded is not the contact's.
+    """
+
+    node: MotionStatechartNode
+    """
+    The measurement that lost contact.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'"{self.node.unique_name}" lost contact with the surface while it was '
+            f"measured."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Start the measurement in contact, aim for a higher target force or move "
+            "the tool more slowly."
+        )
+
+
+@dataclass
 class ZeroNormalForceError(NodeInitializationError):
     """
     Raised when a hybrid force trajectory is asked to hold no force, which names no

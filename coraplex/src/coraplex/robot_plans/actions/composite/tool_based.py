@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import cached_property, partial
 
@@ -71,6 +71,11 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     CartesianPosition,
     CartesianPositionTrajectory,
+)
+from giskardpy.motion_statechart.tasks.response_tasks import (
+    ContactResponseMeasurement,
+    MotionResponseMeasurement,
+    ResponseMeasurement,
 )
 from giskardpy.motion_statechart.graph_node import MotionStatechartNode
 from coraplex.robot_plans.actions.composite.tool_paths import (
@@ -419,6 +424,115 @@ class LowerUntilContactAction(AlignedToolAction, TryAllAction):
                 exception=SurfaceMissed(action=self),
             ),
         ]
+
+
+# %% measuring how a tool responds
+
+
+@dataclass(kw_only=True, eq=False, repr=False)
+class ToolResponseMeasurementAction(AlignedToolAction, ParallelAction, ABC):
+    """
+    Measure how a tool held in an arm responds along the normal of a surface, keeping
+    it aligned with the surface while it is moved.
+    """
+
+    surface_pose: Pose
+    """
+    A pose on the surface, its z axis the surface normal pointing away from it, which
+    the tool is aligned with.
+    """
+
+    measurement: ResponseMeasurement | None = field(init=False, default=None)
+    """
+    The node measuring the response, which holds what it found once it succeeded;
+    ``None`` until the action is expanded.
+    """
+
+    @property
+    def _alignment_target(self) -> Pose:
+        return self.surface_pose
+
+    def create_steps(self) -> list[StatechartNode]:
+        """
+        :return: The measurement along the surface normal, beside every alignment the
+            tool asks for.
+        """
+        if self.surface_pose.reference_frame is None:
+            self.surface_pose.reference_frame = self.world.root
+        world_T_surface = self.world.compute_forward_kinematics_np(
+            self.world.root, self.surface_pose.reference_frame
+        ) @ self.surface_pose.to_np()
+        self.measurement = self.create_measurement(
+            root=self.controlled_root,
+            tip=self.tool.get_tool_frame(),
+            normal=Vector3(*world_T_surface[:3, 2], reference_frame=self.world.root),
+        )
+        return self._aligned_motion(
+            self.measurement, DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE, None
+        )
+
+    @abstractmethod
+    def create_measurement(
+        self,
+        root: KinematicStructureEntity,
+        tip: KinematicStructureEntity,
+        normal: Vector3,
+    ) -> ResponseMeasurement:
+        """
+        :param root: The frame the tool moves in.
+        :param tip: The tool frame that is moved.
+        :param normal: The surface normal, pointing away from the surface.
+        :return: A new node measuring the response along `normal`.
+        """
+
+
+@dataclass(kw_only=True, eq=False, repr=False)
+class MeasureMotionResponseAction(ToolResponseMeasurementAction):
+    """
+    Measure how fast a tool follows a velocity along the surface normal, moving it back
+    and forth in free space above the surface.
+    """
+
+    def create_measurement(
+        self,
+        root: KinematicStructureEntity,
+        tip: KinematicStructureEntity,
+        normal: Vector3,
+    ) -> MotionResponseMeasurement:
+        return MotionResponseMeasurement(
+            name=f"{self.name}/motion response",
+            root_link=root,
+            tip_link=tip,
+            direction=normal,
+        )
+
+
+@dataclass(kw_only=True, eq=False, repr=False)
+class MeasureContactResponseAction(ToolResponseMeasurementAction):
+    """
+    Measure how the force the tool's force/torque sensor reports follows the tool,
+    moving it back and forth while it presses against the surface it touches, around
+    :attr:`target_force`.
+    """
+
+    target_force: float = 10.0
+    """
+    The force the tool is held against the surface with while it is moved, in N.
+    """
+
+    def create_measurement(
+        self,
+        root: KinematicStructureEntity,
+        tip: KinematicStructureEntity,
+        normal: Vector3,
+    ) -> ContactResponseMeasurement:
+        return ContactResponseMeasurement(
+            name=f"{self.name}/contact response",
+            root_link=root,
+            tip_link=tip,
+            direction=normal,
+            target_force=self.target_force,
+        )
 
 
 # %% actions moving a tool along a path

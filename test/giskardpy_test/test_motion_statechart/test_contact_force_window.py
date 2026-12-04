@@ -74,6 +74,12 @@ class TouchedSurface:
     Force the surface pushes back with per m the hand is in it, in N/m.
     """
 
+    sensor_delay_ticks: int = 0
+    """
+    How many ticks late the sensor reports the force, as a real sensor's driver and
+    filter make it.
+    """
+
     @property
     def world(self) -> World:
         """
@@ -113,7 +119,8 @@ class TouchedSurface:
 
     def touch(self, seconds: float) -> list[float]:
         """
-        Tick the chart, the sensor reading the force the surface pushes back with.
+        Tick the chart, the sensor reading the force the surface pushes back with,
+        :attr:`sensor_delay_ticks` late.
 
         :param seconds: How long to tick for.
         :return: The force the surface pushed back with, tick by tick.
@@ -124,12 +131,13 @@ class TouchedSurface:
         forces = []
         for _ in range(round(timedelta(seconds=seconds) / control_time_step)):
             forces.append(self.contact_force)
+            reported_force = forces[max(0, len(forces) - 1 - self.sensor_delay_ticks)]
             sensor_R_world = self.world.compute_forward_kinematics_np(
                 self.sensor.root, self.world.root
             )[:3, :3]
             self.sensor.write_wrench(
                 Wrench(
-                    force=sensor_R_world @ np.array([0.0, 0.0, forces[-1]]),
+                    force=sensor_R_world @ np.array([0.0, 0.0, reported_force]),
                     torque=np.zeros(3),
                 )
             )

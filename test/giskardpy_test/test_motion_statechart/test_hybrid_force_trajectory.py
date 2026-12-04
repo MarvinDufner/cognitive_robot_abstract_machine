@@ -5,19 +5,26 @@ normal while a contact force alone moves the tool along it.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import numpy as np
 import pytest
 
 from cramph.data_types import ObservationStateValues
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.exceptions import (
+    NonPositiveContactStiffnessError,
     NonPositiveDampingError,
+    NonPositiveLeadTimeError,
     SilentForceTorqueSensorError,
     SurfaceLostError,
     ZeroNormalForceError,
 )
 from giskardpy.motion_statechart.graph_node import EndMotion
 from giskardpy.motion_statechart.tasks.admittance_tasks import (
+    CommandedMotion,
+    ForceLead,
+    ForceTrend,
     HybridForceTrajectory,
     NormalForce,
 )
@@ -162,14 +169,111 @@ def test_a_trajectory_stops_when_its_sensor_falls_silent(hsr_tool_frame: Body) -
     [
         (NormalForce(force=Vector3()), ZeroNormalForceError),
         (NormalForce(force=Vector3(z=15.0), damping=0.0), NonPositiveDampingError),
+        (
+            NormalForce(
+                force=Vector3(z=15.0), lead=ForceTrend(lead_time=timedelta(0))
+            ),
+            NonPositiveLeadTimeError,
+        ),
+        (
+            NormalForce(
+                force=Vector3(z=15.0),
+                lead=CommandedMotion(
+                    lead_time=timedelta(milliseconds=100), contact_stiffness=0.0
+                ),
+            ),
+            NonPositiveContactStiffnessError,
+        ),
     ],
 )
 def test_a_force_that_cannot_be_held_is_rejected(
     hsr_tool_frame: Body, normal_force: NormalForce, error: type[Exception]
 ) -> None:
     """
-    A force of zero, which names no normal, or a damping that maps no force error to a
-    velocity is rejected.
+    A force of zero, which names no normal, a damping that maps no force error to a
+    velocity, or a lead that predicts nothing is rejected.
     """
     with pytest.raises(error):
         stroke_over_surface(hsr_tool_frame, 0.0, normal_force)
+
+
+# %% predicting the force ahead of the robot's delay
+
+
+def test_a_force_trend_is_continued_over_the_lead_time() -> None:
+    """
+    A force that rose by 4 N over the last 20 ms is predicted 4 N higher 20 ms ahead.
+    """
+    lead = ForceTrend(lead_time=timedelta(milliseconds=20))
+
+    predicted = lead.predicted_force(
+        forces=[10.0, 12.0, 14.0],
+        velocities=[0.0, 0.0],
+        control_time_step=timedelta(milliseconds=10),
+    )
+
+    assert predicted == pytest.approx(18.0)
+
+
+def test_a_commanded_motion_into_the_contact_adds_to_the_force() -> None:
+    """
+    A motion of 2 mm into a contact of 1000 N/m that the robot has not carried out yet
+    is predicted to add 2 N.
+    """
+    lead = CommandedMotion(
+        lead_time=timedelta(milliseconds=20), contact_stiffness=1000.0
+    )
+
+    predicted = lead.predicted_force(
+        forces=[10.0, 10.0, 10.0],
+        velocities=[-0.1, -0.1],
+        control_time_step=timedelta(milliseconds=10),
+    )
+
+    assert predicted == pytest.approx(12.0)
+
+
+def test_a_commanded_motion_out_of_contact_predicts_no_force() -> None:
+    """
+    A motion towards a surface the tool does not touch yet presses into nothing.
+    """
+    lead = CommandedMotion(
+        lead_time=timedelta(milliseconds=20), contact_stiffness=1000.0
+    )
+
+    predicted = lead.predicted_force(
+        forces=[0.0, 0.0, 0.0],
+        velocities=[-0.1, -0.1],
+        control_time_step=timedelta(milliseconds=10),
+    )
+
+    assert predicted == 0.0
+
+
+@pytest.mark.parametrize(
+    "lead, settles",
+    [
+        (None, False),
+        (
+            CommandedMotion(
+                lead_time=timedelta(milliseconds=100), contact_stiffness=1000.0
+            ),
+            True,
+        ),
+    ],
+)
+def test_a_lead_as_long_as_the_sensor_is_late_settles_a_ringing_force(
+    hsr_tool_frame: Body, lead: ForceLead | None, settles: bool
+) -> None:
+    """
+    With the sensor two ticks late, a damping of 50 N s/m rings without a lead, and
+    settles at the force asked for with a lead that predicts the commanded motion
+    two ticks ahead.
+    """
+    normal_force = NormalForce(force=Vector3(z=15.0), damping=50.0, lead=lead)
+    surface, _ = stroke_over_surface(hsr_tool_frame, 0.0, normal_force)
+    surface.sensor_delay_ticks = 2
+
+    forces = surface.touch(seconds=6.0)
+
+    assert (np.std(forces[-40:]) < 0.1) == settles

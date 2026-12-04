@@ -82,9 +82,14 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
     ContactForceWindow,
     ForceWindow,
     HandGuidance,
+    CommandedMotion,
     HybridForceTrajectory,
     NormalForce,
     Press,
+)
+from giskardpy.motion_statechart.tasks.response_tasks import (
+    ContactResponseMeasurement,
+    MotionResponseMeasurement,
 )
 from giskardpy.motion_statechart.tasks.align_planes import AlignPlanes
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
@@ -928,7 +933,41 @@ def _force_cases() -> list[NodeRoundTripCase]:
                         Point3(x=0.5, y=0.0, z=0.7, reference_frame=world.root),
                         Point3(x=0.6, y=0.0, z=0.7, reference_frame=world.root),
                     ],
-                    normal_force=NormalForce(force=Vector3(z=12.0), damping=80.0),
+                    normal_force=NormalForce(
+                        force=Vector3(z=12.0),
+                        damping=80.0,
+                        lead=CommandedMotion(
+                            lead_time=timedelta(milliseconds=50),
+                            contact_stiffness=1500.0,
+                        ),
+                    ),
+                )
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+        NodeRoundTripCase(
+            MotionResponseMeasurement,
+            lambda world: [
+                MotionResponseMeasurement(
+                    root_link=world.root,
+                    tip_link=_measured_tip(world),
+                    direction=Vector3(z=1.0, reference_frame=world.root),
+                    speed=0.03,
+                    reversal_period=timedelta(milliseconds=800),
+                )
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+        NodeRoundTripCase(
+            ContactResponseMeasurement,
+            lambda world: [
+                ContactResponseMeasurement(
+                    root_link=world.root,
+                    tip_link=_measured_tip(world),
+                    direction=Vector3(z=1.0, reference_frame=world.root),
+                    target_force=8.0,
+                    drift_damping=250.0,
+                    maximum_response_time=timedelta(milliseconds=200),
                 )
             ],
             WorldFixture.HSR_WORLD,
