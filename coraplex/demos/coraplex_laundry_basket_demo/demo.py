@@ -14,8 +14,7 @@ let go of and grasped again. Run it from this folder, with the HSR's Giskard, th
 and the wrist's wrench compensation running::
 
     python3 giskardpy/scripts/ros2-tools/hsrb_wrench_compensation.py
-    python -c "from coraplex.hsrb_hand import RealHSRBPlanExecutor; \
-from demo import main; main(executor_type=RealHSRBPlanExecutor)"
+    python real_hsr.py
 """
 
 from __future__ import annotations
@@ -32,7 +31,6 @@ import trimesh
 from coraplex.demonstrations import RobotDemonstration
 from coraplex.plans.context_extensions import RobotAccess
 from coraplex.perception import LaundryBasketPerception, LaundryGraspPerception
-from coraplex.hsrb_hand import RealHSRBPlanExecutor
 from coraplex.plans.executors import (
     PhysicallySimulatedPlanExecutor,
     PlanExecutor,
@@ -925,7 +923,7 @@ class LaundryBasketDemonstration(RobotDemonstration):
 
 def main(
     headless: bool = False,
-    executor_type: type[PlanExecutor] = RealHSRBPlanExecutor,
+    executor_type: type[PlanExecutor] = PhysicallySimulatedPlanExecutor,
 ) -> World:
     """
     Run the demonstration.
