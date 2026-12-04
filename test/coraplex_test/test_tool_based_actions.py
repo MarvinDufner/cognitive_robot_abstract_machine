@@ -1,3 +1,7 @@
+"""
+Tests of the actions that move a tool along a path over what it works on.
+"""
+
 from dataclasses import dataclass
 
 import numpy as np
@@ -28,6 +32,8 @@ from giskardpy.motion_statechart.monitors.cartesian_monitors import PositionReac
 from giskardpy.motion_statechart.tasks.align_planes import AlignPlanes
 from giskardpy.motion_statechart.tasks.admittance_tasks import (
     AdmittanceCartesianTrajectory,
+    ContactForceWindow,
+    ForceWindow,
     Press,
 )
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
@@ -781,6 +787,41 @@ def test_a_tool_motion_is_capped_and_holds_a_base_it_may_not_drive(
     [hold] = [n for n in nodes if isinstance(n, HoldPose)]
     assert limit.max_linear_velocity == wipe.maximum_linear_velocity
     assert hold.tip_link is robot.root
+
+
+def test_a_tool_motion_keeps_its_force_window_along_the_surface_normal(
+    tool_action_world,
+) -> None:
+    """
+    The force window asked for is kept on the tool frame, along the normal of the
+    surface the path lies on.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    window = ForceWindow(minimum_force=3.0, maximum_force=40.0)
+    wipe = wipe_around_a_target_pose(
+        tool_action_world, press=Press(force=Vector3(z=10.0)), force_window=window
+    )
+
+    expand(wipe, extensions)
+
+    [guard] = [n for n in wipe.descendants if isinstance(n, ContactForceWindow)]
+    assert guard.window is window
+    assert guard.tip_link is wipe.tool.get_tool_frame()
+    np.testing.assert_allclose(
+        guard.normal.to_np()[:3].flatten(), wipe._path_frame().to_np()[:3, 2]
+    )
+
+
+def test_a_tool_motion_keeps_no_force_window_unless_asked(tool_action_world) -> None:
+    """
+    A tool motion without a force window runs none.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    wipe = wipe_around_a_target_pose(tool_action_world)
+
+    expand(wipe, extensions)
+
+    assert not [n for n in wipe.descendants if isinstance(n, ContactForceWindow)]
 
 
 def test_a_descent_holds_a_base_the_robot_may_otherwise_drive(

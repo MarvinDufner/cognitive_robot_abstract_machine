@@ -1,3 +1,7 @@
+"""
+Errors the nodes of a motion statechart raise while they are set up, built or run.
+"""
+
 from __future__ import annotations
 
 from abc import ABC
@@ -185,6 +189,75 @@ class NonPositiveLeadingForceError(NodeInitializationError):
             "Give the leading force a value above what the sensor reads while nobody "
             "touches the hand."
         )
+
+
+@dataclass
+class UnboundedForceWindowError(NodeInitializationError):
+    """
+    Raised when a contact force window is given neither a minimum nor a maximum force,
+    so that it would constrain nothing.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'Contact force window "{self.node.unique_name}" was given neither a '
+            f"minimum nor a maximum force."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Give a maximum force to cap the contact force, a minimum force to keep the "
+            "contact, or both."
+        )
+
+
+@dataclass
+class InvertedForceWindowError(NodeInitializationError):
+    """
+    Raised when a contact force window is given a minimum force above its maximum force,
+    which no force satisfies.
+    """
+
+    minimum_force: float
+    """
+    The rejected minimum force, in N.
+    """
+
+    maximum_force: float
+    """
+    The rejected maximum force, in N.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'Contact force window "{self.node.unique_name}" was given the minimum force '
+            f"{self.minimum_force} N, above its maximum force {self.maximum_force} N."
+        )
+
+    def suggest_correction(self) -> str:
+        return "Give a minimum force no greater than the maximum force."
+
+
+@dataclass
+class NonPositiveWindowDampingError(NodeInitializationError):
+    """
+    Raised when a contact force window is given a damping that is not positive, with
+    which no force beyond the window maps to a velocity.
+    """
+
+    damping: float
+    """
+    The rejected damping, in N s/m.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f'Contact force window "{self.node.unique_name}" was given the damping '
+            f"{self.damping} N s/m, which is not positive."
+        )
+
+    def suggest_correction(self) -> str:
+        return "Give the damping a value greater than zero."
 
 
 @dataclass

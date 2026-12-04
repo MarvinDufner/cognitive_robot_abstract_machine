@@ -79,6 +79,8 @@ from giskardpy.motion_statechart.monitors.progress_monitors import (
 )
 from giskardpy.motion_statechart.tasks.admittance_tasks import (
     AdmittanceCartesianTrajectory,
+    ContactForceWindow,
+    ForceWindow,
     HandGuidance,
     Press,
 )
@@ -898,6 +900,18 @@ def _force_cases() -> list[NodeRoundTripCase]:
                         Point3(x=0.6, y=0.0, z=0.7, reference_frame=world.root),
                     ],
                     press=Press(force=Vector3(z=12.0), lead_time=0.03),
+                )
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+        NodeRoundTripCase(
+            ContactForceWindow,
+            lambda world: [
+                ContactForceWindow(
+                    root_link=world.root,
+                    tip_link=_measured_tip(world),
+                    normal=Vector3(z=1.0, reference_frame=world.root),
+                    window=ForceWindow(minimum_force=3.0, maximum_force=40.0),
                 )
             ],
             WorldFixture.HSR_WORLD,

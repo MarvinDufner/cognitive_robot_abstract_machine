@@ -1,3 +1,7 @@
+"""
+Actions that hold a tool in one arm and move it along a path over what it works on.
+"""
+
 from __future__ import annotations
 
 import math
@@ -16,7 +20,11 @@ from semantic_digital_twin.collision_checking.collision_rules import (
 from semantic_digital_twin.robots.robot_part_mixins import HasMobileBase
 from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Tool
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix,
+    Point3,
+    Vector3,
+)
 from krrood_spatial_math.spatial_types import Pose
 from semantic_digital_twin.world_description.world_entity import (
     Body,
@@ -53,6 +61,8 @@ from giskardpy.motion_statechart.tasks.align_planes import AlignPlanes
 from giskardpy.motion_statechart.monitors.force_monitors import ContactForceReached
 from giskardpy.motion_statechart.tasks.admittance_tasks import (
     AdmittanceCartesianTrajectory,
+    ContactForceWindow,
+    ForceWindow,
     Press,
 )
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
@@ -206,6 +216,12 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
     surface.
     """
 
+    force_window: ForceWindow | None = None
+    """
+    The range the contact force along the path's normal is kept within while the tool
+    moves, beside :attr:`press`; ``None`` keeps none.
+    """
+
     maximum_linear_velocity: float | None = None
     """
     Cap on how fast the tool moves relative to
@@ -253,18 +269,21 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
     def _tool_path_steps(self) -> list[StatechartNode]:
         """
         :return: The nodes following the sampled waypoints with the tool, yielding to
-            :attr:`press` where there is one, while holding every alignment the tool
-            asks for, to be run side by side.
+            :attr:`press` where there is one and keeping :attr:`force_window` where
+            there is one, while holding every alignment the tool asks for, to be run
+            side by side.
         """
         trajectory = (
             CartesianPositionTrajectory
             if self.press is None
             else partial(AdmittanceCartesianTrajectory, press=self.press)
         )
-        return self._aligned_motion(
+        root = self.controlled_root
+        tip = self.tool.get_tool_frame()
+        steps = self._aligned_motion(
             trajectory(
-                root_link=self.controlled_root,
-                tip_link=self.tool.get_tool_frame(),
+                root_link=root,
+                tip_link=tip,
                 goal_points=self._waypoints,
                 maximum_skip_ahead=self.maximum_skip_ahead,
                 weight=float(DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE),
@@ -273,6 +292,18 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
             DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE,
             self.maximum_linear_velocity,
         )
+        if self.force_window is None:
+            return steps
+        return steps + [
+            ContactForceWindow(
+                root_link=root,
+                tip_link=tip,
+                normal=Vector3(
+                    *self._path_frame().to_np()[:3, 2], reference_frame=self.world.root
+                ),
+                window=self.force_window,
+            )
+        ]
 
 
 # %% lowering a tool until it touches

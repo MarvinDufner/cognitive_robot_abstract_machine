@@ -1,12 +1,14 @@
 """
 Motions that yield to the force a force/torque sensor measures: a tool held against what
-it works on with a given force, and a hand a person leads by pushing it.
+it works on with a given force, a contact force kept within a window, and a hand a person
+leads by pushing it.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import cached_property
 from enum import IntEnum, StrEnum
 
 import numpy as np
@@ -16,11 +18,14 @@ from krrood.ormatic.utils import classproperty
 
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.exceptions import (
+    InvertedForceWindowError,
     NegativeAdmittanceParameterError,
     NonPositiveContactSettlingTimeError,
     NonPositiveLeadingForceError,
     NonPositiveVirtualMassError,
+    NonPositiveWindowDampingError,
     SilentForceTorqueSensorError,
+    UnboundedForceWindowError,
 )
 from giskardpy.motion_statechart.graph_node import (
     MotionNodeArtifacts,
@@ -31,6 +36,7 @@ from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     CartesianPositionTrajectory,
 )
 from giskardpy.motion_statechart.weights import VelocityScale
+from giskardpy.qp.constraint import LargeNumber
 import krrood.symbolic_math.symbolic_math as sm
 from krrood.symbolic_math.symbolic_math import (
     CompiledFunction,
@@ -549,6 +555,231 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
                 )
             )
         return vstack(next_positions + next_velocities + next_contact_offsets)
+
+
+# %% keeping the contact force within a window
+
+
+@dataclass(frozen=True, kw_only=True)
+class ForceWindow:
+    """
+    The range a contact force is kept within, and how fast a tip moves for the force
+    that lies beyond it.
+    """
+
+    minimum_force: float | None = None
+    """
+    Force, in N, below which the tip moves towards what it touches, so it keeps the
+    contact; ``None`` lets the contact go.
+    """
+
+    maximum_force: float | None = None
+    """
+    Force, in N, above which the tip moves away from what it touches; ``None`` caps no
+    force.
+    """
+
+    damping: float = 100.0
+    """
+    Force, in N, per m/s the tip moves at for the force beyond the window; the same rule
+    bounds how fast it may approach or leave what it touches inside the window.
+    """
+
+    def validate(self, node: MotionStatechartNode) -> None:
+        """
+        :param node: The node keeping a force within this window, named by the errors.
+        :raises UnboundedForceWindowError: If neither force is given.
+        :raises InvertedForceWindowError: If the minimum force exceeds the maximum.
+        :raises NonPositiveWindowDampingError: If the damping is not positive.
+        """
+        if self.minimum_force is None and self.maximum_force is None:
+            raise UnboundedForceWindowError(node=node)
+        if (
+            self.minimum_force is not None
+            and self.maximum_force is not None
+            and self.minimum_force > self.maximum_force
+        ):
+            raise InvertedForceWindowError(
+                node=node,
+                minimum_force=self.minimum_force,
+                maximum_force=self.maximum_force,
+            )
+        if self.damping <= 0:
+            raise NonPositiveWindowDampingError(node=node, damping=self.damping)
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class ContactForceWindow(Task):
+    """
+    Keeps the contact force a force/torque sensor measures along :attr:`normal` within
+    :attr:`window`, beside whatever else the chart runs: the tip moves along the normal
+    at the velocity the force beyond the window balances the damping at.
+
+    Never ends by itself; it observes ``True`` while the force lies within the window.
+    """
+
+    root_link: KinematicStructureEntity
+    """
+    The frame the tip moves in.
+    """
+
+    tip_link: KinematicStructureEntity
+    """
+    The link that touches, measured by the sensor closest to it on the chain.
+    """
+
+    normal: Vector3
+    """
+    Direction the contact pushes the tip in, out of what it touches, in the frame it
+    names, or in :attr:`root_link` where it names none.
+
+    Its length does not matter.
+    """
+
+    window: ForceWindow
+    """
+    The range the force along :attr:`normal` is kept within.
+    """
+
+    maximum_silence: timedelta = timedelta(milliseconds=200)
+    """
+    How long the sensor may go without a new reading before it counts as silent.
+    """
+
+    weight: float = 10.0
+    """
+    How hard the window is held: low enough for collision avoidance to win, and far
+    above the tasks it runs beside, such as a press it guards.
+    """
+
+    _normal_force: FloatVariable | None = field(init=False, default=None, repr=False)
+    """
+    Symbolic force along :attr:`normal`, whose value is written each tick.
+    """
+
+    _compiled_normal_force: CompiledFunction | None = field(
+        init=False, default=None, repr=False
+    )
+    """
+    The measured force along :attr:`normal`, as the robot stands, compiled.
+    """
+
+    _sensor_watch: ForceTorqueSensorWatch | None = field(
+        init=False, default=None, repr=False
+    )
+    """
+    Watches the sensor measuring for :attr:`tip_link`.
+    """
+
+    @classproperty
+    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
+        """
+        Needs the controller's configuration as well, for the length of a tick.
+        """
+        return super().required_context_extensions + (MotionControlContext,)
+
+    @cached_property
+    def root_normal(self) -> Vector3:
+        """
+        :return: :attr:`normal`, of unit length, in :attr:`root_link`.
+        """
+        normal = self.normal / self.normal.norm()
+        if self.normal.reference_frame is None:
+            return normal
+        root_R_normal = self.context.world.compose_forward_kinematics_expression(
+            self.root_link, self.normal.reference_frame
+        ).rotation_matrix
+        return root_R_normal @ normal
+
+    def set_up(self) -> None:
+        """
+        Resolve the sensor and compile the force it measures along :attr:`normal`.
+
+        :raises UnboundedForceWindowError: If the window has neither force.
+        :raises InvertedForceWindowError: If its minimum force exceeds its maximum.
+        :raises NonPositiveWindowDampingError: If its damping is not positive.
+        """
+        super().set_up()
+        self.window.validate(self)
+        self._sensor_watch = ForceTorqueSensorWatch(
+            sensor=ForceTorqueSensor.measuring_sensor(self.tip_link),
+            maximum_silence=self.maximum_silence,
+            control_time_step=self.context.require_extension(
+                MotionControlContext
+            ).qp_controller_config.control_time_step,
+        )
+        self._normal_force = FloatVariable(name=f"{self.name}/normal_force")
+        self.context.float_variable_data.register_expression(self._normal_force)
+        sensor = self._sensor_watch.sensor
+        self._compiled_normal_force = (
+            sensor.force_in_frame(self.root_link)
+            .dot(self.root_normal)
+            .compile(
+                parameters=VariableParameters.from_lists(
+                    self.context.world.state.position_float_variables,
+                    sensor.wrench_data.variables,
+                ),
+                sparse=False,
+            )
+        )
+
+    def build_artifacts(self) -> MotionNodeArtifacts:
+        """
+        Bound the tip's velocity along :attr:`normal` by the force beyond either end of
+        the window, leaving a missing end unbounded.
+        """
+        artifacts = MotionNodeArtifacts()
+        root_P_tip = self.context.world.compose_forward_kinematics_expression(
+            self.root_link, self.tip_link
+        ).position
+        window = self.window
+        artifacts.constraints.add_velocity_constraint(
+            lower_velocity_limit=(
+                -LargeNumber
+                if window.maximum_force is None
+                else (self._normal_force - window.maximum_force) / window.damping
+            ),
+            upper_velocity_limit=(
+                LargeNumber
+                if window.minimum_force is None
+                else (self._normal_force - window.minimum_force) / window.damping
+            ),
+            quadratic_weight=self.weight,
+            task_expression=self.root_normal.dot(root_P_tip.vector3),
+            velocity_scale=VelocityScale.TRANSLATION,
+            name="normal velocity",
+        )
+        return artifacts
+
+    def on_tick(self) -> ObservationStateValues:
+        """
+        Write the force the latest reading holds along :attr:`normal`, as the robot
+        stands now.
+
+        :raises SilentForceTorqueSensorError: If no new reading arrived for longer than
+            :attr:`maximum_silence`.
+        """
+        # Only counts the silence: the latest reading stands until a new one arrives.
+        self._sensor_watch.has_new_reading()
+        normal_force = float(
+            self._compiled_normal_force(
+                self.context.world.state.positions,
+                self._sensor_watch.sensor.wrench_data.data,
+            )[0]
+        )
+        self.context.float_variable_data.set_value(self._normal_force, normal_force)
+        window = self.window
+        if (
+            window.minimum_force is not None and normal_force < window.minimum_force
+        ) or (window.maximum_force is not None and normal_force > window.maximum_force):
+            return ObservationStateValues.FALSE
+        return ObservationStateValues.TRUE
+
+    def on_reset(self) -> None:
+        """
+        Restarts counting the silence, see :meth:`~cramph.node.StatechartNode.on_reset`.
+        """
+        self._sensor_watch.restart()
 
 
 # %% following a hand that leads
