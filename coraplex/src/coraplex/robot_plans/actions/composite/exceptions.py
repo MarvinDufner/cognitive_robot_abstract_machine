@@ -9,11 +9,35 @@ from dataclasses import dataclass
 from typing_extensions import TYPE_CHECKING
 
 from coraplex.plans.failures import PlanFailure
+from krrood.exceptions import DataclassException
 
 if TYPE_CHECKING:
     from coraplex.robot_plans.actions.composite.tool_based import (
         LowerUntilContactAction,
+        ToolMotionAction,
     )
+
+# %% controlling the contact force
+
+
+@dataclass
+class ConflictingForceControl(DataclassException):
+    """
+    Raised when a tool action is asked both to press with an admittance and to hold a
+    normal force, two ways of controlling the same contact force.
+    """
+
+    action: ToolMotionAction
+    """
+    The tool action given both.
+    """
+
+    def error_message(self) -> str:
+        return f"{self.action} was given both a press and a normal force."
+
+    def suggest_correction(self) -> str:
+        return "Give either a press or a normal force, not both."
+
 
 # %% lowering a tool until it touches
 

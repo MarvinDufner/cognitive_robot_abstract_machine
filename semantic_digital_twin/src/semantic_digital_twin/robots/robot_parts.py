@@ -138,8 +138,6 @@ from semantic_digital_twin.world_description.world_modification import (
 )
 
 if TYPE_CHECKING:
-    from datetime import timedelta
-
     from rclpy.node import Node
 
     from semantic_digital_twin.specifications.connections import ConnectionSpecification
@@ -712,6 +710,65 @@ A kind of camera.
 """
 
 
+@dataclass(eq=False)
+class RobotCamera(Camera[TCameraModel], AbstractRobotPart, Generic[TCameraModel], ABC):
+    """
+    An optical-frame-rooted camera that participates in robot-part lifecycle handling.
+    """
+
+    default_camera: bool = False
+    """
+    Whether this camera is the robot's default camera.
+    """
+
+    minimal_height: float = 0.0
+    """
+    Minimal camera height above the ground in meters.
+    """
+
+    maximal_height: float = 1.0
+    """
+    Maximal camera height above the ground in meters.
+    """
+
+    @staticmethod
+    def create_optical_body(
+        mounting_body: Body, parent_T_optical: HomogeneousTransformationMatrix
+    ) -> Body:
+        """
+        Add a geometry-free optical body when the robot description lacks an optical frame.
+
+        Use the returned body as the camera root. If the description already provides
+        an optical frame, use that body directly as the camera root instead.
+
+        :param mounting_body: Mounting body in the robot world.
+        :param parent_T_optical: Optical pose relative to the mounting body.
+        :return: Optical body attached by a fixed connection.
+        """
+        optical_root = Body(
+            name=PrefixedName(
+                name=f"{mounting_body.name.name}_camera_optical_frame",
+                prefix=mounting_body.name.prefix,
+            )
+        )
+        with mounting_body._world.modify_world():
+            mounting_body._world.add_connection(
+                FixedConnection(
+                    parent=mounting_body,
+                    child=optical_root,
+                    parent_T_connection_expression=HomogeneousTransformationMatrix(
+                        data=parent_T_optical,
+                        reference_frame=mounting_body,
+                        child_frame=optical_root,
+                    ),
+                )
+            )
+        return optical_root
+
+
+# %% force/torque sensors
+
+
 @dataclass(frozen=True, eq=False)
 class ForceTorqueSensorLoad:
     """
@@ -925,17 +982,6 @@ class ForceTorqueSensor(Sensor, AbstractRobotPart, HasInputSource[WrenchSource],
         """
         return 2.0
 
-    @classproperty
-    def response_time(cls) -> timedelta | None:
-        """
-        How long after a controller commands the tool to move the sensor reports the
-        force that motion causes, measured on the robot with its tool pressed against a
-        surface: the delay a force loop through this sensor has to tolerate.
-
-        ``None`` for a sensor whose robot has not been measured.
-        """
-        return None
-
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -953,60 +999,7 @@ class ForceTorqueSensor(Sensor, AbstractRobotPart, HasInputSource[WrenchSource],
         )
 
 
-@dataclass(eq=False)
-class RobotCamera(Camera[TCameraModel], AbstractRobotPart, Generic[TCameraModel], ABC):
-    """
-    An optical-frame-rooted camera that participates in robot-part lifecycle handling.
-    """
-
-    default_camera: bool = False
-    """
-    Whether this camera is the robot's default camera.
-    """
-
-    minimal_height: float = 0.0
-    """
-    Minimal camera height above the ground in meters.
-    """
-
-    maximal_height: float = 1.0
-    """
-    Maximal camera height above the ground in meters.
-    """
-
-    @staticmethod
-    def create_optical_body(
-        mounting_body: Body, parent_T_optical: HomogeneousTransformationMatrix
-    ) -> Body:
-        """
-        Add a geometry-free optical body when the robot description lacks an optical frame.
-
-        Use the returned body as the camera root. If the description already provides
-        an optical frame, use that body directly as the camera root instead.
-
-        :param mounting_body: Mounting body in the robot world.
-        :param parent_T_optical: Optical pose relative to the mounting body.
-        :return: Optical body attached by a fixed connection.
-        """
-        optical_root = Body(
-            name=PrefixedName(
-                name=f"{mounting_body.name.name}_camera_optical_frame",
-                prefix=mounting_body.name.prefix,
-            )
-        )
-        with mounting_body._world.modify_world():
-            mounting_body._world.add_connection(
-                FixedConnection(
-                    parent=mounting_body,
-                    child=optical_root,
-                    parent_T_connection_expression=HomogeneousTransformationMatrix(
-                        data=parent_T_optical,
-                        reference_frame=mounting_body,
-                        child_frame=optical_root,
-                    ),
-                )
-            )
-        return optical_root
+# %% robot parts
 
 
 @dataclass(eq=False)

@@ -221,7 +221,7 @@ class WrenchCompensationNode(Node):
     from tf, and republishes the external contact wrench in the sensor frame.
     """
 
-    sensor: type[ForceTorqueSensor] = field(kw_only=True)
+    sensor_type: type[ForceTorqueSensor] = field(kw_only=True)
     """
     The kind of sensor to compensate, which names every topic, frame and service this
     node uses.
@@ -310,11 +310,11 @@ class WrenchCompensationNode(Node):
             node its own output.
         """
         super().__init__(self.node_name)
-        compensation = self.sensor.compensation
+        compensation = self.sensor_type.compensation
         if compensation is None:
-            raise SensorNeedsNoCompensationError(sensor_type=self.sensor)
-        if compensation.uncompensated_topic_name == self.sensor.topic_name:
-            raise CompensationFeedsItselfError(sensor_type=self.sensor)
+            raise SensorNeedsNoCompensationError(sensor_type=self.sensor_type)
+        if compensation.uncompensated_topic_name == self.sensor_type.topic_name:
+            raise CompensationFeedsItselfError(sensor_type=self.sensor_type)
         self.compensator = WrenchGravityCompensator(load=compensation.load)
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -342,7 +342,7 @@ class WrenchCompensationNode(Node):
             callback_group=group,
         )
         self.publisher = self.create_publisher(
-            WrenchStamped, self.sensor.topic_name, publisher_qos
+            WrenchStamped, self.sensor_type.topic_name, publisher_qos
         )
         self.retare_service = self.create_service(
             Trigger,
@@ -357,7 +357,7 @@ class WrenchCompensationNode(Node):
         :return: Rotation from the sensor to the gravity frame at the latest available
             time, or None while tf cannot answer.
         """
-        gravity_frame = self.sensor.compensation.gravity_frame
+        gravity_frame = self.sensor_type.compensation.gravity_frame
         if not self.tf_buffer.can_transform(gravity_frame, sensor_frame, Time()):
             self.get_logger().warn(
                 f"tf {gravity_frame} <- {sensor_frame} is not available yet",
@@ -377,7 +377,7 @@ class WrenchCompensationNode(Node):
         :param message: The sensor's own reading.
         """
         gravity_frame_R_sensor = self._gravity_frame_R_sensor(
-            message.header.frame_id or self.sensor.frame_name
+            message.header.frame_id or self.sensor_type.frame_name
         )
         if gravity_frame_R_sensor is None:
             return
@@ -435,7 +435,7 @@ class WrenchCompensationNode(Node):
         self.get_logger().warn(
             f"re-tare collected {collected} of {self.estimator.required_samples} "
             f"readings in {self.retare_timeout} s: "
-            f"{self.sensor.compensation.uncompensated_topic_name} has to arrive at "
+            f"{self.sensor_type.compensation.uncompensated_topic_name} has to arrive at "
             f"{self.estimator.required_samples / self.retare_timeout:.0f} Hz or "
             f"faster, and only readings whose sensor frame tf can place are counted."
         )

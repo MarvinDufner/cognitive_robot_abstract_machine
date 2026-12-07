@@ -18,7 +18,7 @@ from cramph.executor import StatechartExecutor
 from cramph.statechart import Statechart
 from giskardpy.middleware.ros2.exceptions import ServiceUnavailableError
 from giskardpy.motion_control import MotionControl
-from giskardpy.motion_statechart.exceptions import (
+from giskardpy.motion_statechart.ros2_nodes.exceptions import (
     RetareFailedError,
     SensorWithoutRetareError,
 )
@@ -30,6 +30,7 @@ from giskardpy.motion_statechart.ros_context import RosNodeAccess
 from giskardpy.ros2_tools.wrench_compensation_node import RetareOutcome
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
+from semantic_digital_twin.world_description.connections import FixedConnection
 from semantic_digital_twin.world_description.world_entity import Body
 
 from ...dataset.force_torque_sensors import SensorWithoutHardware
@@ -115,6 +116,50 @@ def test_the_chart_goes_on_once_the_sensor_is_tared(
 
     [retare] = executor.statechart.get_nodes_by_type(RetareForceTorqueSensor)
     assert retare.last_observation_state == ObservationStateValues.TRUE
+
+
+def test_a_change_of_the_world_structure_connects_no_second_client(
+    rclpy_node: Node, hsr_tool_frame: Body
+) -> None:
+    """
+    Attaching an object to the hand builds the chart's nodes again, which leaves the
+    node connected to the service once.
+    """
+    offer_retare(rclpy_node, hsr_tool_frame, RetareOutcome.APPLIED)
+    executor = retare_chart(hsr_tool_frame, rclpy_node, timedelta(seconds=5))
+    service = ForceTorqueSensor.measuring_sensor(
+        hsr_tool_frame
+    ).compensation.retare_service
+    world = hsr_tool_frame._world
+
+    with world.modify_world():
+        world.add_connection(
+            FixedConnection(
+                parent=hsr_tool_frame,
+                child=Body(name=PrefixedName("grasped", prefix="test")),
+            )
+        )
+    executor.tick()
+
+    assert [client.srv_name for client in rclpy_node.clients].count(service) == 1
+
+
+def test_the_service_is_disconnected_once_the_run_finished(
+    rclpy_node: Node, hsr_tool_frame: Body
+) -> None:
+    """
+    A finished run leaves no connection to the service behind.
+    """
+    offer_retare(rclpy_node, hsr_tool_frame, RetareOutcome.APPLIED)
+    executor = retare_chart(hsr_tool_frame, rclpy_node, timedelta(seconds=5))
+    tick_until_end(executor, timedelta(seconds=5))
+
+    executor.finish_run()
+
+    service = ForceTorqueSensor.measuring_sensor(
+        hsr_tool_frame
+    ).compensation.retare_service
+    assert service not in [client.srv_name for client in rclpy_node.clients]
 
 
 def test_a_sensor_that_could_not_be_tared_fails_the_chart(

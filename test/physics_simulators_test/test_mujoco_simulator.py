@@ -737,18 +737,6 @@ class CubeOnTheGround:
     How far a measured force, in N, or torque, in N m, may be off at rest.
     """
 
-    def start_settled(self) -> MujocoSimulator:
-        """
-        :return: A started simulator whose cube has come to rest on the floor.
-        """
-        simulator = MujocoSimulator(
-            _headless=True, _step_size=self.step_size, file_path=self.scene_path
-        )
-        simulator.start(simulate_in_thread=False, render_in_thread=False)
-        for _ in range(self.settling_steps):
-            simulator.step()
-        return simulator
-
 
 @pytest.fixture
 def cube_on_the_ground() -> CubeOnTheGround:
@@ -763,9 +751,36 @@ def settled_cube(cube_on_the_ground: CubeOnTheGround) -> Iterator[MujocoSimulato
     """
     :return: A simulator whose cube has come to rest on the floor.
     """
-    simulator = cube_on_the_ground.start_settled()
+    simulator = MujocoSimulator(
+        _headless=True,
+        _step_size=cube_on_the_ground.step_size,
+        file_path=cube_on_the_ground.scene_path,
+    )
+    simulator.start(simulate_in_thread=False, render_in_thread=False)
+    for _ in range(cube_on_the_ground.settling_steps):
+        simulator.step()
     yield simulator
     simulator.stop()
+
+
+@pytest.mark.parametrize(
+    "body, touched",
+    [
+        (CubeSceneBody.CUBE, CubeSceneBody.FLOOR),
+        (CubeSceneBody.FLOOR, CubeSceneBody.CUBE),
+    ],
+)
+def test_a_resting_body_and_what_it_rests_on_touch_each_other(
+    settled_cube: MujocoSimulator, body: CubeSceneBody, touched: CubeSceneBody
+) -> None:
+    """
+    The cube touches only the floor, and the floor only the cube.
+    """
+    contact_bodies = settled_cube.get_contact_bodies(
+        body_name=body, including_children=False
+    ).result
+
+    assert contact_bodies == {touched}
 
 
 def test_a_resting_body_is_pressed_with_its_own_weight(

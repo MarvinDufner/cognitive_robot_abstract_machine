@@ -41,6 +41,7 @@ from semantic_digital_twin.robots.tracy import (
     TracyLeftForceTorqueSensor,
     TracyRightArm,
     TracyRightForceTorqueSensor,
+    TracyWrenchTopic,
 )
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.world_entity import Body
@@ -69,21 +70,6 @@ class SecondWristSensor(ForceTorqueSensor):
     @classproperty
     def frame_name(cls) -> str:
         return HSRBWristForceTorqueSensor.frame_name
-
-
-def add_sensor_farther_up_the_chain(world: World) -> SensorFartherUpTheChain:
-    """
-    :param world: A world holding the HSR.
-    :return: A sensor added at the HSR's arm lift.
-    """
-    sensor = SensorFartherUpTheChain(
-        name=PrefixedName("farther_up", prefix="test"),
-        root=world.get_body_by_name(SensorFartherUpTheChain.frame_name),
-        _world=world,
-    )
-    with world.modify_world():
-        world.add_semantic_annotations([sensor])
-    return sensor
 
 
 # %% finding the sensor that measures for a tip
@@ -117,7 +103,13 @@ def test_the_sensor_closest_to_the_tip_wins(
     """
     Of two sensors on the chain, the one nearer the tip measures for it.
     """
-    add_sensor_farther_up_the_chain(hsr_world_copy)
+    farther_up = SensorFartherUpTheChain(
+        name=PrefixedName("farther_up", prefix="test"),
+        root=hsr_world_copy.get_body_by_name(SensorFartherUpTheChain.frame_name),
+        _world=hsr_world_copy,
+    )
+    with hsr_world_copy.modify_world():
+        hsr_world_copy.add_semantic_annotations([farther_up])
 
     sensor = ForceTorqueSensor.measuring_sensor(hsr_tool_frame)
 
@@ -153,14 +145,6 @@ def test_a_tip_off_the_sensor_chain_has_no_sensor(hsr_world_copy: World) -> None
 
 
 # %% writing readings into a sensor
-
-
-@pytest.fixture
-def hsr_wrist_sensor(hsr_tool_frame: Body) -> ForceTorqueSensor:
-    """
-    :return: The HSR's wrist sensor.
-    """
-    return ForceTorqueSensor.measuring_sensor(hsr_tool_frame)
 
 
 def test_an_idle_sensor_is_distinguishable_from_one_measuring_zero(
@@ -293,11 +277,12 @@ def test_each_arm_of_a_two_armed_robot_finds_its_own_sensor(
 
 def test_the_two_arms_of_a_two_armed_robot_read_their_own_topic() -> None:
     """
-    Each arm's sensor reads a topic of its own.
+    Each arm's sensor reads the topic its arm's driver publishes on.
     """
     assert (
-        TracyLeftForceTorqueSensor.topic_name != TracyRightForceTorqueSensor.topic_name
-    )
+        TracyLeftForceTorqueSensor.topic_name,
+        TracyRightForceTorqueSensor.topic_name,
+    ) == (TracyWrenchTopic.LEFT, TracyWrenchTopic.RIGHT)
 
 
 @pytest.mark.parametrize(
@@ -394,10 +379,12 @@ def test_a_robot_reads_its_sensors_from_the_topics_they_declare(
 
 def test_a_compensation_node_never_publishes_onto_the_topic_it_reads() -> None:
     """
-    The compensated topic differs from the raw one it is computed from.
+    The sensor reads the compensated topic, which differs from the raw one it is
+    computed from.
     """
     compensation = HSRBWristForceTorqueSensor.compensation
 
+    assert HSRBWristForceTorqueSensor.topic_name is HSRBTopic.LOAD_COMPENSATED_WRENCH
     assert compensation.uncompensated_topic_name != (
         HSRBWristForceTorqueSensor.topic_name
     )

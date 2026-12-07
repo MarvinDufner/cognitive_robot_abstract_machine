@@ -223,7 +223,10 @@ def test_odometry_synchronizer_reads_odometry_messages():
     assert OdometrySynchronizer.message_type() is Odometry
 
 
-def test_wrench_synchronizer_reads_wrench_messages():
+def test_wrench_synchronizer_reads_wrench_messages() -> None:
+    """
+    A wrench synchronizer subscribes to stamped wrenches.
+    """
     assert WrenchSynchronizer.message_type() is WrenchStamped
 
 

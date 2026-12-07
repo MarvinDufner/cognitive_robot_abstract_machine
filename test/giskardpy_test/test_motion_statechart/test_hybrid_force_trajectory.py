@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from giskardpy.motion_statechart.context import MotionControlContext
-from giskardpy.motion_statechart.exceptions import (
+from giskardpy.motion_statechart.tasks.exceptions import (
     NonPositiveContactStiffnessError,
     NonPositiveDampingError,
     NonPositiveLeadTimeError,
@@ -89,6 +89,33 @@ def test_the_force_is_held_wherever_the_surface_lies(
     assert surface.contact_force == pytest.approx(float(normal_force.force.z), abs=0.5)
 
 
+def test_a_force_given_in_the_hands_frame_is_held_as_in_the_goal_frame(
+    hsr_tool_frame: Body,
+) -> None:
+    """
+    A force given in the hand's frame, pointing up in the world, is held as the same
+    force given in the world frame is.
+    """
+    world = hsr_tool_frame._world
+    hand_R_world = world.compute_forward_kinematics_np(hsr_tool_frame, world.root)[
+        :3, :3
+    ]
+    normal_force = NormalForce(
+        force=Vector3(
+            *(hand_R_world @ np.array([0.0, 0.0, 15.0])),
+            reference_frame=hsr_tool_frame,
+        )
+    )
+    surface, _ = stroke_over_surface(hsr_tool_frame, 0.0, normal_force)
+
+    surface.touch(seconds=6.0)
+
+    assert surface.executor.statechart.is_ended()
+    assert surface.contact_force == pytest.approx(
+        float(normal_force.force.norm()), abs=0.5
+    )
+
+
 def test_the_stroke_is_followed_across_the_normal(hsr_tool_frame: Body) -> None:
     """
     On a surface below the stroke, the hand ends where the stroke ends, seen from above.
@@ -158,6 +185,31 @@ def test_a_trajectory_stops_when_its_sensor_falls_silent(hsr_tool_frame: Body) -
             surface.executor.tick()
 
 
+def test_a_reset_trajectory_forgets_the_motion_and_counts_its_silence_afresh(
+    hsr_tool_frame: Body,
+) -> None:
+    """
+    After a reset the lead has no commanded motion to look back on, and the sensor may
+    again go the whole allowed silence without a reading.
+    """
+    surface, trajectory = stroke_over_surface(
+        hsr_tool_frame,
+        0.0,
+        NormalForce(
+            force=Vector3(z=15.0),
+            lead=ForceLead(
+                lead_time=timedelta(milliseconds=100), contact_stiffness=1000.0
+            ),
+        ),
+    )
+    surface.touch(seconds=0.5)
+
+    trajectory.on_reset()
+
+    assert len(trajectory._recent_velocities) == 0
+    assert trajectory._measured_normal_force.sensor_watch.silent_ticks == 0
+
+
 # %% forces that cannot be held
 
 
@@ -203,9 +255,7 @@ def test_a_commanded_motion_into_the_contact_adds_to_the_force() -> None:
     A motion of 2 mm into a contact of 1000 N/m that the robot has not carried out yet
     is predicted to add 2 N.
     """
-    lead = ForceLead(
-        lead_time=timedelta(milliseconds=20), contact_stiffness=1000.0
-    )
+    lead = ForceLead(lead_time=timedelta(milliseconds=20), contact_stiffness=1000.0)
 
     predicted = lead.predicted_force(
         force=10.0,
@@ -220,13 +270,27 @@ def test_a_commanded_motion_out_of_contact_predicts_no_force() -> None:
     """
     A motion towards a surface the tool does not touch yet presses into nothing.
     """
-    lead = ForceLead(
-        lead_time=timedelta(milliseconds=20), contact_stiffness=1000.0
-    )
+    lead = ForceLead(lead_time=timedelta(milliseconds=20), contact_stiffness=1000.0)
 
     predicted = lead.predicted_force(
         force=0.0,
         velocities=[-0.1, -0.1],
+        control_time_step=timedelta(milliseconds=10),
+    )
+
+    assert predicted == 0.0
+
+
+def test_a_motion_away_beyond_the_contact_predicts_no_force() -> None:
+    """
+    A motion of 10 mm away from a contact of 1000 N/m that holds 5 N is predicted to
+    leave it, not to pull on it.
+    """
+    lead = ForceLead(lead_time=timedelta(milliseconds=20), contact_stiffness=1000.0)
+
+    predicted = lead.predicted_force(
+        force=5.0,
+        velocities=[0.5, 0.5],
         control_time_step=timedelta(milliseconds=10),
     )
 
@@ -238,9 +302,7 @@ def test_a_commanded_motion_out_of_contact_predicts_no_force() -> None:
     [
         (None, False),
         (
-            ForceLead(
-                lead_time=timedelta(milliseconds=100), contact_stiffness=1000.0
-            ),
+            ForceLead(lead_time=timedelta(milliseconds=100), contact_stiffness=1000.0),
             True,
         ),
     ],
@@ -250,8 +312,8 @@ def test_a_lead_as_long_as_the_sensor_is_late_settles_a_ringing_force(
 ) -> None:
     """
     With the sensor two ticks late, a damping of 50 N s/m rings without a lead, and
-    settles at the force asked for with a lead that predicts the commanded motion
-    two ticks ahead.
+    settles at the force asked for with a lead that predicts the commanded motion two
+    ticks ahead.
     """
     normal_force = NormalForce(force=Vector3(z=15.0), damping=50.0, lead=lead)
     surface, _ = stroke_over_surface(hsr_tool_frame, 0.0, normal_force)
@@ -260,3 +322,7 @@ def test_a_lead_as_long_as_the_sensor_is_late_settles_a_ringing_force(
     forces = surface.touch(seconds=6.0)
 
     assert (np.std(forces[-40:]) < 0.1) == settles
+    if settles:
+        assert np.mean(forces[-40:]) == pytest.approx(
+            float(normal_force.force.z), abs=0.5
+        )

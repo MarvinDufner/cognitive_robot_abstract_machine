@@ -1,18 +1,9 @@
 """
-The HSRB moves its hand back and forth in front of it while a person may grab the hand
-and lead it elsewhere: the hand follows the push, and once let go the robot carries on
-from where it was left.
-
-Its wrist sensor is tared once the arm is parked, so that what it reads afterwards is a
-person's push alone. A simulated run has no person, so a schedule of pushes stands in.
-
-Run it as a script, choosing where it runs with ``--execution``::
+The HSRB moves its hand back and forth while a person may lead it elsewhere by pushing
+it, and carries on from where it was let go. In simulation a schedule of pushes stands
+in for the person; a real run also needs the node compensating the wrist sensor::
 
     python3 -m experiments.hand_guidance_demo.demo --execution simulated
-
-A real run needs the HSRB's controller and the node compensating its wrist sensor, which
-also offers the service taring it::
-
     python3 giskardpy/scripts/ros2-tools/hsrb_wrench_compensation.py
 """
 
@@ -22,11 +13,10 @@ import argparse
 import math
 from dataclasses import dataclass, field
 from datetime import timedelta
-from enum import StrEnum
 
 import numpy as np
 
-from coraplex.demonstrations import RobotDemonstration
+from coraplex.demonstrations import ExecutionChoice, RobotDemonstration
 from coraplex.plans.context_extensions import RobotAccess
 from coraplex.plans.executors import (
     KinematicallySimulatedPlanExecutor,
@@ -56,36 +46,6 @@ from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.specifications.worlds import WorldSpecification
 from semantic_digital_twin.world import World
 
-# %% command line choices
-
-
-class ExecutionChoice(StrEnum):
-    """
-    The values of the ``--execution`` switch, each selecting where the plan runs.
-    """
-
-    SIMULATED = "simulated"
-    """
-    Perform the plan in the kinematic simulation of this process, pushed on a schedule.
-    """
-
-    REAL = "real"
-    """
-    Send the plan to the real robot, to be pushed by a person.
-    """
-
-    @property
-    def executor_type(self) -> type[PlanExecutor]:
-        """
-        :return: The executor running the plan for this choice.
-        """
-        match self:
-            case ExecutionChoice.SIMULATED:
-                return KinematicallySimulatedPlanExecutor
-            case ExecutionChoice.REAL:
-                return RealRobotPlanExecutor
-
-
 # %% the demonstration
 
 
@@ -97,10 +57,19 @@ class HandGuidanceDemonstration(RobotDemonstration):
     """
 
     used_robot: type[AbstractRobot] = HSRB
+    """
+    The robot whose hand is led.
+    """
 
     ros_node_name: str = "hand_guidance_demo_node"
+    """
+    Name of the node this demonstration talks to ROS under.
+    """
 
     hand_guidance: bool = True
+    """
+    Whether the hand may be led, which this demonstration is about.
+    """
 
     rounds: int = 3
     """
@@ -141,24 +110,15 @@ class HandGuidanceDemonstration(RobotDemonstration):
     """
 
     def scene_specification(self) -> WorldSpecification:
-        """
-        :return: A world holding nothing, since the hand touches nothing.
-        """
         return WorldSpecification()
 
     def robot_specification(self) -> RobotSpecification:
-        """
-        :return: The HSRB at the origin.
-        """
         return RobotSpecification(semantic_annotation_type=self.used_robot)
 
     def is_scene_populated(self, world: World) -> bool:
         return True
 
     def build_context_extensions(self, world: World) -> list[ContextExtension]:
-        """
-        Give the plan the HSRB in ``world``.
-        """
         return [RobotAccess(world.get_semantic_annotations_by_type(self.used_robot)[0])]
 
     def build_executor_extensions(self, world: World) -> list[ExecutorExtension]:
@@ -183,10 +143,6 @@ class HandGuidanceDemonstration(RobotDemonstration):
         return [WorldStateInputSynchronization(inputs=inputs)]
 
     def build_statechart(self, context: StatechartContext) -> Statechart:
-        """
-        Park the arm, tare the wrist sensor in a real run, and move the hand between the
-        two poses :attr:`rounds` times before parking it again.
-        """
         robot = context.require_extension(RobotAccess).robot
         end_effector = robot.all_arms[0].end_effector
         steps: list[StatechartNode] = [ParkArmsAction(arms=robot.all_arms)]
@@ -237,7 +193,7 @@ def run_from_command_line() -> None:
     parser.add_argument(
         "--execution",
         type=ExecutionChoice,
-        choices=list(ExecutionChoice),
+        choices=[ExecutionChoice.SIMULATED, ExecutionChoice.REAL],
         default=ExecutionChoice.SIMULATED,
         help="Where the plan runs: in the simulation, or on the real robot.",
     )

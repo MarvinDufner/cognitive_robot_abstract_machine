@@ -1758,7 +1758,11 @@ class Tool(HasGraspCandidates, ABC):
         """
         The box around the tool's collision shapes, in the frame that follows a tool
         path.
+
+        :raises ToolWithoutFootprintError: If the tool has no collision shape.
         """
+        if not self.root.collision:
+            raise ToolWithoutFootprintError(tool=self)
         return self.root.collision.as_bounding_box_collection_in_frame(
             self.get_tool_frame()
         ).bounding_box()
@@ -1769,6 +1773,8 @@ class Tool(HasGraspCandidates, ABC):
         How far the face that meets the surface sits from the frame that follows a tool
         path, in m, along the tool's own z axis, which is the axis pointing away from
         the gripper.
+
+        :raises ToolWithoutFootprintError: If the tool has no collision shape.
         """
         return float(self.bounding_box_in_tool_frame.max_z)
 
@@ -1781,8 +1787,6 @@ class Tool(HasGraspCandidates, ABC):
         :raises ToolWithoutFootprintError: If the tool has no shape or its face no
             extent.
         """
-        if not self.root.collision:
-            raise ToolWithoutFootprintError(tool=self)
         box = self.bounding_box_in_tool_frame
         span = min(box.depth, box.width)
         if span <= 0.0:

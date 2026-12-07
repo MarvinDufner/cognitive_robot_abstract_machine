@@ -23,7 +23,9 @@ def main() -> None:
     """
     rclpy.init()
     with MultiThreadedExecutor() as executor:
-        executor.add_node(WrenchCompensationNode(sensor=HSRBWristForceTorqueSensor))
+        executor.add_node(
+            WrenchCompensationNode(sensor_type=HSRBWristForceTorqueSensor)
+        )
         executor.spin()
 
 

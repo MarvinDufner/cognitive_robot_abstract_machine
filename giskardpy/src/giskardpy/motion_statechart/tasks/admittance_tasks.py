@@ -20,18 +20,19 @@ from typing_extensions import Sequence
 
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.error_signals import time_derivative_from_joint_motion
-from giskardpy.motion_statechart.exceptions import (
+from giskardpy.motion_statechart.tasks.exceptions import (
     InvertedForceWindowError,
     NegativeAdmittanceParameterError,
     NonPositiveContactSettlingTimeError,
     NonPositiveContactStiffnessError,
+    NonPositiveDampingError,
     NonPositiveLeadTimeError,
     NonPositiveLeadingForceError,
     NonPositiveVirtualMassError,
-    NonPositiveDampingError,
     SilentForceTorqueSensorError,
     SurfaceLostError,
     UnboundedForceWindowError,
+    ZeroDirectionError,
     ZeroNormalForceError,
 )
 from giskardpy.motion_statechart.graph_node import (
@@ -104,6 +105,32 @@ class AdmittanceParameter(StrEnum):
     DAMPING = "damping"
     STIFFNESS = "stiffness"
     MAXIMUM_OFFSET = "maximum_offset"
+
+
+# %% the length of a control tick
+
+
+@dataclass(eq=False, repr=False)
+class ControlTimeStepNode(MotionStatechartNode):
+    """
+    A node that needs to know how long one tick of the controller lasts.
+    """
+
+    @classproperty
+    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
+        """
+        Needs the controller's configuration as well, for the length of a tick.
+        """
+        return super().required_context_extensions + (MotionControlContext,)
+
+    @property
+    def control_time_step(self) -> timedelta:
+        """
+        :return: How long one tick lasts.
+        """
+        return self.context.require_extension(
+            MotionControlContext
+        ).qp_controller_config.control_time_step
 
 
 # %% how a tip yields to force
@@ -266,18 +293,17 @@ class ForceAlongDirection:
     @classmethod
     def from_tip(
         cls,
-        node: MotionStatechartNode,
+        node: ControlTimeStepNode,
         tip: KinematicStructureEntity,
         frame: KinematicStructureEntity,
         direction: Vector3,
         maximum_silence: timedelta,
     ) -> ForceAlongDirection:
         """
-        :param node: The node reading the force, whose context holds the world and the
-            controller's configuration.
+        :param node: The node reading the force, whose context holds the world.
         :param tip: The link whose contact is measured, by the sensor closest to it on
             the chain.
-        :param frame: The frame :attr:`direction` is expressed in.
+        :param frame: The frame ``direction`` is expressed in.
         :param direction: Unit direction the force is read along.
         :param maximum_silence: How long the sensor may go without a new reading.
         :return: The force along `direction`, compiled.
@@ -288,9 +314,7 @@ class ForceAlongDirection:
             sensor_watch=ForceTorqueSensorWatch(
                 sensor=sensor,
                 maximum_silence=maximum_silence,
-                control_time_step=context.require_extension(
-                    MotionControlContext
-                ).qp_controller_config.control_time_step,
+                control_time_step=node.control_time_step,
             ),
             compiled_force=sensor.force_in_frame(frame)
             .dot(direction)
@@ -445,7 +469,7 @@ class Press(Admittance):
 
 
 @dataclass(eq=False, repr=False)
-class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
+class AdmittanceCartesianTrajectory(ControlTimeStepNode, CartesianPositionTrajectory):
     """
     Follow a trajectory while yielding to contact force.
 
@@ -505,9 +529,7 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
     def tracked_point(self) -> Point3:
         """
         Offset by what the press has yielded, see
-        :attr:`~giskardpy.motion_statechart.tasks.cartesian_tasks.
-
-        CartesianPositionTrajectory.tracked_point`.
+        :attr:`CartesianPositionTrajectory.tracked_point`.
         """
         return self.goal_reference_frame_P_current_target_point + (
             self._admittance_position
@@ -517,18 +539,9 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
     def offset_from_trajectory(self) -> np.ndarray:
         """
         What the press has yielded, see
-        :attr:`~giskardpy.motion_statechart.tasks.cartesian_tasks.
-
-        CartesianPositionTrajectory.offset_from_trajectory`.
+        :attr:`CartesianPositionTrajectory.offset_from_trajectory`.
         """
         return self._offset + self.press.lead_time * self._offset_rate
-
-    @classproperty
-    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
-        """
-        Needs the controller's configuration as well, for the length of a tick.
-        """
-        return super().required_context_extensions + (MotionControlContext,)
 
     def set_up(self) -> None:
         """
@@ -539,9 +552,7 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
         self._sensor_watch = ForceTorqueSensorWatch(
             sensor=ForceTorqueSensor.measuring_sensor(self.tip_link),
             maximum_silence=self.maximum_silence,
-            control_time_step=self.context.require_extension(
-                MotionControlContext
-            ).qp_controller_config.control_time_step,
+            control_time_step=self.control_time_step,
         )
         self._compile_step()
 
@@ -611,10 +622,18 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
             *position_variables, reference_frame=self.goal_reference_frame
         )
         self.context.float_variable_data.register_expression(self._admittance_position)
+        pressed_force = self.press.force
+        if pressed_force.reference_frame is not None:
+            pressed_force = (
+                self.context.world.compose_forward_kinematics_expression(
+                    self.goal_reference_frame, pressed_force.reference_frame
+                ).rotation_matrix
+                @ pressed_force
+            )
 
         self._compiled_step = self._yielding_step(
             measured_force=sensor.force_in_frame(self.goal_reference_frame),
-            pressed_force=self._pressed_force_in_goal_frame(),
+            pressed_force=pressed_force,
             positions=position_variables,
             velocities=velocity_variables,
             contact_offsets=contact_variables,
@@ -629,18 +648,6 @@ class AdmittanceCartesianTrajectory(CartesianPositionTrajectory):
             ),
             sparse=False,
         )
-
-    def _pressed_force_in_goal_frame(self) -> Vector3:
-        """
-        :return: :attr:`Press.force` in the goal frame, which is where it already is
-            when it names no frame of its own.
-        """
-        if self.press.force.reference_frame is None:
-            return self.press.force
-        goal_T_force = self.context.world.compose_forward_kinematics_expression(
-            self.goal_reference_frame, self.press.force.reference_frame
-        )
-        return goal_T_force.rotation_matrix @ self.press.force
 
     def _yielding_step(
         self,
@@ -754,7 +761,7 @@ class ForceWindow:
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class ContactForceWindow(Task):
+class ContactForceWindow(ControlTimeStepNode, Task):
     """
     Keeps the contact force a force/torque sensor measures along :attr:`normal` within
     :attr:`window`, beside whatever else the chart runs: the tip moves along the normal
@@ -776,7 +783,8 @@ class ContactForceWindow(Task):
     normal: Vector3
     """
     Direction the contact pushes the tip in, out of what it touches, in the frame it
-    names, or in :attr:`root_link` where it names none.
+    names as that frame stands when the window is set up, or in :attr:`root_link` where
+    it names none.
 
     Its length does not matter.
     """
@@ -809,35 +817,25 @@ class ContactForceWindow(Task):
     The force the sensor measuring for :attr:`tip_link` reads along :attr:`normal`.
     """
 
-    @classproperty
-    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
-        """
-        Needs the controller's configuration as well, for the length of a tick.
-        """
-        return super().required_context_extensions + (MotionControlContext,)
-
     @cached_property
     def root_normal(self) -> Vector3:
         """
         :return: :attr:`normal`, of unit length, in :attr:`root_link`.
         """
-        normal = self.normal / self.normal.norm()
-        if self.normal.reference_frame is None:
-            return normal
-        root_R_normal = self.context.world.compose_forward_kinematics_expression(
-            self.root_link, self.normal.reference_frame
-        ).rotation_matrix
-        return root_R_normal @ normal
+        return self.express_direction_in_frame(self.normal, self.root_link)
 
     def set_up(self) -> None:
         """
         Resolve the sensor and compile the force it measures along :attr:`normal`.
 
+        :raises ZeroDirectionError: If :attr:`normal` has no length.
         :raises UnboundedForceWindowError: If the window has neither force.
         :raises InvertedForceWindowError: If its minimum force exceeds its maximum.
         :raises NonPositiveDampingError: If its damping is not positive.
         """
         super().set_up()
+        if float(self.normal.norm()) == 0:
+            raise ZeroDirectionError(node=self, direction=self.normal)
         self.window.validate(self)
         self._measured_normal_force = ForceAlongDirection.from_tip(
             node=self,
@@ -977,7 +975,8 @@ class NormalForce:
     force: Vector3
     """
     Contact force to hold, in N, pointing the way the surface pushes the tool, in the
-    frame it names, or in the goal frame where it names none.
+    frame it names as that frame stands when the trajectory is set up, or in the goal
+    frame where it names none.
     """
 
     damping: float = 100.0
@@ -1015,7 +1014,7 @@ class NormalForce:
 
 
 @dataclass(eq=False, repr=False)
-class HybridForceTrajectory(CartesianPositionTrajectory):
+class HybridForceTrajectory(ControlTimeStepNode, CartesianPositionTrajectory):
     """
     Follow a trajectory along a surface while holding a contact force against it: the
     trajectory holds the tip only across the normal of :attr:`NormalForce.force`, and
@@ -1046,17 +1045,15 @@ class HybridForceTrajectory(CartesianPositionTrajectory):
     tick.
     """
 
-    _measured_normal_force: ForceAlongDirection | None = field(
-        init=False, default=None
-    )
+    _measured_normal_force: ForceAlongDirection | None = field(init=False, default=None)
     """
     The force the sensor measuring for :attr:`tip_link` reads along :attr:`_normal`.
     """
 
     _recent_velocities: deque[float] = field(init=False, default_factory=deque)
     """
-    The velocities along :attr:`_normal` the controller commanded the tip over the
-    ticks :attr:`NormalForce.lead` looks back on, oldest first.
+    The velocities along :attr:`_normal` the controller commanded the tip over the ticks
+    :attr:`NormalForce.lead` looks back on, oldest first.
     """
 
     _commanded_normal_velocity: CommandedVelocityAlongDirection | None = field(
@@ -1080,22 +1077,6 @@ class HybridForceTrajectory(CartesianPositionTrajectory):
             @ (goal_reference_frame_P_tip - self._goal_points_np[self.current_index])
         )
 
-    @classproperty
-    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
-        """
-        Needs the controller's configuration as well, for the length of a tick.
-        """
-        return super().required_context_extensions + (MotionControlContext,)
-
-    @property
-    def control_time_step(self) -> timedelta:
-        """
-        :return: How long one tick lasts.
-        """
-        return self.context.require_extension(
-            MotionControlContext
-        ).qp_controller_config.control_time_step
-
     def set_up(self) -> None:
         """
         Resolve the surface normal and compile the force measured along it.
@@ -1108,16 +1089,13 @@ class HybridForceTrajectory(CartesianPositionTrajectory):
         """
         super().set_up()
         self.normal_force.validate(self)
-        force = self.normal_force.force
-        goal_V_force = force.to_np()[:3].flatten()
-        if force.reference_frame is not None:
-            goal_V_force = (
-                self.context.world.compute_forward_kinematics_np(
-                    self.goal_reference_frame, force.reference_frame
-                )[:3, :3]
-                @ goal_V_force
+        self._normal = (
+            self.express_direction_in_frame(
+                self.normal_force.force, self.goal_reference_frame
             )
-        self._normal = goal_V_force / np.linalg.norm(goal_V_force)
+            .to_np()[:3]
+            .flatten()
+        )
         self._measured_normal_force = ForceAlongDirection.from_tip(
             node=self,
             tip=self.tip_link,
@@ -1182,9 +1160,8 @@ class HybridForceTrajectory(CartesianPositionTrajectory):
 
     def on_tick(self) -> ObservationStateValues | None:
         """
-        Write the velocity along the normal the force error asks for, predicted ahead
-        by :attr:`NormalForce.lead` where there is one, before following the
-        trajectory.
+        Write the velocity along the normal the force error asks for, predicted ahead by
+        :attr:`NormalForce.lead` where there is one, before following the trajectory.
 
         :raises SilentForceTorqueSensorError: If no new reading arrived for longer than
             :attr:`maximum_silence`.
@@ -1216,8 +1193,8 @@ class HybridForceTrajectory(CartesianPositionTrajectory):
 
     def on_reset(self) -> None:
         """
-        Forgets the velocities the lead looks back on, and restarts counting
-        the silence, see :meth:`~cramph.node.StatechartNode.on_reset`.
+        Forgets the velocities the lead looks back on, and restarts counting the
+        silence, see :meth:`~cramph.node.StatechartNode.on_reset`.
         """
         self._recent_velocities.clear()
         self._measured_normal_force.sensor_watch.restart()
@@ -1237,7 +1214,7 @@ class HybridForceTrajectory(CartesianPositionTrajectory):
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class HandGuidance(Task):
+class HandGuidance(ControlTimeStepNode, Task):
     """
     Lets a person lead :attr:`tip_link` by pushing it: the tip moves along the force its
     force/torque sensor measures, beside whatever else the chart runs, and leaves the
@@ -1339,13 +1316,6 @@ class HandGuidance(Task):
     Watches the sensor measuring for :attr:`tip_link`.
     """
 
-    @classproperty
-    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
-        """
-        Needs the controller's configuration as well, for the length of a tick.
-        """
-        return super().required_context_extensions + (MotionControlContext,)
-
     def set_up(self) -> None:
         """
         Resolve the sensor and compile how the tip follows its force.
@@ -1364,9 +1334,7 @@ class HandGuidance(Task):
         self._sensor_watch = ForceTorqueSensorWatch(
             sensor=ForceTorqueSensor.measuring_sensor(self.tip_link),
             maximum_silence=self.maximum_silence,
-            control_time_step=self.context.require_extension(
-                MotionControlContext
-            ).qp_controller_config.control_time_step,
+            control_time_step=self.control_time_step,
         )
         velocity_variables = [
             FloatVariable(

@@ -13,6 +13,7 @@ from typing_extensions import Any, Iterator
 from coraplex.plans.executors import (
     KinematicallySimulatedPlanExecutor,
     PhysicallySimulatedPlanExecutor,
+    PlanExecutor,
     RealRobotPlanExecutor,
 )
 from experiments.tracy_wipe_table_demo.demo import TracyWipeTableDemonstration
@@ -91,7 +92,7 @@ def test_the_scene_counts_as_populated_once_the_sponge_is_attached(
     demonstration.robot_specification().spawn(world)
 
     assert not demonstration.is_scene_populated(world)
-    demonstration.populate_scene_with_robot(world)
+    demonstration.equip_robot(world)
 
     assert demonstration.is_scene_populated(world)
 
@@ -134,15 +135,18 @@ def test_the_sponge_is_measured_by_the_sensor_of_the_hand_that_holds_it(
     "executor_type", [RealRobotPlanExecutor, KinematicallySimulatedPlanExecutor]
 )
 def test_a_run_without_physics_writes_no_reading(
-    kind: WipingDemonstrationKind, executor_type: type
+    kind: WipingDemonstrationKind, executor_type: type[PlanExecutor]
 ) -> None:
     """
     The real robot reads its sensor's own topic, and a kinematic run resolves no
-    contact, so neither has a reading written for it.
+    contact, so neither starts a simulation that writes a reading.
     """
-    demonstration = kind.build(executor_type=executor_type)
+    demonstration = kind.build(executor_type=executor_type, headless=True)
     world = demonstration.build_simulated_world()
 
+    demonstration.start_simulation(world)
+
+    assert demonstration.build_executor_extensions(world) == []
     assert demonstration.wrench_inputs(world).synchronizers == []
 
 
@@ -154,7 +158,9 @@ def physically_simulated(
     :return: A physically simulated demonstration with its simulation running, and its
         world.
     """
-    demonstration = kind.build(executor_type=PhysicallySimulatedPlanExecutor)
+    demonstration = kind.build(
+        executor_type=PhysicallySimulatedPlanExecutor, headless=True
+    )
     world = demonstration.build_simulated_world()
     demonstration.start_simulation(world)
     yield demonstration, world
@@ -193,7 +199,7 @@ def test_the_wipe_presses_into_the_surface_and_travels_across_it(
     """
     least_travel = 0.1
     height_tolerance = 0.01
-    demonstration = kind.build(**kind.single_patch_arguments)
+    demonstration = kind.build(**kind.single_patch_arguments, headless=True)
     world = demonstration.build_simulated_world()
     surface_height = demonstration.surface_height(world)
     start = world.compute_forward_kinematics_np(

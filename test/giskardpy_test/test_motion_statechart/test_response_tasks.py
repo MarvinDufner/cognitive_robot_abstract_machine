@@ -10,7 +10,12 @@ from datetime import timedelta
 import numpy as np
 import pytest
 
-from giskardpy.motion_statechart.exceptions import TooShortResponseMeasurementError
+from giskardpy.motion_statechart.tasks.exceptions import (
+    ContactLostDuringMeasurementError,
+    NoContactResponseFitError,
+    TooShortResponseMeasurementError,
+    ZeroDirectionError,
+)
 from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.graph_node import EndMotion
 from giskardpy.motion_statechart.tasks.response_tasks import (
@@ -86,8 +91,8 @@ def test_a_recording_shorter_than_the_longest_dead_time_is_rejected() -> None:
 def test_a_contact_response_is_fitted_exactly_to_a_late_spring_and_damper() -> None:
     """
     A sensor reporting, three ticks after the motion was commanded, the force of a
-    spring of 1000 N/m and a damper of 50 N s/m in parallel is fitted with that
-    response time, stiffness and damping.
+    spring of 1000 N/m and a damper of 50 N s/m in parallel is fitted with that response
+    time, stiffness and damping.
     """
     control_time_step = timedelta(milliseconds=10)
     commanded = np.where(np.arange(400) % 100 < 50, 0.005, -0.005)
@@ -105,6 +110,38 @@ def test_a_contact_response_is_fitted_exactly_to_a_late_spring_and_damper() -> N
     assert response.response_time == 3 * control_time_step
     assert response.contact_stiffness == pytest.approx(1000.0)
     assert response.contact_damping == pytest.approx(50.0)
+
+
+def test_a_contact_recording_shorter_than_the_longest_response_time_is_rejected() -> (
+    None
+):
+    """
+    A recording that holds, beyond the longest response time considered, no more ticks
+    than the fit has coefficients leaves nothing to fit.
+    """
+    with pytest.raises(TooShortResponseMeasurementError):
+        ContactResponse.from_recording(
+            forces=np.zeros(12),
+            commanded=np.zeros(12),
+            control_time_step=timedelta(milliseconds=10),
+            maximum_response_time=timedelta(milliseconds=100),
+        )
+
+
+def test_a_force_that_pulls_along_with_the_tool_has_no_contact_response() -> None:
+    """
+    A force that rises while the tool moves away from the surface, as no contact's does,
+    is explained by no response time without a negative damping.
+    """
+    commanded = np.where(np.arange(400) % 100 < 50, 0.005, -0.005)
+
+    with pytest.raises(NoContactResponseFitError):
+        ContactResponse.from_recording(
+            forces=10.0 + 200.0 * commanded,
+            commanded=commanded,
+            control_time_step=timedelta(milliseconds=10),
+            maximum_response_time=timedelta(milliseconds=100),
+        )
 
 
 # %% measuring a robot
@@ -137,15 +174,119 @@ def test_measuring_the_motion_response_ends_with_a_response(
     assert measurement.response.dead_time == timedelta(0)
 
 
+def test_a_direction_given_in_the_hands_frame_measures_the_same_surface(
+    hsr_tool_frame: Body,
+) -> None:
+    """
+    A direction given in the hand's frame, three times as long as a unit direction,
+    pointing up in the world, measures the surface's stiffness as the world's up does.
+    """
+    world = hsr_tool_frame._world
+    hand_R_world = world.compute_forward_kinematics_np(hsr_tool_frame, world.root)[
+        :3, :3
+    ]
+    measurement = ContactResponseMeasurement(
+        root_link=world.root,
+        tip_link=hsr_tool_frame,
+        direction=Vector3(
+            *(hand_R_world @ np.array([0.0, 0.0, 3.0])),
+            reference_frame=hsr_tool_frame,
+        ),
+        duration=timedelta(seconds=4),
+    )
+    surface = touch_surface(
+        hsr_tool_frame,
+        depth_below_hand=-0.01,
+        beside=[measurement, EndMotion.when_true(measurement)],
+        window=None,
+    )
+
+    surface.touch(seconds=5.0)
+
+    assert measurement.response.contact_stiffness == pytest.approx(
+        surface.stiffness, rel=0.05
+    )
+
+
+def test_a_tool_out_of_contact_is_reported(hsr_tool_frame: Body) -> None:
+    """
+    A tool that hangs far above the surface records no contact force to fit.
+    """
+    world = hsr_tool_frame._world
+    measurement = ContactResponseMeasurement(
+        root_link=world.root,
+        tip_link=hsr_tool_frame,
+        direction=Vector3(z=1.0, reference_frame=world.root),
+        duration=timedelta(seconds=2),
+    )
+    surface = touch_surface(
+        hsr_tool_frame,
+        depth_below_hand=1.0,
+        beside=[measurement, EndMotion.when_true(measurement)],
+        window=None,
+    )
+
+    with pytest.raises(ContactLostDuringMeasurementError):
+        surface.touch(seconds=3.0)
+
+
+def test_a_direction_of_no_length_is_rejected(hsr_tool_frame: Body) -> None:
+    """
+    A direction of zero length names nothing to move the tool along.
+    """
+    world = hsr_tool_frame._world
+    measurement = MotionResponseMeasurement(
+        root_link=world.root,
+        tip_link=hsr_tool_frame,
+        direction=Vector3(reference_frame=world.root),
+    )
+
+    with pytest.raises(ZeroDirectionError):
+        touch_surface(
+            hsr_tool_frame,
+            depth_below_hand=1.0,
+            beside=[measurement, EndMotion.when_true(measurement)],
+            window=None,
+        )
+
+
+def test_a_reset_measurement_forgets_what_it_recorded(hsr_tool_frame: Body) -> None:
+    """
+    After a reset a contact measurement starts recording afresh, with the sensor's whole
+    allowed silence ahead of it.
+    """
+    world = hsr_tool_frame._world
+    measurement = ContactResponseMeasurement(
+        root_link=world.root,
+        tip_link=hsr_tool_frame,
+        direction=Vector3(z=1.0, reference_frame=world.root),
+    )
+    surface = touch_surface(
+        hsr_tool_frame,
+        depth_below_hand=-0.01,
+        beside=[measurement, EndMotion.when_true(measurement)],
+        window=None,
+    )
+    surface.touch(seconds=0.5)
+
+    measurement.on_reset()
+
+    assert (
+        measurement._requested,
+        measurement._forces,
+        measurement._commanded,
+        measurement._measured_force.sensor_watch.silent_ticks,
+    ) == ([], [], [], 0)
+
+
 @pytest.mark.parametrize("sensor_delay_ticks", [0, 2])
 def test_measuring_the_contact_response_finds_the_surface_and_the_sensor(
     hsr_tool_frame: Body, sensor_delay_ticks: int
 ) -> None:
     """
-    Moving the hand back and forth against a surface that pushes back with 1000 N/m,
-    in a world that has carried out every command by the next tick, read by a sensor
-    that reports some ticks late, measures that stiffness and a response time of those
-    ticks.
+    Moving the hand back and forth against a surface that pushes back with 1000 N/m, in
+    a world that has carried out every command by the next tick, read by a sensor that
+    reports some ticks late, measures that stiffness and a response time of those ticks.
     """
     world = hsr_tool_frame._world
     measurement = ContactResponseMeasurement(

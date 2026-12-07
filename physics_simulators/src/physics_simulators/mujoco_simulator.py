@@ -1204,8 +1204,9 @@ class MujocoSimulator(BaseSimulator):
         Get the names of all bodies that are in contact with a body by its name.
 
         :param body_name: name of the body to get the contact bodies
-        :param including_children: include all children bodies :return A
-            SimulatorCallbackResult with a set of contact body names as the result
+        :param including_children: include all children bodies
+        :return: A SimulatorCallbackResult with a set of contact body names as the
+            result
         """
         body_id = mujoco.mj_name2id(
             m=self._mj_model, type=mujoco.mjtObj.mjOBJ_BODY, name=body_name
@@ -1231,14 +1232,14 @@ class MujocoSimulator(BaseSimulator):
             self._mj_model.body(contact_body_id).name
             for contact_body_id in contact_body_ids
         }
-        including_children_str = (
+        children_description = (
             f"with its {len(body_ids) - 1} children"
             if including_children
             else "without children"
         )
         return SimulatorCallbackResult(
             type=SimulatorCallbackResult.ResultType.SUCCESS_WITHOUT_EXECUTION,
-            info=f"There are {len(contact_body_names)} contact bodies with body {body_name} {including_children_str}",
+            info=f"There are {len(contact_body_names)} contact bodies with body {body_name} {children_description}",
             result=contact_body_names,
         )
 

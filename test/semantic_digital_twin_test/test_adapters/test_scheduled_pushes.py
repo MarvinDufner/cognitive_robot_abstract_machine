@@ -8,35 +8,11 @@ from __future__ import annotations
 from datetime import timedelta
 
 import numpy as np
-import pytest
 
 from semantic_digital_twin.adapters.sensors.force_torque import Push, ScheduledPushes
-from semantic_digital_twin.robots.hsrb import HSRBArm
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
-from semantic_digital_twin.world import World
 
 # %% a schedule of pushes on the HSR's hand
-
-
-@pytest.fixture
-def hsr_wrist_sensor(hsr_world_copy: World) -> ForceTorqueSensor:
-    """
-    :return: The sensor measuring for the HSR's hand.
-    """
-    arm = hsr_world_copy.get_semantic_annotations_by_type(HSRBArm)[0]
-    return ForceTorqueSensor.measuring_sensor(arm.end_effector.tool_frame)
-
-
-def world_force_read(sensor: ForceTorqueSensor) -> np.ndarray:
-    """
-    :param sensor: A sensor holding a reading.
-    :return: The force of that reading, rotated into the world frame.
-    """
-    world = sensor._world
-    world_R_sensor = world.compute_forward_kinematics_np(world.root, sensor.root)[
-        :3, :3
-    ]
-    return world_R_sensor @ sensor.measured_wrench.force
 
 
 def forces_read_cycle_by_cycle(
@@ -48,8 +24,9 @@ def forces_read_cycle_by_cycle(
     :param cycles: How many cycles of 100 ms to apply the schedule for.
     :return: The force read after each cycle, in the world frame.
     """
+    world = sensor._world
     schedule = ScheduledPushes(
-        world=sensor._world,
+        world=world,
         sensor=sensor,
         pushes=pushes,
         cycle_duration=timedelta(milliseconds=100),
@@ -57,7 +34,10 @@ def forces_read_cycle_by_cycle(
     forces = []
     for _ in range(cycles):
         schedule.apply()
-        forces.append(world_force_read(sensor))
+        world_R_sensor = world.compute_forward_kinematics_np(world.root, sensor.root)[
+            :3, :3
+        ]
+        forces.append(world_R_sensor @ sensor.measured_wrench.force)
     return forces
 
 

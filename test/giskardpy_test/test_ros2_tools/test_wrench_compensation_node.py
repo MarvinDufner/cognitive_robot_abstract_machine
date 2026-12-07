@@ -35,6 +35,7 @@ from semantic_digital_twin.robots.hsrb import (
 )
 from semantic_digital_twin.robots.robot_parts import (
     ForceTorqueSensor,
+    ForceTorqueSensorLoad,
     WrenchCompensation,
 )
 from semantic_digital_twin.robots.tracy import TracyLeftForceTorqueSensor
@@ -90,6 +91,31 @@ def test_a_resting_sensor_reports_no_contact_in_any_pose(
     contact = wrist_compensator.contact_wrench(
         wrist_compensator.load_compensated_residual(
             reading_at_rest(wrist_compensator, gravity_frame_R_sensor),
+            gravity_frame_R_sensor,
+        )
+    )
+
+    np.testing.assert_allclose(contact.force, np.zeros(3), atol=1e-9)
+    np.testing.assert_allclose(contact.torque, np.zeros(3), atol=1e-9)
+
+
+def test_the_weight_of_a_load_off_the_axis_is_removed_in_a_rolled_sensor() -> None:
+    """
+    A 1 kg load 10 cm along the x axis of a sensor rolled a quarter turn about x, so
+    that its -y axis points down, weighs 9.81 N along -y and turns it by 0.981 N m about
+    -z; that reading leaves no contact.
+    """
+    compensator = WrenchGravityCompensator(
+        load=ForceTorqueSensorLoad(mass=1.0, first_moment=np.array([0.1, 0.0, 0.0])),
+        gravity=9.81,
+    )
+    gravity_frame_R_sensor = rotated_about_x(np.pi / 2)
+
+    contact = compensator.contact_wrench(
+        compensator.load_compensated_residual(
+            Wrench(
+                force=np.array([0.0, -9.81, 0.0]), torque=np.array([0.0, 0.0, -0.981])
+            ),
             gravity_frame_R_sensor,
         )
     )
@@ -296,6 +322,10 @@ class SensorCompensatedOntoItsOwnTopic(HSRBWristForceTorqueSensor):
 
     @classproperty
     def compensation(cls) -> WrenchCompensation:
+        """
+        Differs from :attr:`HSRBWristForceTorqueSensor.compensation` in reading the
+        topic it would publish onto.
+        """
         return WrenchCompensation(
             uncompensated_topic_name=cls.topic_name,
             gravity_frame=HSRBFrame.BASE_FOOTPRINT,
@@ -320,11 +350,18 @@ class TransformsAtOneRotation:
     """
 
     def can_transform(self, target: str, source: str, time: object) -> bool:
+        """
+        :return: Whether any transform is available, whichever frames are asked for.
+        """
         return self.available
 
     def lookup_transform(
         self, target: str, source: str, time: object
     ) -> TransformStamped:
+        """
+        :return: The transform at :attr:`gravity_frame_R_sensor`, whichever frames are
+            asked for.
+        """
         quaternion = Quaternion.from_rotation_matrix(
             RotationMatrix(data=self.gravity_frame_R_sensor)
         ).to_np()
@@ -346,6 +383,9 @@ class RecordingPublisher:
     """
 
     def publish(self, message: WrenchStamped) -> None:
+        """
+        Keep ``message`` instead of sending it.
+        """
         self.published.append(message)
 
 
@@ -372,7 +412,7 @@ def compensation_node(rclpy_node: Node) -> Iterator[WrenchCompensationNode]:
         recording.
     """
     node = WrenchCompensationNode(
-        sensor=HSRBWristForceTorqueSensor,
+        sensor_type=HSRBWristForceTorqueSensor,
         node_name="wrench_compensation_under_test",
         estimator=BiasEstimator(required_samples=3),
         retare_timeout=5.0,
@@ -388,7 +428,7 @@ def test_a_sensor_whose_driver_compensates_it_gets_no_node(rclpy_node: Node) -> 
     A sensor that declares no compensation cannot be compensated.
     """
     with pytest.raises(SensorNeedsNoCompensationError):
-        WrenchCompensationNode(sensor=TracyLeftForceTorqueSensor)
+        WrenchCompensationNode(sensor_type=TracyLeftForceTorqueSensor)
 
 
 def test_a_node_never_publishes_onto_the_topic_it_reads(rclpy_node: Node) -> None:
@@ -396,7 +436,7 @@ def test_a_node_never_publishes_onto_the_topic_it_reads(rclpy_node: Node) -> Non
     A compensation whose output is its input is refused.
     """
     with pytest.raises(CompensationFeedsItselfError):
-        WrenchCompensationNode(sensor=SensorCompensatedOntoItsOwnTopic)
+        WrenchCompensationNode(sensor_type=SensorCompensatedOntoItsOwnTopic)
 
 
 def test_the_node_publishes_the_contact_of_each_reading(

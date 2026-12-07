@@ -10,9 +10,9 @@ import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import cached_property
 
 import numpy as np
-from cramph.context import ContextExtension
 from cramph.data_types import ObservationStateValues
 from cramph.node import SucceedsOnObservingTrue
 from krrood.ormatic.utils import classproperty
@@ -25,18 +25,18 @@ from krrood_spatial_math.spatial_types import Vector3
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
 )
+from semantic_digital_twin.world_description.world_state import WorldState
 
-from giskardpy.motion_statechart.context import MotionControlContext
-from giskardpy.motion_statechart.exceptions import (
+from giskardpy.motion_statechart.tasks.exceptions import (
     ContactLostDuringMeasurementError,
+    NoContactResponseFitError,
     TooShortResponseMeasurementError,
+    ZeroDirectionError,
 )
-from giskardpy.motion_statechart.graph_node import (
-    MotionNodeArtifacts,
-    MotionStatechartNode,
-)
+from giskardpy.motion_statechart.graph_node import MotionNodeArtifacts
 from giskardpy.motion_statechart.tasks.admittance_tasks import (
     CommandedVelocityAlongDirection,
+    ControlTimeStepNode,
     ForceAlongDirection,
 )
 from giskardpy.motion_statechart.weights import DefaultWeights, VelocityScale
@@ -49,8 +49,8 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class MotionResponse:
     """
-    How a tool follows a velocity it is asked for along one direction: it starts after
-    a dead time and then approaches the velocity as a first-order lag.
+    How a tool follows a velocity it is asked for along one direction: it starts after a
+    dead time and then approaches the velocity as a first-order lag.
     """
 
     dead_time: timedelta
@@ -70,6 +70,14 @@ class MotionResponse:
             and the time constant together.
         """
         return self.dead_time + self.time_constant
+
+    @classproperty
+    def smallest_share(cls) -> float:
+        """
+        The smallest share of the gap to the velocity asked for that the fit lets the
+        tool close per tick, which keeps the time constant finite.
+        """
+        return 1e-6
 
     @classmethod
     def from_velocities(
@@ -92,10 +100,11 @@ class MotionResponse:
             the longest dead time considered.
         """
         ticks = len(requested)
+        steps = ticks - 1
         maximum_dead_ticks = round(maximum_dead_time / control_time_step)
-        if ticks <= maximum_dead_ticks + 1:
+        if steps <= maximum_dead_ticks:
             raise TooShortResponseMeasurementError(
-                ticks=ticks, maximum_dead_time=maximum_dead_time
+                ticks=ticks, longest_delay=maximum_dead_time
             )
         fits = []
         for dead_ticks in range(maximum_dead_ticks + 1):
@@ -103,7 +112,13 @@ class MotionResponse:
             gap = delayed[1:] - measured[:-1]
             step = measured[1:] - measured[:-1]
             # The share of the gap the velocity closes per tick, by least squares.
-            share = float(np.clip(gap @ step / max(gap @ gap, 1e-12), 1e-6, 1.0))
+            share = float(
+                np.clip(
+                    gap @ step / max(gap @ gap, np.finfo(float).tiny),
+                    cls.smallest_share,
+                    1.0,
+                )
+            )
             simulated = np.empty(ticks)
             simulated[0] = measured[0]
             for tick in range(1, ticks):
@@ -125,10 +140,6 @@ class ContactResponse:
     How the force a force/torque sensor reports follows the motion commanded to a tool
     pressed against a surface: as the force of a spring and a damper in parallel,
     reported :attr:`response_time` after the motion was commanded.
-
-    .. note:: Follows the commanded motion rather than the measured one, because a
-        position servo pressing against a surface keeps pushing towards where it was
-        commanded to, past where the surface holds the joint.
     """
 
     response_time: timedelta
@@ -147,6 +158,22 @@ class ContactResponse:
     """
     Force per m/s of commanded motion into the surface, in N s/m.
     """
+
+    @classproperty
+    def fitted_coefficients(cls) -> int:
+        """
+        How many coefficients the fit determines: the force at rest, the stiffness and
+        the damping.
+        """
+        return 3
+
+    @classproperty
+    def damping_tolerance(cls) -> float:
+        """
+        How far below zero a fitted damping may lie and still count as none, as a share
+        of the fitted stiffness times a tick.
+        """
+        return 0.01
 
     @classmethod
     def from_recording(
@@ -167,18 +194,20 @@ class ContactResponse:
         :param control_time_step: How long one tick lasts.
         :param maximum_response_time: The longest response time considered.
         :return: The response that fits best.
-        :raises TooShortResponseMeasurementError: If the recording is not longer than
-            the longest response time considered.
+        :raises TooShortResponseMeasurementError: If the recording, beyond the longest
+            response time considered, holds no more ticks than the fit has coefficients.
+        :raises NoContactResponseFitError: If every response time considered needs a
+            negative damping.
         """
         step = control_time_step.total_seconds()
         positions = np.cumsum(commanded) * step
         ticks = len(forces)
         maximum_ticks = round(maximum_response_time / control_time_step)
-        if ticks <= maximum_ticks + 3:
-            raise TooShortResponseMeasurementError(
-                ticks=ticks, maximum_dead_time=maximum_response_time
-            )
         reported = forces[maximum_ticks:]
+        if len(reported) <= cls.fitted_coefficients:
+            raise TooShortResponseMeasurementError(
+                ticks=ticks, longest_delay=maximum_response_time
+            )
         fits = []
         for response_ticks in range(maximum_ticks + 1):
             earlier = slice(maximum_ticks - response_ticks, ticks - response_ticks)
@@ -188,10 +217,12 @@ class ContactResponse:
             coefficients, *_ = np.linalg.lstsq(states, reported, rcond=None)
             # A damping of minus the stiffness times a tick shifts the spring's force by
             # a tick, standing in for a response one tick quicker; no contact does that.
-            if coefficients[2] > 0.01 * abs(coefficients[1]) * step:
+            if coefficients[2] > cls.damping_tolerance * abs(coefficients[1]) * step:
                 continue
             error = float(np.mean((states @ coefficients - reported) ** 2))
             fits.append((error, response_ticks, coefficients))
+        if not fits:
+            raise NoContactResponseFitError()
         _, response_ticks, (_, position_slope, velocity_slope) = min(
             fits, key=lambda fit: fit[0]
         )
@@ -207,10 +238,10 @@ class ContactResponse:
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class ResponseMeasurement(SucceedsOnObservingTrue, MotionStatechartNode, ABC):
+class ResponseMeasurement(SucceedsOnObservingTrue, ControlTimeStepNode, ABC):
     """
-    Moves :attr:`tip_link` back and forth along :attr:`direction`, reversing every
-    half :attr:`reversal_period`, records how the tip moves, and succeeds once it has
+    Moves :attr:`tip_link` back and forth along :attr:`direction`, reversing every half
+    :attr:`reversal_period`, records how the tip responds, and succeeds once it has
     measured for :attr:`duration`.
     """
 
@@ -226,8 +257,10 @@ class ResponseMeasurement(SucceedsOnObservingTrue, MotionStatechartNode, ABC):
 
     direction: Vector3
     """
-    Unit direction the tip moves along, in the frame it names, or in :attr:`root_link`
-    where it names none.
+    Direction the tip moves along, in the frame it names as that frame stands when the
+    measurement is set up, or in :attr:`root_link` where it names none.
+
+    Its length does not matter.
     """
 
     speed: float = 0.02
@@ -256,85 +289,29 @@ class ResponseMeasurement(SucceedsOnObservingTrue, MotionStatechartNode, ABC):
     tick.
     """
 
-    _compiled_position: CompiledFunction | None = field(init=False, default=None)
-    """
-    The tip's position along :attr:`direction`, as the robot stands, compiled.
-    """
-
     _requested: list[float] = field(init=False, default_factory=list)
     """
     The velocity asked for at every tick so far, in m/s.
     """
 
-    _positions: list[float] = field(init=False, default_factory=list)
-    """
-    The tip's position along :attr:`direction` at every tick so far, in m.
-    """
-
-    _commanded_velocity: CommandedVelocityAlongDirection | None = field(
-        init=False, default=None
-    )
-    """
-    The velocity along :attr:`direction` the controller last commanded the tip.
-    """
-
-    _commanded: list[float] = field(init=False, default_factory=list)
-    """
-    The velocity along :attr:`direction` the controller commanded the tip during the
-    tick before every tick so far, in m/s.
-    """
-
-    @classproperty
-    def required_context_extensions(cls) -> tuple[type[ContextExtension], ...]:
-        """
-        Needs the controller's configuration as well, for the length of a tick.
-        """
-        return super().required_context_extensions + (MotionControlContext,)
-
-    @property
-    def control_time_step(self) -> timedelta:
-        """
-        :return: How long one tick lasts.
-        """
-        return self.context.require_extension(
-            MotionControlContext
-        ).qp_controller_config.control_time_step
-
-    @property
+    @cached_property
     def root_direction(self) -> Vector3:
         """
         :return: :attr:`direction`, of unit length, in :attr:`root_link`.
         """
-        direction = self.direction / self.direction.norm()
-        if self.direction.reference_frame is None:
-            return direction
-        root_R_direction = self.context.world.compose_forward_kinematics_expression(
-            self.root_link, self.direction.reference_frame
-        ).rotation_matrix
-        return root_R_direction @ direction
+        return self.express_direction_in_frame(self.direction, self.root_link)
 
     def set_up(self) -> None:
         """
-        Compile the tip's position along :attr:`direction`.
+        Register the velocity asked for along :attr:`direction`.
+
+        :raises ZeroDirectionError: If :attr:`direction` has no length.
         """
         super().set_up()
+        if float(self.direction.norm()) == 0:
+            raise ZeroDirectionError(node=self, direction=self.direction)
         self._requested_velocity = FloatVariable(name=f"{self.name}/requested_velocity")
         self.context.float_variable_data.register_expression(self._requested_velocity)
-        root_P_tip = self.context.world.compose_forward_kinematics_expression(
-            self.root_link, self.tip_link
-        ).position
-        self._compiled_position = self.root_direction.dot(root_P_tip.vector3).compile(
-            parameters=VariableParameters.from_lists(
-                self.context.world.state.position_float_variables
-            ),
-            sparse=False,
-        )
-        self._commanded_velocity = CommandedVelocityAlongDirection.from_tip(
-            node=self,
-            tip=self.tip_link,
-            frame=self.root_link,
-            direction=self.root_direction,
-        )
 
     def build_artifacts(self) -> MotionNodeArtifacts:
         """
@@ -355,33 +332,29 @@ class ResponseMeasurement(SucceedsOnObservingTrue, MotionStatechartNode, ABC):
 
     def on_tick(self) -> ObservationStateValues | None:
         """
-        Record where the tip is and ask for the next velocity, until :attr:`duration`
-        has passed; then work out the response.
+        Record how the tip responds and ask for the next velocity, until
+        :attr:`duration` has passed; then work out the response.
         """
         state = self.context.world.state
-        positions = state.positions
-        self._positions.append(float(self._compiled_position(positions)[0]))
-        self._commanded.append(self._commanded_velocity.latest_velocity(state))
+        self.record(state)
         if len(self._requested) * self.control_time_step >= self.duration:
             self.context.float_variable_data.set_value(self._requested_velocity, 0.0)
             self.conclude()
             return ObservationStateValues.TRUE
-        velocity = self.next_velocity(positions)
+        velocity = self.next_velocity()
         self._requested.append(velocity)
         self.context.float_variable_data.set_value(self._requested_velocity, velocity)
         return None
 
     def on_reset(self) -> None:
         """
-        Forgets what was recorded, see :meth:`~cramph.node.StatechartNode.on_reset`.
+        Forgets the velocities asked for, see
+        :meth:`~cramph.node.StatechartNode.on_reset`.
         """
         self._requested.clear()
-        self._positions.clear()
-        self._commanded.clear()
 
-    def next_velocity(self, positions: np.ndarray) -> float:
+    def next_velocity(self) -> float:
         """
-        :param positions: The world's positions, as the robot stands now.
         :return: The velocity to ask for along :attr:`direction` this tick, in m/s:
             :attr:`speed` forwards for the first half of every
             :attr:`reversal_period`, backwards for the second.
@@ -389,6 +362,14 @@ class ResponseMeasurement(SucceedsOnObservingTrue, MotionStatechartNode, ABC):
         elapsed = len(self._requested) * self.control_time_step
         forward = (elapsed % self.reversal_period) < self.reversal_period / 2
         return self.speed if forward else -self.speed
+
+    @abstractmethod
+    def record(self, state: WorldState) -> None:
+        """
+        Record, once per tick, what the response is fitted to.
+
+        :param state: The world's state, as the robot stands now.
+        """
 
     @abstractmethod
     def conclude(self) -> None:
@@ -411,11 +392,6 @@ class MotionResponseMeasurement(ResponseMeasurement):
         clear of everything.
     """
 
-    reversal_period: timedelta = timedelta(seconds=1)
-    """
-    How long one back-and-forth lasts.
-    """
-
     maximum_dead_time: timedelta = timedelta(milliseconds=300)
     """
     The longest dead time the fit considers.
@@ -425,6 +401,44 @@ class MotionResponseMeasurement(ResponseMeasurement):
     """
     What the measurement found, once it succeeded.
     """
+
+    _compiled_position: CompiledFunction | None = field(init=False, default=None)
+    """
+    The tip's position along :attr:`~ResponseMeasurement.direction`, as the robot
+    stands, compiled.
+    """
+
+    _positions: list[float] = field(init=False, default_factory=list)
+    """
+    The tip's position along the direction at every tick so far, in m.
+    """
+
+    def set_up(self) -> None:
+        """
+        Differs from :meth:`ResponseMeasurement.set_up` in also compiling the tip's
+        position along the direction.
+        """
+        super().set_up()
+        root_P_tip = self.context.world.compose_forward_kinematics_expression(
+            self.root_link, self.tip_link
+        ).position
+        self._compiled_position = self.root_direction.dot(root_P_tip.vector3).compile(
+            parameters=VariableParameters.from_lists(
+                self.context.world.state.position_float_variables
+            ),
+            sparse=False,
+        )
+
+    def on_reset(self) -> None:
+        """
+        Differs from :meth:`ResponseMeasurement.on_reset` in also forgetting the tip's
+        positions.
+        """
+        super().on_reset()
+        self._positions.clear()
+
+    def record(self, state: WorldState) -> None:
+        self._positions.append(float(self._compiled_position(state.positions)[0]))
 
     def conclude(self) -> None:
         # The first half period still carries whatever motion the tool started with.
@@ -501,10 +515,23 @@ class ContactResponseMeasurement(ResponseMeasurement):
     The force along the direction at every tick so far, in N.
     """
 
+    _commanded_velocity: CommandedVelocityAlongDirection | None = field(
+        init=False, default=None
+    )
+    """
+    The velocity along the direction the controller last commanded the tip.
+    """
+
+    _commanded: list[float] = field(init=False, default_factory=list)
+    """
+    The velocity along the direction the controller commanded the tip during the tick
+    before every tick so far, in m/s.
+    """
+
     def set_up(self) -> None:
         """
         Differs from :meth:`ResponseMeasurement.set_up` in also compiling the force
-        measured along the direction.
+        measured and the velocity commanded along the direction.
         """
         super().set_up()
         self._measured_force = ForceAlongDirection.from_tip(
@@ -514,25 +541,34 @@ class ContactResponseMeasurement(ResponseMeasurement):
             direction=self.root_direction,
             maximum_silence=self.maximum_silence,
         )
+        self._commanded_velocity = CommandedVelocityAlongDirection.from_tip(
+            node=self,
+            tip=self.tip_link,
+            frame=self.root_link,
+            direction=self.root_direction,
+        )
 
     def on_reset(self) -> None:
         """
         Differs from :meth:`ResponseMeasurement.on_reset` in also forgetting the forces
-        and restarting to count the sensor's silence.
+        and commanded velocities, and restarting to count the sensor's silence.
         """
         super().on_reset()
         self._forces.clear()
+        self._commanded.clear()
         self._measured_force.sensor_watch.restart()
 
-    def next_velocity(self, positions: np.ndarray) -> float:
+    def record(self, state: WorldState) -> None:
+        self._forces.append(self._measured_force.latest_force(state.positions))
+        self._commanded.append(self._commanded_velocity.latest_velocity(state))
+
+    def next_velocity(self) -> float:
         """
-        Differs from :meth:`ResponseMeasurement.next_velocity` in also drifting
-        towards :attr:`target_force`.
+        Differs from :meth:`ResponseMeasurement.next_velocity` in also drifting towards
+        :attr:`target_force` from the latest force.
         """
-        force = self._measured_force.latest_force(positions)
-        self._forces.append(force)
-        drift = (force - self.target_force) / self.drift_damping
-        return super().next_velocity(positions) + drift
+        drift = (self._forces[-1] - self.target_force) / self.drift_damping
+        return super().next_velocity() + drift
 
     def conclude(self) -> None:
         """
@@ -546,7 +582,7 @@ class ContactResponseMeasurement(ResponseMeasurement):
             raise ContactLostDuringMeasurementError(node=self)
         self.response = ContactResponse.from_recording(
             forces=forces,
-            commanded=np.array(self._commanded[settled : len(self._forces)]),
+            commanded=np.array(self._commanded[settled:]),
             control_time_step=self.control_time_step,
             maximum_response_time=self.maximum_response_time,
         )

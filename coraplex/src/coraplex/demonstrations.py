@@ -15,6 +15,7 @@ from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import timedelta
+from enum import StrEnum
 from functools import partial
 
 import rclpy
@@ -25,6 +26,7 @@ from coraplex.plans.executors import (
     KinematicallySimulatedPlanExecutor,
     PhysicallySimulatedPlanExecutor,
     PlanExecutor,
+    RealRobotPlanExecutor,
     SimulatedPlanExecutor,
 )
 from cramph.visualization import RvizVisualization, WorldVisualization
@@ -39,6 +41,44 @@ from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.specifications.worlds import WorldSpecification
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import FixedConnection
+
+# %% where a demonstration runs
+
+
+class ExecutionChoice(StrEnum):
+    """
+    The values of a demonstration's ``--execution`` switch, each selecting where its
+    plan runs.
+    """
+
+    SIMULATED = "simulated"
+    """
+    Perform the plan in the kinematic simulation of this process.
+    """
+
+    PHYSICALLY_SIMULATED = "physically-simulated"
+    """
+    Perform the plan in a physics simulation of this process.
+    """
+
+    REAL = "real"
+    """
+    Send the plan to the real robot.
+    """
+
+    @property
+    def executor_type(self) -> type[PlanExecutor]:
+        """
+        :return: The executor running the plan for this choice.
+        """
+        match self:
+            case ExecutionChoice.SIMULATED:
+                return KinematicallySimulatedPlanExecutor
+            case ExecutionChoice.PHYSICALLY_SIMULATED:
+                return PhysicallySimulatedPlanExecutor
+            case ExecutionChoice.REAL:
+                return RealRobotPlanExecutor
+
 
 # %% ros session
 
@@ -147,7 +187,8 @@ class RobotDemonstration(ABC):
     A robot demonstration that runs either in simulation or against a real controller.
 
     The scene, the map the robot acts in together with the objects the plan acts on, is
-    built the same way for both kinds of run, by :meth:`build_scene`, and holds no robot.
+    built the same way for both kinds of run, by :meth:`build_scene`, and holds no
+    robot.
 
     A real run takes its world, with the robot in it, from the controller and keeps it
     synchronized, and merges the scene into it unless the controller already holds it,
@@ -180,8 +221,8 @@ class RobotDemonstration(ABC):
 
     hand_guidance: bool = False
     """
-    Whether a person can lead the robot's hands by pushing them while the plan runs,
-    see :attr:`~coraplex.plans.executors.PlanExecutor.hand_guidance`.
+    Whether a person can lead the robot's hands by pushing them while the plan runs, see
+    :attr:`~coraplex.plans.executors.PlanExecutor.hand_guidance`.
     """
 
     event_segmentation: bool = True
@@ -223,8 +264,10 @@ class RobotDemonstration(ABC):
 
     visualization: WorldVisualization | None = None
     """
-    Shows every simulated run of this demonstration. Left ``None``, a simulated run is
-    shown in RViz through :attr:`ros_node`, if there is one; a real run is never shown.
+    Shows every simulated run of this demonstration.
+
+    Left ``None``, a simulated run is shown in RViz through :attr:`ros_node`, if there
+    is one; a real run is never shown.
     """
 
     ros_session: RobotDemonstrationRosSession | None = field(init=False, default=None)
@@ -248,8 +291,9 @@ class RobotDemonstration(ABC):
     @abstractmethod
     def robot_specification(self) -> RobotSpecification:
         """
-        How a simulated run puts :attr:`used_robot` into the scene. A real run takes the
-        robot from the controller instead.
+        How a simulated run puts :attr:`used_robot` into the scene.
+
+        A real run takes the robot from the controller instead.
 
         :return: The robot to put into the scene, with where it starts and how fast its
             drive is.
@@ -277,7 +321,7 @@ class RobotDemonstration(ABC):
         :param world: The scene, which holds no robot yet.
         """
 
-    def populate_scene_with_robot(self, world: World) -> None:
+    def equip_robot(self, world: World) -> None:
         """
         Add what the plan needs once the robot stands in the scene, such as a tool held
         in its hand.
@@ -292,8 +336,8 @@ class RobotDemonstration(ABC):
         """
         Build what the plan's nodes read from their context, at least the
         :class:`~coraplex.plans.context_extensions.RobotAccess` of the robot resolved in
-        ``world``, and the :class:`~coraplex.plans.plan_transformation.PlanRewriting`
-        if the plan is to be rewritten.
+        ``world``, and the :class:`~coraplex.plans.plan_transformation.PlanRewriting` if
+        the plan is to be rewritten.
         """
 
     @abstractmethod
@@ -348,13 +392,13 @@ class RobotDemonstration(ABC):
         """
         Build the world for a simulated run, without contacting a controller: the scene,
         with the robot of :meth:`robot_specification` put into it, populated by
-        :meth:`populate_scene_with_robot`.
+        :meth:`equip_robot`.
 
         :return: A world holding the scene and the robot.
         """
         world = self.build_scene()
         self.robot_specification().spawn(world)
-        self.populate_scene_with_robot(world)
+        self.equip_robot(world)
         return world
 
     def fetch_real_world(self) -> World:
@@ -376,7 +420,7 @@ class RobotDemonstration(ABC):
                 scene,
                 root_connection=FixedConnection(parent=world.root, child=scene.root),
             )
-            self.populate_scene_with_robot(world)
+            self.equip_robot(world)
         return world
 
     def acquire_world(self) -> World:

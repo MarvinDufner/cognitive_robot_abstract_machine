@@ -327,14 +327,12 @@ class CartesianPositionTrajectory(CartesianTask):
         """
         Build motion constraints that pull the tip along the trajectory.
 
-        :return: The artifacts of this task, whose error is the distance still to travel along the trajectory, which only
-            :meth:`on_tick` can compute because it depends on how far along the
-            trajectory the tip already is.
+        :return: The artifacts of this task, whose error is the distance still to travel
+            along the trajectory, which only :meth:`on_tick` can compute because it
+            depends on how far along the trajectory the tip already is.
         """
         artifacts = MotionNodeArtifacts()
         root_P_goal = self.root_T_goal_reference_frame @ self.tracked_point
-
-        # Get current tip position in root frame
         root_P_current = self.context.world.compose_forward_kinematics_expression(
             self.root_link, self.tip_link
         ).position

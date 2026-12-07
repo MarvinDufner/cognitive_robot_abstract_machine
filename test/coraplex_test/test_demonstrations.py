@@ -123,9 +123,9 @@ class RecordingDemonstration(RobotDemonstration):
     Whether :attr:`simulation` was running while the plan ran.
     """
 
-    worlds_populated_with_robot: list[World] = field(default_factory=list)
+    worlds_equipped: list[World] = field(default_factory=list)
     """
-    The worlds :meth:`populate_scene_with_robot` was called with, in order.
+    The worlds :meth:`equip_robot` was called with, in order.
     """
 
     executor_extensions: list[ExecutorExtension] = field(default_factory=list)
@@ -150,11 +150,11 @@ class RecordingDemonstration(RobotDemonstration):
     def populate_scene(self, world: World) -> None:
         self.populated_scene_roots.append(world.root.id)
 
-    def populate_scene_with_robot(self, world: World) -> None:
+    def equip_robot(self, world: World) -> None:
         """
-        Records the world, see :meth:`RobotDemonstration.populate_scene_with_robot`.
+        Records the world, see :meth:`RobotDemonstration.equip_robot`.
         """
-        self.worlds_populated_with_robot.append(world)
+        self.worlds_equipped.append(world)
 
     def build_context_extensions(self, world: World) -> list[ContextExtension]:
         return robot_extensions(world.get_semantic_annotations_by_type(MinimalRobot)[0])
@@ -241,7 +241,7 @@ def test_a_simulated_run_populates_the_scene_with_the_robot_in_it() -> None:
 
     world = demonstration.build_simulated_world()
 
-    assert demonstration.worlds_populated_with_robot == [world]
+    assert demonstration.worlds_equipped == [world]
 
 
 # %% scene population
@@ -278,7 +278,7 @@ def test_real_run_merges_the_scene_into_a_world_that_does_not_have_it(
     assert cylinder_bot_world.root is controller_root
     assert scene_root.parent_connection.parent is controller_root
     assert demonstration.robot.spawned_into == []
-    assert demonstration.worlds_populated_with_robot == [cylinder_bot_world]
+    assert demonstration.worlds_equipped == [cylinder_bot_world]
 
 
 def test_real_run_does_not_merge_the_scene_into_a_world_that_has_it(
@@ -302,7 +302,7 @@ def test_real_run_does_not_merge_the_scene_into_a_world_that_has_it(
         demonstration.tear_down()
 
     assert demonstration.populated_scene_roots == []
-    assert demonstration.worlds_populated_with_robot == []
+    assert demonstration.worlds_equipped == []
     assert len(cylinder_bot_world.kinematic_structure_entities) == bodies_before
 
 
@@ -325,6 +325,25 @@ def test_plan_runs_in_the_demonstrations_execution_environment(cylinder_bot_worl
 
     assert type(demonstration.observed_executor) is KinematicallySimulatedPlanExecutor
     assert demonstration.observed_executor.collision_avoidance is True
+
+
+def test_a_demonstration_hands_its_hand_guidance_to_the_executor(
+    cylinder_bot_world: World,
+) -> None:
+    """
+    A demonstration that lets its robot's hands be led runs its plan with an executor
+    that leads them.
+    """
+    demonstration = RecordingDemonstration(
+        world=cylinder_bot_world,
+        used_robot=MinimalRobot,
+        executor_type=KinematicallySimulatedPlanExecutor,
+        hand_guidance=True,
+    )
+
+    demonstration.run()
+
+    assert demonstration.observed_executor.hand_guidance is True
 
 
 def test_the_executor_carries_the_extensions_a_demonstration_builds(

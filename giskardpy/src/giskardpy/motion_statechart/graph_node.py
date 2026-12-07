@@ -35,6 +35,9 @@ from cramph.node import NodeArtifacts, StatechartNode, EndStatechart
 
 if TYPE_CHECKING:
     from cramph.statechart import Statechart
+    from semantic_digital_twin.world_description.world_entity import (
+        KinematicStructureEntity,
+    )
 
 
 @dataclass
@@ -190,6 +193,23 @@ class MotionStatechartNode(StatechartNode):
         :return: The error signal produced during build, if any.
         """
         return self.artifacts.error
+
+    def express_direction_in_frame(
+        self, direction: Vector3, frame: KinematicStructureEntity
+    ) -> Vector3:
+        """
+        :param direction: A direction in the frame it names, or in ``frame`` where it
+            names none.
+        :param frame: The frame to express it in.
+        :return: ``direction``, of unit length, in ``frame``, as the world stands now.
+        """
+        if direction.reference_frame is not None:
+            direction = self.context.world.transform(direction, frame)
+        frame_V_direction = direction.to_np()[:3].flatten()
+        return Vector3(
+            *(frame_V_direction / np.linalg.norm(frame_V_direction)),
+            reference_frame=frame,
+        )
 
 
 def velocity_convergence_expression(

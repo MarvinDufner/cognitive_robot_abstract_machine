@@ -162,6 +162,10 @@ class QuaternionToSemDTConverter(
 class UnstampedQuaternionToSemDTConverter(
     Ros2ToSemDTConverter[geometry_msgs.Quaternion, Quaternion]
 ):
+    """
+    Converts a ROS 2 quaternion without a header into a quaternion that names no frame.
+    """
+
     @classmethod
     def convert(
         cls, data: geometry_msgs.Quaternion, world: World | None = None
@@ -177,6 +181,10 @@ class UnstampedQuaternionToSemDTConverter(
 class WrenchStampedToSemDTConverter(
     Ros2ToSemDTConverter[geometry_msgs.WrenchStamped, Wrench]
 ):
+    """
+    Converts a stamped ROS 2 wrench into a wrench, in the frame the message names.
+    """
+
     @classmethod
     def convert(
         cls, data: geometry_msgs.WrenchStamped, world: World | None = None

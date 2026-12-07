@@ -68,3 +68,13 @@ def test_a_tool_without_a_face_has_no_span(scale: Scale | None) -> None:
 
     with pytest.raises(ToolWithoutFootprintError):
         sponge.contact_face_span
+
+
+def test_a_tool_without_a_shape_has_no_contact_face() -> None:
+    """
+    A tool without a collision shape has no face to meet a surface with.
+    """
+    sponge = sponge_of_scale(None)
+
+    with pytest.raises(ToolWithoutFootprintError):
+        sponge.contact_face_distance

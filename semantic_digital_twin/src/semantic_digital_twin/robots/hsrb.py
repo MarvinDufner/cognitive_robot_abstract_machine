@@ -710,7 +710,7 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
 
     @classmethod
     def _get_root_body_name(cls) -> str:
-        return "base_footprint"
+        return HSRBFrame.BASE_FOOTPRINT
 
     def _setup_collision_rules(self):
         srdf_path = os.path.join(

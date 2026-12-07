@@ -71,7 +71,7 @@ from semantic_digital_twin.exceptions import ParsingError
 from semantic_digital_twin.predefined_maps.apartment_environment import (
     ApartmentEnvironment,
 )
-from semantic_digital_twin.robots.robot_parts import AbstractRobot
+from semantic_digital_twin.robots.robot_parts import AbstractRobot, ForceTorqueSensor
 from semantic_digital_twin.robots.hsrb import HSRB, HSRBArm
 from semantic_digital_twin.robots.minimal_robot import MinimalRobot
 from semantic_digital_twin.robots.pr2 import PR2
@@ -583,6 +583,15 @@ def hsr_tool_frame(hsr_world_copy: World) -> Body:
     """
     arm = hsr_world_copy.get_semantic_annotations_by_type(HSRBArm)[0]
     return arm.end_effector.tool_frame
+
+
+@pytest.fixture
+def hsr_wrist_sensor(hsr_tool_frame: Body) -> ForceTorqueSensor:
+    """
+    :return: The sensor measuring for the tool frame of the HSR's hand, in
+        :func:`hsr_world_copy`.
+    """
+    return ForceTorqueSensor.measuring_sensor(hsr_tool_frame)
 
 
 @pytest.fixture(scope="session")

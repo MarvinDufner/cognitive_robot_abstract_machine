@@ -3,10 +3,12 @@ Tests of the actions that move a tool along a path over what it works on.
 """
 
 from dataclasses import dataclass
+from datetime import timedelta
 
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
+from typing_extensions import Any
 
 from coraplex.datastructures.enums import (
     CuttingTechnique,
@@ -14,11 +16,15 @@ from coraplex.datastructures.enums import (
     ToolPathSegmentKind,
     WipingTechnique,
 )
-from coraplex.exceptions import ConflictingForceControl, WipingTargetMissing
+from coraplex.exceptions import WipingTargetMissing
+from coraplex.plans.executors import KinematicallySimulatedPlanExecutor
 from coraplex.plans.failures import MotionMadeNoProgress
 from coraplex.robot_plans.actions.base import ParallelAction
 from coraplex.robot_plans.actions.core.navigation import NavigateAction
-from coraplex.robot_plans.actions.composite.exceptions import SurfaceMissed
+from coraplex.robot_plans.actions.composite.exceptions import (
+    ConflictingForceControl,
+    SurfaceMissed,
+)
 from coraplex.robot_plans.actions.composite.tool_paths import ToolPath
 from coraplex.robot_plans.actions.composite.tool_based import (
     CuttingAction,
@@ -29,6 +35,7 @@ from coraplex.robot_plans.actions.composite.tool_based import (
     PouringAction,
     WipingAction,
 )
+from giskardpy.motion_control import WorldStateInputSynchronization
 from giskardpy.motion_statechart.graph_node import ConvergingTask, MotionNodeArtifacts
 from giskardpy.motion_statechart.monitors.cartesian_monitors import PositionReached
 from giskardpy.motion_statechart.tasks.align_planes import AlignPlanes
@@ -50,11 +57,16 @@ from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     HoldPose,
 )
 from cramph.composites import PausedUntilTrue, Sequence
+from cramph.context import ContextExtension
 from cramph.data_types import LifeCycleValues
 from cramph.node import StatechartNode
 import krrood.symbolic_math.symbolic_math as sm
 from krrood.ormatic.data_access_objects.helper import to_dao
+from giskardpy.qp.qp_controller_config import QPControllerConfig
+from semantic_digital_twin.adapters.sensors.force_torque import Push, ScheduledPushes
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
+from semantic_digital_twin.input_synchronization import WorldStateInputs
+from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     PouringCup,
     CuttingKnife,
@@ -85,6 +97,7 @@ from semantic_digital_twin.world import World
 
 from .conftest import expand
 from ..plan_running import (
+    context_of,
     robot_extensions,
     run_plan,
     simulated_executor,
@@ -598,7 +611,9 @@ def test_a_robot_other_than_justin_keeps_its_torso_as_it_is(tool_action_world) -
 
 
 @pytest.fixture
-def hsr_holding_a_sponge(hsr_apartment_context) -> tuple[HSRB, Sponge, list]:
+def hsr_holding_a_sponge(
+    hsr_apartment_context: tuple[World, HSRB, list[ContextExtension]],
+) -> tuple[HSRB, Sponge, list[ContextExtension]]:
     """
     :return: The HSR in the apartment with its hand raised, a sponge fixed in its hand,
         and the context extensions of its plans.
@@ -645,10 +660,61 @@ def test_a_descent_that_never_touches_fails_the_plan(hsr_holding_a_sponge) -> No
         run_plan(descent, extensions)
 
 
+def test_a_descent_that_touches_ends_before_its_goal(hsr_holding_a_sponge) -> None:
+    """
+    A tool whose sensor feels the surface push back while it is lowered stops there,
+    above the goal below the surface, and the plan succeeds.
+    """
+    robot, sponge, extensions = hsr_holding_a_sponge
+    world = robot._world
+    world_T_sponge = world.compute_forward_kinematics_np(world.root, sponge.root)
+    world_T_goal = world_T_sponge @ np.diag([1.0, -1.0, -1.0, 1.0])
+    world_T_goal[2, 3] -= 0.05
+    descent = LowerUntilContactAction(
+        arm=robot.all_arms[0],
+        tool=sponge,
+        goal_pose=Pose(
+            position=Point3(*world_T_goal[:3, 3]),
+            orientation=Quaternion.from_rotation_matrix(
+                RotationMatrix(data=world_T_goal)
+            ),
+            reference_frame=world.root,
+        ),
+    )
+    surface_pushing_back = Push(
+        start=timedelta(milliseconds=300),
+        duration=timedelta(seconds=30),
+        force=np.array([0.0, 0.0, 2.0 * descent.contact_force]),
+    )
+    inputs = WorldStateInputs(world=world)
+    inputs.add_input(
+        ScheduledPushes(
+            world=world,
+            sensor=ForceTorqueSensor.measuring_sensor(sponge.root),
+            pushes=[surface_pushing_back],
+            cycle_duration=QPControllerConfig.create_with_fast_simulation_defaults().control_time_step,
+        )
+    )
+
+    executor = KinematicallySimulatedPlanExecutor(
+        context_of(extensions),
+        extensions=[WorldStateInputSynchronization(inputs=inputs)],
+    )
+    executor.compile(statechart_of(executor, descent))
+    executor.execute()
+
+    sponge_height = world.compute_forward_kinematics_np(world.root, sponge.root)[2, 3]
+    assert descent.life_cycle_state == LifeCycleValues.SUCCEEDED
+    assert sponge_height > world_T_goal[2, 3] + descent.position_threshold
+
+
 # %% the paths a wipe around a target pose takes
 
 
-def wipe_around_a_target_pose(tool_action_world, **arguments) -> WipingAction:
+def wipe_around_a_target_pose(
+    tool_action_world: tuple[World, PR2, list[ContextExtension], Body, Body],
+    **arguments: Any,
+) -> WipingAction:
     """
     :param tool_action_world: The PR2 world with a tool body in it.
     :param arguments: Further fields of the wipe.
@@ -743,6 +809,43 @@ def test_a_spread_lays_its_lanes_at_most_a_tool_apart(tool_action_world) -> None
     assert np.ptp(points[:, 1]) == pytest.approx(wipe.patch_width - span)
     assert np.max(np.abs(points[:, 0])) <= 0.5 * (wipe.patch_length - span) + 1e-12
     assert np.max(np.diff(lanes)) <= span
+
+
+def test_a_target_pose_given_in_another_frame_is_wiped_where_it_lies(
+    tool_action_world,
+) -> None:
+    """
+    A pressing wipe around a pose given relative to the container follows the same
+    waypoints as around the same pose given in the world.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    press = Press(force=Vector3(z=10.0))
+    in_world = wipe_around_a_target_pose(tool_action_world, press=press)
+    container_T_target = (
+        np.linalg.inv(world.compute_forward_kinematics_np(world.root, container))
+        @ in_world.target_pose.to_np()
+    )
+    in_container = WipingAction(
+        arm=robot.right_arm,
+        tool=Sponge(root=tool_body),
+        target_pose=Pose(
+            position=Point3(*container_T_target[:3, 3]),
+            orientation=Quaternion.from_rotation_matrix(
+                RotationMatrix(data=container_T_target)
+            ),
+            reference_frame=container,
+        ),
+        press=press,
+    )
+
+    expand(in_world, extensions)
+    expand(in_container, extensions)
+
+    np.testing.assert_allclose(
+        [point.to_np() for point in in_container._waypoints],
+        [point.to_np() for point in in_world._waypoints],
+        atol=1e-9,
+    )
 
 
 # %% what a tool motion runs alongside its path
@@ -920,23 +1023,45 @@ def test_a_tool_motion_response_is_measured_along_the_surface_normal(
         surface_pose.to_np()[:3, 2],
         atol=1e-12,
     )
-    assert _alignments_of(action)
+    np.testing.assert_allclose(
+        [alignment.goal_normal.to_np() for alignment in _alignments_of(action)],
+        [pair.goal_normal.to_np() for pair in action.tool.tool_alignment(surface_pose)],
+    )
+
+
+def test_a_surface_pose_without_a_frame_is_left_without_one(tool_action_world) -> None:
+    """
+    A surface pose that names no frame lies in the world's root, and the action leaves
+    the pose it is given as it was.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    surface_pose = Pose.from_xyz_rpy(x=2.4, y=2.2, z=1.0, roll=np.pi / 2)
+    action = MeasureMotionResponseAction(
+        arm=robot.right_arm, tool=Sponge(root=tool_body), surface_pose=surface_pose
+    )
+
+    expand(action, extensions)
+
+    np.testing.assert_allclose(
+        action.measurement.direction.to_np()[:3].flatten(),
+        surface_pose.to_np()[:3, 2],
+        atol=1e-12,
+    )
+    assert surface_pose.reference_frame is None
 
 
 def test_a_tool_contact_response_is_measured_at_its_target_force(
     tool_action_world,
 ) -> None:
     """
-    A contact response is measured holding the tool against the surface with the
-    force the action is given.
+    A contact response is measured holding the tool against the surface with the force
+    the action is given.
     """
     world, robot, extensions, container, tool_body = tool_action_world
     action = MeasureContactResponseAction(
         arm=robot.right_arm,
         tool=Sponge(root=tool_body),
-        surface_pose=Pose.from_xyz_rpy(
-            x=2.4, y=2.2, z=1.0, reference_frame=world.root
-        ),
+        surface_pose=Pose.from_xyz_rpy(x=2.4, y=2.2, z=1.0, reference_frame=world.root),
         target_force=7.0,
     )
 

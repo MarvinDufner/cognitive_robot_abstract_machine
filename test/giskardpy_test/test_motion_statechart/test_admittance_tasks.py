@@ -17,7 +17,7 @@ from cramph.executor import StatechartExecutor
 from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.context import MotionControlContext
-from giskardpy.motion_statechart.exceptions import (
+from giskardpy.motion_statechart.tasks.exceptions import (
     NegativeAdmittanceParameterError,
     NonPositiveContactSettlingTimeError,
     NonPositiveVirtualMassError,
@@ -231,10 +231,10 @@ def test_the_compiled_step_matches_the_dynamics_it_stands_for(
     sensor = admittance.sensor
     world = admittance.context.world
     time_step = admittance.control_time_step
-    m = mass.to_np()[:3].flatten()
-    d = damping.to_np()[:3].flatten()
-    k = stiffness.to_np()[:3].flatten()
-    f_desired = pressed_force.to_np()[:3].flatten()
+    mass_values = mass.to_np()[:3].flatten()
+    damping_values = damping.to_np()[:3].flatten()
+    stiffness_values = stiffness.to_np()[:3].flatten()
+    pressed_force_values = pressed_force.to_np()[:3].flatten()
     travel = maximum_offset.to_np()[:3].flatten()
     generator = np.random.default_rng(0)
     touching = []
@@ -258,17 +258,22 @@ def test_the_compiled_step_matches_the_dynamics_it_stands_for(
 
         measured_force = admittance.goal_R_sensor @ wrench[:3]
         next_rate = (
-            m * offset_rate
-            + (measured_force - f_desired - k * (offset - contact_offset)) * time_step
-        ) / (m + d * time_step + k * time_step**2)
+            mass_values * offset_rate
+            + (
+                measured_force
+                - pressed_force_values
+                - stiffness_values * (offset - contact_offset)
+            )
+            * time_step
+        ) / (mass_values + damping_values * time_step + stiffness_values * time_step**2)
         next_offset = np.clip(
             offset + next_rate * time_step,
             contact_offset - travel,
             contact_offset + travel,
         )
         touching.append(
-            measured_force @ f_desired
-            > sensor.contact_threshold * np.linalg.norm(f_desired)
+            measured_force @ pressed_force_values
+            > sensor.contact_threshold * np.linalg.norm(pressed_force_values)
         )
         settled = contact_offset + time_step / contact_settling_time * (
             next_offset - contact_offset

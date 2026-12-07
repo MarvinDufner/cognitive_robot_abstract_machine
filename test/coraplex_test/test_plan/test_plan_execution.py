@@ -54,6 +54,7 @@ from semantic_digital_twin.input_synchronization import WorldStateInputs
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.datastructures.definitions import TorsoState
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
+from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.robots.pr2 import PR2Joint
 from semantic_digital_twin.robots.stretch import Stretch
 from semantic_digital_twin.robots.tiago import Tiago
@@ -341,7 +342,7 @@ def test_a_plan_that_violates_collision_avoidance_fails_as_a_plan_failure(
 # %% leading a hand while a plan runs
 
 
-def reach_in_front(world: World, robot) -> MoveManipulatorAction:
+def reach_in_front(world: World, robot: HSRB) -> MoveManipulatorAction:
     """
     :param world: The world the robot stands in.
     :param robot: The robot reaching.

@@ -171,25 +171,6 @@ class MissingWaypoints(DataclassException):
 
 
 @dataclass
-class ConflictingForceControl(DataclassException):
-    """
-    Raised when a tool action is asked both to press with an admittance and to hold a
-    normal force, two ways of controlling the same contact force.
-    """
-
-    instance: Action
-    """
-    The tool action given both.
-    """
-
-    def error_message(self) -> str:
-        return f"{self.instance} was given both a press and a normal force."
-
-    def suggest_correction(self) -> str:
-        return "Give either a press or a normal force, not both."
-
-
-@dataclass
 class WipingTargetMissing(DataclassException):
     """
     Raised when a wiping action is created without a surface to wipe.

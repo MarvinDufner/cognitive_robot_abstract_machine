@@ -109,6 +109,22 @@ def test_the_threshold_defaults_to_the_sensors_own(hsr_tool_frame: Body) -> None
     assert under_test.monitor.contact_threshold == under_test.sensor.contact_threshold
 
 
+def test_a_threshold_of_its_own_overrides_the_sensors(hsr_tool_frame: Body) -> None:
+    """
+    A force above the sensor's contact threshold but below the monitor's own is no
+    contact.
+    """
+    sensor_threshold = ForceTorqueSensor.measuring_sensor(
+        hsr_tool_frame
+    ).contact_threshold
+    under_test = build_monitor(hsr_tool_frame, threshold=3.0 * sensor_threshold)
+    between = np.array([0.0, 0.0, -2.0 * sensor_threshold])
+
+    observed = under_test.push(between, under_test.monitor.confirming_readings)
+
+    assert observed is ObservationStateValues.FALSE
+
+
 def test_an_unread_sensor_is_not_yet_out_of_contact(hsr_tool_frame: Body) -> None:
     """
     Before the first reading the observation is unknown.

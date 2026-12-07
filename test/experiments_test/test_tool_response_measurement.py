@@ -1,65 +1,115 @@
 """
-Tests of measuring how a robot's wiping tool responds: what the measurement reports,
-and that it reports nothing it did not measure.
+Tests of measuring how a robot's wiping tool responds: the plan the measurement runs,
+what it reports, and that it reports nothing it did not measure.
 """
 
 from __future__ import annotations
 
-from datetime import timedelta
-
+import numpy as np
 import pytest
 
+from coraplex.plans.executors import PhysicallySimulatedPlanExecutor
+from coraplex.robot_plans.actions.composite.tool_based import (
+    LowerUntilContactAction,
+    MeasureContactResponseAction,
+    MeasureMotionResponseAction,
+)
+from coraplex.robot_plans.actions.core.navigation import NavigateAction
+from coraplex.robot_plans.actions.core.robot_body import (
+    MoveManipulatorAction,
+    ParkArmsAction,
+)
+from cramph.context import StatechartContext
+from cramph.node import StatechartNode
 from experiments.tool_response.exceptions import ResponseNotMeasuredHereError
 from experiments.tool_response.measurement import (
-    TracyToolResponseMeasurement,
+    HSRBToolResponseMeasurement,
     ToolResponse,
+    ToolResponseMeasurement,
+    TracyToolResponseMeasurement,
 )
-from giskardpy.motion_statechart.tasks.response_tasks import (
-    ContactResponse,
-    MotionResponse,
-)
+from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.robots.tracy import Tracy
+
+from ..pytest_environment import runs_in_continuous_integration
+
+# %% the plan the measurement runs
+
+
+def measurement_steps(measurement: ToolResponseMeasurement) -> list[StatechartNode]:
+    """
+    :param measurement: The measurement whose plan is built.
+    :return: The plan's steps in the order they run.
+    """
+    world = measurement.build_simulated_world()
+    context = StatechartContext.with_extensions(
+        world, measurement.build_context_extensions(world)
+    )
+    return measurement.build_statechart(context).nodes[0].nodes
+
+
+@pytest.mark.parametrize(
+    "measurement, preparation_type",
+    [
+        (TracyToolResponseMeasurement(used_robot=Tracy, headless=True), ParkArmsAction),
+        (HSRBToolResponseMeasurement(used_robot=HSRB, headless=True), NavigateAction),
+    ],
+)
+def test_the_contact_is_measured_on_the_surface_and_the_motion_clear_of_it(
+    measurement: ToolResponseMeasurement, preparation_type: type[StatechartNode]
+) -> None:
+    """
+    After bringing the tool to the patch the measurement sets it down, measures the
+    contact there, lifts the tool clear of the surface and then measures its motion.
+    """
+    steps = measurement_steps(measurement)
+
+    assert isinstance(steps[0], preparation_type)
+    assert [type(step) for step in steps[-4:]] == [
+        LowerUntilContactAction,
+        MeasureContactResponseAction,
+        MoveManipulatorAction,
+        MeasureMotionResponseAction,
+    ]
+
+
+def test_the_tool_is_lifted_by_the_clearance_away_from_the_surface() -> None:
+    """
+    Between the two measurements the tool moves back along its own z axis, which points
+    into the surface, by the clearance.
+    """
+    measurement = TracyToolResponseMeasurement(used_robot=Tracy, headless=True)
+
+    lift = measurement_steps(measurement)[-2]
+
+    np.testing.assert_allclose(
+        lift.target_pose.to_np()[:3, 3], [0.0, 0.0, -measurement.clearance]
+    )
+    assert lift.target_pose.reference_frame is lift.end_effector.tool_frame
+
 
 # %% what is reported
 
 
-@pytest.fixture
-def tool_response() -> ToolResponse:
+@pytest.mark.skipif(
+    not runs_in_continuous_integration(), reason="MuJoCo tests only run in CI"
+)
+def test_a_simulated_measurement_reports_the_response_it_found() -> None:
     """
-    :return: A tool that follows a motion within 30 ms and reports the force it causes
-        80 ms after the motion was commanded.
+    A measurement run in the physics simulation reports both responses it measured.
     """
-    return ToolResponse(
-        motion=MotionResponse(
-            dead_time=timedelta(milliseconds=10),
-            time_constant=timedelta(milliseconds=20),
-        ),
-        contact=ContactResponse(
-            response_time=timedelta(milliseconds=80),
-            contact_stiffness=1500.0,
-            contact_damping=60.0,
-        ),
+    measurement = TracyToolResponseMeasurement(
+        used_robot=Tracy,
+        executor_type=PhysicallySimulatedPlanExecutor,
+        headless=True,
     )
 
+    measurement.run()
 
-def test_a_force_loop_has_to_tolerate_the_contact_response_time(
-    tool_response: ToolResponse,
-) -> None:
-    """
-    A force loop waits from commanding a motion to reading its force, which is what the
-    contact measurement measured.
-    """
-    assert tool_response.response_time == tool_response.contact.response_time
-
-
-def test_the_sensor_adds_what_the_contact_takes_beyond_the_motion(
-    tool_response: ToolResponse,
-) -> None:
-    """
-    What the contact takes beyond following the motion is what the sensor's path adds.
-    """
-    assert tool_response.sensor_latency == (
-        tool_response.contact.response_time - tool_response.motion.response_time
+    response = measurement.measured_response()
+    assert response == ToolResponse(
+        motion=measurement._motion_measurement.measurement.response,
+        contact=measurement._contact_measurement.measurement.response,
     )
 
 

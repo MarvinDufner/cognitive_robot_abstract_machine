@@ -18,11 +18,12 @@ from cramph.executor import StatechartExecutor
 from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.context import MotionControlContext
-from giskardpy.motion_statechart.exceptions import (
+from giskardpy.motion_statechart.tasks.exceptions import (
     InvertedForceWindowError,
     NonPositiveDampingError,
     SilentForceTorqueSensorError,
     UnboundedForceWindowError,
+    ZeroDirectionError,
 )
 from giskardpy.motion_statechart.graph_node import MotionStatechartNode
 from giskardpy.motion_statechart.tasks.admittance_tasks import (
@@ -252,7 +253,7 @@ def test_unguarded_the_same_motion_presses_as_deep_as_it_is_aimed(
 def test_a_cap_retreats_from_a_force_beyond_it(hsr_tool_frame: Body) -> None:
     """
     A hand that starts deeper in the surface than the cap allows moves out until the
-    force is no longer beyond it.
+    force is no longer beyond it, without leaving the surface.
     """
     window = ForceWindow(maximum_force=10.0)
     surface = touch_surface(
@@ -261,7 +262,41 @@ def test_a_cap_retreats_from_a_force_beyond_it(hsr_tool_frame: Body) -> None:
 
     surface.touch(seconds=3.0)
 
-    assert surface.contact_force <= window.maximum_force
+    assert 0.0 < surface.contact_force <= window.maximum_force
+
+
+def test_a_normal_in_the_hands_frame_of_any_length_caps_as_the_worlds_up_does(
+    hsr_tool_frame: Body,
+) -> None:
+    """
+    A normal given in the hand's frame, five times as long as a unit normal, pointing up
+    in the world, retreats from a force beyond the cap as the world's up does.
+    """
+    world = hsr_tool_frame._world
+    window = ForceWindow(maximum_force=10.0)
+    hand_R_world = world.compute_forward_kinematics_np(hsr_tool_frame, world.root)[
+        :3, :3
+    ]
+    surface = touch_surface(
+        hsr_tool_frame,
+        depth_below_hand=-0.03,
+        beside=[
+            ContactForceWindow(
+                root_link=world.root,
+                tip_link=hsr_tool_frame,
+                normal=Vector3(
+                    *(hand_R_world @ np.array([0.0, 0.0, 5.0])),
+                    reference_frame=hsr_tool_frame,
+                ),
+                window=window,
+            )
+        ],
+        window=None,
+    )
+
+    surface.touch(seconds=3.0)
+
+    assert 0.0 < surface.contact_force <= window.maximum_force
 
 
 def stroke_along_the_surface(tool_frame: Body) -> list[Point3]:
@@ -461,7 +496,54 @@ def test_a_window_stops_when_its_sensor_falls_silent(hsr_tool_frame: Body) -> No
             surface.executor.tick()
 
 
+def test_a_reset_window_counts_its_silence_afresh(hsr_tool_frame: Body) -> None:
+    """
+    After a reset the window may again go the whole allowed silence without a reading.
+    """
+    surface = touch_surface(
+        hsr_tool_frame,
+        depth_below_hand=0.01,
+        beside=[],
+        window=ForceWindow(maximum_force=10.0),
+    )
+    control_time_step = surface.executor.context.require_extension(
+        MotionControlContext
+    ).qp_controller_config.control_time_step
+    silent_ticks_allowed = int(surface.guard.maximum_silence / control_time_step)
+    # Compiling the chart already ticked it once.
+    for _ in range(silent_ticks_allowed - 1):
+        surface.executor.tick()
+
+    surface.guard.on_reset()
+
+    for _ in range(silent_ticks_allowed):
+        surface.executor.tick()
+    assert surface.guard.observation_state == ObservationStateValues.TRUE
+
+
 # %% windows that cannot be kept
+
+
+def test_a_normal_of_no_length_is_rejected(hsr_tool_frame: Body) -> None:
+    """
+    A normal of zero length names no direction to keep the force along.
+    """
+    world = hsr_tool_frame._world
+
+    with pytest.raises(ZeroDirectionError):
+        touch_surface(
+            hsr_tool_frame,
+            depth_below_hand=0.01,
+            beside=[
+                ContactForceWindow(
+                    root_link=world.root,
+                    tip_link=hsr_tool_frame,
+                    normal=Vector3(reference_frame=world.root),
+                    window=ForceWindow(maximum_force=10.0),
+                )
+            ],
+            window=None,
+        )
 
 
 @pytest.mark.parametrize(

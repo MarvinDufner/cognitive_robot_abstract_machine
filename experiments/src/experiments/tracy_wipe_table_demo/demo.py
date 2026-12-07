@@ -99,13 +99,12 @@ class TracyWipeTableDemonstration(WipingDemonstration):
         """
         Integrates implicitly, see
         :meth:`~coraplex.demonstrations.RobotDemonstration.build_simulation`.
-
-        .. note:: Explicit RK4 at a 1 ms step cannot carry the arm's servo damping on
-            the light wrist joints: the hand rings and slams the sponge onto the bench.
         """
         return MujocoSim(
             world=world,
             headless=self.headless,
+            # Explicit RK4 at a 1 ms step cannot carry the servo damping of the light
+            # wrist joints: the hand rings and slams the sponge onto the bench.
             integrator=mujoco.mjtIntegrator.mjINT_IMPLICITFAST,
         )
 
@@ -114,11 +113,10 @@ class TracyWipeTableDemonstration(WipingDemonstration):
         Differs from
         :meth:`~coraplex.demonstrations.RobotDemonstration.build_simulated_world` in
         starting Tracy with its arms parked.
-
-        .. note:: Parking from the pose every joint at zero swings the right hand
-            through the bench, which only physics notices.
         """
         world = super().build_simulated_world()
+        # Parking from the pose every joint at zero would swing the right hand through
+        # the bench, which only physics notices.
         for arm in self.robot(world).all_arms:
             arm.get_joint_state_by_type(StaticJointState.PARK).apply_to(world)
         return world

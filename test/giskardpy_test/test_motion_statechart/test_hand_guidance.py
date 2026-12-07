@@ -11,6 +11,7 @@ from datetime import timedelta
 
 import numpy as np
 import pytest
+from typing_extensions import Any
 
 from cramph.context import StatechartContext
 from cramph.data_types import ObservationStateValues
@@ -21,7 +22,7 @@ from giskardpy.motion_statechart.context import MotionControlContext
 from giskardpy.motion_statechart.goals.collision_avoidance import (
     ExternalCollisionAvoidance,
 )
-from giskardpy.motion_statechart.exceptions import (
+from giskardpy.motion_statechart.tasks.exceptions import (
     NegativeAdmittanceParameterError,
     NonPositiveLeadingForceError,
     NonPositiveVirtualMassError,
@@ -135,7 +136,7 @@ def push_hand(
     tool_frame: Body,
     beside: list[MotionStatechartNode] | None = None,
     with_guidance: bool = True,
-    **guidance_arguments,
+    **guidance_arguments: Any,
 ) -> PushedHand:
     """
     Compile a chart holding hand guidance for ``tool_frame``, beside other nodes.
@@ -314,6 +315,20 @@ def test_collision_avoidance_outweighs_the_lead(hsr_world_copy: World) -> None:
 
 
 # %% a sensor that falls silent
+
+
+def test_a_reset_guidance_forgets_the_lead(hsr_tool_frame: Body) -> None:
+    """
+    A hand that was led counts as let go at once after a reset, instead of only after
+    the release time.
+    """
+    hand = push_hand(hsr_tool_frame)
+    hand.push(np.array([20.0, 0.0, 0.0]), seconds=0.5)
+
+    hand.guidance.on_reset()
+    hand.let_go(seconds=hand.control_time_step.total_seconds())
+
+    assert hand.guidance.observation_state == ObservationStateValues.FALSE
 
 
 def test_guidance_stops_when_its_sensor_falls_silent(hsr_tool_frame: Body) -> None:

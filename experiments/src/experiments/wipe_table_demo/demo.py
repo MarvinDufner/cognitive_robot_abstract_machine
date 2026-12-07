@@ -1,11 +1,8 @@
 """
-The HSRB wipes a kitchen table, regulating how hard it presses with its wrist
-force/torque sensor, and driving the base along the table to reach what the arm cannot.
-
-The wipe is coraplex's
-:class:`~coraplex.robot_plans.actions.composite.tool_based.WipingAction`; giving it a
-:attr:`~coraplex.robot_plans.actions.composite.tool_based.ToolMotionAction.press` turns
-its geometric path into a compliant one.
+The HSRB wipes a kitchen table with
+:class:`~coraplex.robot_plans.actions.composite.tool_based.WipingAction`, pressing as
+hard as its wrist force/torque sensor allows, and driving the base along the table to
+reach what the arm cannot.
 """
 
 from __future__ import annotations
@@ -360,8 +357,8 @@ class WipeTableDemonstration(WipingDemonstration):
         .. note:: The table counts as an obstacle like any other.
         """
         robot = self.robot(world)
-        standing_height = deepcopy(self.table(world).root.global_pose)
-        standing_height.z = 0.0
+        floor_origin = deepcopy(self.table(world).root.global_pose)
+        floor_origin.z = 0.0
         return OccupancyCostmap(
             resolution=self.standing_map_resolution,
             width=self.standing_map_cells,
@@ -371,7 +368,7 @@ class WipeTableDemonstration(WipingDemonstration):
                 robot.mobile_base.base_radius + self.standing_clearance
             ),
             robot_view=robot,
-            origin=standing_height,
+            origin=floor_origin,
         )
 
 

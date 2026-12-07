@@ -35,8 +35,8 @@ class ContactForceReached(SucceedsOnObservingTrue, MotionStatechartNode):
 
     threshold: float | None = None
     """
-    Force magnitude that counts as contact, in N, or ``None`` for the sensor's own :attr
-    :`~semantic_digital_twin.robots.robot_parts.ForceTorqueSensor.contact_threshold`.
+    Force magnitude that counts as contact, in N, or ``None`` for the sensor's own
+    :attr:`ForceTorqueSensor.contact_threshold`.
     """
 
     confirming_readings: int = 3

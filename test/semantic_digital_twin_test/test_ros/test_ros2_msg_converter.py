@@ -19,6 +19,7 @@ from semantic_digital_twin.adapters.ros.msg_converter import (
 )
 from semantic_digital_twin.adapters.ros.ros2_to_semdt_converters import (
     LaserScanToSemDTConverter,
+    UnstampedQuaternionToSemDTConverter,
 )
 from semantic_digital_twin.adapters.ros.semdt_to_ros2_converters import (
     BoxToRos2Converter,
@@ -112,6 +113,23 @@ def test_convert_quaternion(cylinder_bot_world):
 
     quat_msg2 = SemDTToRos2Converter.convert(quat)
     assert quat_msg == quat_msg2
+
+
+def test_an_unstamped_quaternion_keeps_the_order_of_its_components() -> None:
+    """
+    A quaternion whose components all differ is converted with x, y, z and w where they
+    were, naming no frame.
+    """
+    message = geometry_msgs.Quaternion(
+        x=1.0 / 30**0.5, y=2.0 / 30**0.5, z=3.0 / 30**0.5, w=4.0 / 30**0.5
+    )
+
+    quaternion = UnstampedQuaternionToSemDTConverter.convert(message)
+
+    assert list(quaternion.evaluate()) == pytest.approx(
+        [message.x, message.y, message.z, message.w]
+    )
+    assert quaternion.reference_frame is None
 
 
 def test_convert_vector3(cylinder_bot_world):

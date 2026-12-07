@@ -16,9 +16,10 @@ from coraplex.plans.executors import PhysicallySimulatedPlanExecutor
 from coraplex.robot_plans.actions.composite.tool_based import WipingAction
 from cramph.context import StatechartContext
 from experiments.wipe_table_demo.demo import WipeTableDemonstration
+from experiments.wipe_table_demo.exceptions import TableOutOfReachError
 from experiments.wipe_table_demo.wavy_demo import WipeWavyTableDemonstration
 from experiments.wiping_demonstration import WipingDemonstration
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Pose
 from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     DiningTable,
@@ -61,22 +62,9 @@ def wiping_actions(
     return [node for node in statechart.nodes if isinstance(node, WipingAction)]
 
 
-def wiped_points(demonstration: WipingDemonstration, world: World) -> np.ndarray:
-    """
-    :param demonstration: The demonstration whose plan is built.
-    :param world: The world the plan acts on.
-    :return: Every waypoint of every wipe, in the world frame, as rows.
-    """
-    return np.array(
-        [
-            point.to_np().flatten()[:3]
-            for action in wiping_actions(demonstration, world)
-            for point in action._waypoints
-        ]
-    )
-
-
-def table_footprint(demonstration: WipeTableDemonstration, world: World):
+def table_footprint(
+    demonstration: WipeTableDemonstration, world: World
+) -> VolumetricBoundingBox:
     """
     :param demonstration: The demonstration whose table is measured.
     :param world: The world holding the table.
@@ -246,7 +234,13 @@ def test_the_wipe_covers_the_border_of_the_table_the_robot_can_stand_at() -> Non
     footprint = table_footprint(demonstration, world)
     sponge = min(demonstration.sponge_scale.x, demonstration.sponge_scale.y)
 
-    waypoints = wiped_points(demonstration, world)
+    waypoints = np.array(
+        [
+            point.to_np().flatten()[:3]
+            for action in wiping_actions(demonstration, world)
+            for point in action._waypoints
+        ]
+    )
 
     assert footprint.max_x - waypoints[:, 0].max() < sponge
     assert waypoints[:, 1].min() - footprint.min_y < sponge
@@ -278,6 +272,41 @@ def test_the_patch_stays_within_what_the_arm_reaches_flat() -> None:
                     + across * inwards * patch.width
                 )
                 assert np.linalg.norm(corner - base) <= demonstration.flat_reach + 1e-9
+
+
+@pytest.mark.parametrize(
+    "backwards, sideways",
+    [(1.0, 0.0), (0.0, 5.0)],
+    ids=["too far from the table", "beside its end"],
+)
+def test_a_table_the_arm_cannot_reach_from_where_the_base_stands_is_reported(
+    backwards: float, sideways: float
+) -> None:
+    """
+    A base standing more than the flat reach back from the table, or beside the end of
+    it, reaches no part of it.
+    """
+    demonstration, world = populated_demonstration()
+    standing = demonstration.standing_poses(world)[0]
+    heading = float(standing.yaw)
+    inwards = np.array([math.cos(heading), math.sin(heading)])
+    along = np.array([-inwards[1], inwards[0]])
+    base = (
+        standing.to_np()[:2, 3]
+        - inwards * backwards * demonstration.flat_reach
+        + along * sideways
+    )
+
+    with pytest.raises(TableOutOfReachError):
+        demonstration.reachable_patch(
+            world,
+            Pose.from_xyz_rpy(
+                x=float(base[0]),
+                y=float(base[1]),
+                yaw=heading,
+                reference_frame=world.root,
+            ),
+        )
 
 
 def test_the_patches_cover_the_sides_the_robot_can_stand_at() -> None:

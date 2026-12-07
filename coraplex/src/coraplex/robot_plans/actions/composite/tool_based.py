@@ -40,11 +40,13 @@ from coraplex.datastructures.enums import (
     WipingTechnique,
 )
 from coraplex.exceptions import (
-    ConflictingForceControl,
     MissingWaypoints,
     WipingTargetMissing,
 )
-from coraplex.robot_plans.actions.composite.exceptions import SurfaceMissed
+from coraplex.robot_plans.actions.composite.exceptions import (
+    ConflictingForceControl,
+    SurfaceMissed,
+)
 from cramph.node import StatechartNode
 from coraplex.robot_plans.actions.base import (
     Action,
@@ -136,6 +138,16 @@ class AlignedToolAction(FullBodyControlledAction, MovesToolCenterPoint, ABC):
         """
         :return: The target the tool is aligned with during the motion.
         """
+
+    def _express_in_world(self, pose: Pose) -> HomogeneousTransformationMatrix:
+        """
+        :param pose: A pose in the frame it names, or in the world's root where it
+            names none.
+        :return: ``pose`` in the world's root, as the world stands now.
+        """
+        if pose.reference_frame is None:
+            return pose.homogeneous_matrix
+        return self.world.transform(pose, self.world.root).homogeneous_matrix
 
     def _alignments(
         self,
@@ -261,7 +273,7 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
     @abstractmethod
     def _path_frame(self) -> HomogeneousTransformationMatrix:
         """
-        :return: The frame the tool path is expressed in.
+        :return: The frame the tool path is expressed in, in the world's root.
         """
 
     @cached_property
@@ -432,8 +444,8 @@ class LowerUntilContactAction(AlignedToolAction, TryAllAction):
 @dataclass(kw_only=True, eq=False, repr=False)
 class ToolResponseMeasurementAction(AlignedToolAction, ParallelAction, ABC):
     """
-    Measure how a tool held in an arm responds along the normal of a surface, keeping
-    it aligned with the surface while it is moved.
+    Measure how a tool held in an arm responds along the normal of a surface, keeping it
+    aligned with the surface while it is moved.
     """
 
     surface_pose: Pose
@@ -457,11 +469,7 @@ class ToolResponseMeasurementAction(AlignedToolAction, ParallelAction, ABC):
         :return: The measurement along the surface normal, beside every alignment the
             tool asks for.
         """
-        if self.surface_pose.reference_frame is None:
-            self.surface_pose.reference_frame = self.world.root
-        world_T_surface = self.world.compute_forward_kinematics_np(
-            self.world.root, self.surface_pose.reference_frame
-        ) @ self.surface_pose.to_np()
+        world_T_surface = self._express_in_world(self.surface_pose).to_np()
         self.measurement = self.create_measurement(
             root=self.controlled_root,
             tip=self.tool.get_tool_frame(),
@@ -794,9 +802,7 @@ class WipingAction(ToolMotionAction, TryAllAction):
     def _path_frame(self) -> HomogeneousTransformationMatrix:
         if self.surface is not None:
             return self.surface.global_pose.homogeneous_matrix
-        if self.target_pose.reference_frame is None:
-            self.target_pose.reference_frame = self.world.root
-        return self.target_pose.homogeneous_matrix
+        return self._express_in_world(self.target_pose)
 
     @property
     def _alignment_target(self) -> Body | Pose | None:

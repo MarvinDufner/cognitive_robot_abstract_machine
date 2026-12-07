@@ -1,17 +1,11 @@
 """
-Measures how a robot's wiping tool responds along the normal of the surface it wipes:
-how the force the wrist's force/torque sensor reports follows the tool pressed against
-the surface, and how fast the tool follows a velocity it is asked for, lifted clear of
-it.
-
-Together they give the delay a force loop has to tolerate, which
-:attr:`~semantic_digital_twin.robots.robot_parts.ForceTorqueSensor.response_time`
-declares, and the stiffness and damping of the contact.
+Measures how a robot's wiping tool responds along the surface normal: how the force its
+wrist sensor reports follows the tool pressed against the surface, and how fast the
+tool follows a velocity, lifted clear of it. On the real robot the controller logs what
+it found::
 
     python -m experiments.tool_response.measurement hsr
-    python -m experiments.tool_response.measurement tracy --real
-
-On the real robot the measurement runs on the controller, which logs what it found.
+    python -m experiments.tool_response.measurement tracy --execution real
 """
 
 from __future__ import annotations
@@ -19,15 +13,11 @@ from __future__ import annotations
 import argparse
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import timedelta
 from enum import StrEnum
 
+from coraplex.demonstrations import ExecutionChoice
 from coraplex.plans.context_extensions import RobotAccess
-from coraplex.plans.executors import (
-    PhysicallySimulatedPlanExecutor,
-    PlanExecutor,
-    RealRobotPlanExecutor,
-)
+from coraplex.plans.executors import PhysicallySimulatedPlanExecutor, PlanExecutor
 from coraplex.robot_plans.actions.composite.tool_based import (
     MeasureContactResponseAction,
     MeasureMotionResponseAction,
@@ -73,22 +63,6 @@ class ToolResponse:
     surface.
     """
 
-    @property
-    def sensor_latency(self) -> timedelta:
-        """
-        :return: What the sensor's path adds to how long the tool takes to follow a
-            motion: the contact's response time beyond the motion's.
-        """
-        return self.contact.response_time - self.motion.response_time
-
-    @property
-    def response_time(self) -> timedelta:
-        """
-        :return: The delay a force loop through the wrist's sensor has to tolerate: from
-            commanding the tool to move to reading the force that motion caused.
-        """
-        return self.contact.response_time
-
 
 # %% measuring it on a robot
 
@@ -97,8 +71,8 @@ class ToolResponse:
 class ToolResponseMeasurement(WipingDemonstration, ABC):
     """
     Lowers the robot's wiping tool onto the surface it wipes and measures how the force
-    follows the tool there, then lifts the tool clear of the surface and measures how
-    it follows a motion.
+    follows the tool there, then lifts the tool clear of the surface and measures how it
+    follows a motion.
     """
 
     target_force: float = 10.0
@@ -109,6 +83,7 @@ class ToolResponseMeasurement(WipingDemonstration, ABC):
     clearance: float = 0.03
     """
     How far the tool is lifted off the surface before its motion is measured, in m:
+
     clear of the surface by more than the motion sweeps.
     """
 
@@ -200,9 +175,6 @@ class TracyToolResponseMeasurement(
     def preparation(
         self, context: StatechartContext, patch: WipedPatch
     ) -> list[StatechartNode]:
-        """
-        :return: Parking both arms and bringing the tool above `patch`.
-        """
         return [
             ParkArmsAction(arms=context.require_extension(RobotAccess).robot.all_arms),
             *self.build_approach(context, patch.centre),
@@ -224,10 +196,6 @@ class HSRBToolResponseMeasurement(ToolResponseMeasurement, WipeTableDemonstratio
     def preparation(
         self, context: StatechartContext, patch: WipedPatch
     ) -> list[StatechartNode]:
-        """
-        :return: Driving the base to the first place it can stand at, from which
-            :meth:`~WipeTableDemonstration.first_patch` is reached.
-        """
         return [NavigateAction(target_location=self.standing_poses(context.world)[0])]
 
 
@@ -267,12 +235,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("robot", type=MeasuredRobot, choices=list(MeasuredRobot))
     parser.add_argument(
-        "--real", action="store_true", help="measure the real robot, not a simulation"
+        "--execution",
+        type=ExecutionChoice,
+        choices=[ExecutionChoice.PHYSICALLY_SIMULATED, ExecutionChoice.REAL],
+        default=ExecutionChoice.PHYSICALLY_SIMULATED,
+        help="Where the measurement runs: in the physics simulation, or on the robot.",
     )
     arguments = parser.parse_args()
-    measured = main(
-        arguments.robot,
-        RealRobotPlanExecutor if arguments.real else PhysicallySimulatedPlanExecutor,
-    )
-    if not arguments.real:
+    measured = main(arguments.robot, arguments.execution.executor_type)
+    if arguments.execution is not ExecutionChoice.REAL:
         print(measured.measured_response())

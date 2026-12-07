@@ -141,7 +141,7 @@ class RecordedTransforms:
             )
         )
 
-    def frames_between(self, tip: str, root: str) -> list[str]:
+    def frame_chain(self, tip: str, root: str) -> list[str]:
         """
         :param tip: The frame to start at.
         :param root: The frame to end at.
@@ -157,9 +157,9 @@ class RecordedTransforms:
             path.append(current)
         return path
 
-    def rotation_along(self, path: list[str], time: float) -> np.ndarray:
+    def chain_rotation(self, path: list[str], time: float) -> np.ndarray:
         """
-        :param path: The frames from the tip up to the root, as :meth:`frames_between`
+        :param path: The frames from the tip up to the root, as :meth:`frame_chain`
             returns.
         :param time: When the rotation is wanted, in seconds.
         :return: The rotation from the first frame of the path to the last, at the
@@ -222,7 +222,7 @@ class CompensationCheck:
     what is left is noise.
     """
 
-    sensor: type[ForceTorqueSensor]
+    sensor_type: type[ForceTorqueSensor]
     """
     The sensor whose load, frame and topic the recording is read with.
     """
@@ -263,7 +263,7 @@ class CompensationCheck:
         while reader.has_next():
             topic, data, _ = reader.read_next()
             message = deserialize_message(data, message_type[topic])
-            if topic == self.sensor.compensation.uncompensated_topic_name:
+            if topic == self.sensor_type.compensation.uncompensated_topic_name:
                 wrenches.append(
                     StampedWrench(
                         time=Time.from_msg(message.header.stamp).nanoseconds * 1e-9,
@@ -284,10 +284,10 @@ class CompensationCheck:
         :return: The compensated force and torque of the samples the sensor held still
             for.
         """
-        compensator = WrenchGravityCompensator(load=self.sensor.compensation.load)
+        compensator = WrenchGravityCompensator(load=self.sensor_type.compensation.load)
         forces, torques, previous_gravity = [], [], None
         for sample in bag.wrenches:
-            gravity_frame_R_sensor = bag.transforms.rotation_along(path, sample.time)
+            gravity_frame_R_sensor = bag.transforms.chain_rotation(path, sample.time)
             gravity = compensator.gravity_in_sensor(gravity_frame_R_sensor)
             if previous_gravity is not None and self._swung(gravity, previous_gravity):
                 previous_gravity = gravity
@@ -319,8 +319,8 @@ class CompensationCheck:
         :return: Zero if what the compensation leaves is noise, one otherwise.
         """
         bag = self.read_bag(bag_directory)
-        path = bag.transforms.frames_between(
-            self.sensor.frame_name, self.sensor.compensation.gravity_frame
+        path = bag.transforms.frame_chain(
+            self.sensor_type.frame_name, self.sensor_type.compensation.gravity_frame
         )
         print(f"loaded {len(bag.wrenches)} wrench samples")
         print("transform chain:", " <- ".join(path))
@@ -351,6 +351,6 @@ class CompensationCheck:
 if __name__ == "__main__":
     sys.exit(
         CompensationCheck(
-            sensor=HSRBWristForceTorqueSensor
+            sensor_type=HSRBWristForceTorqueSensor
         ).report_compensation_residual(sys.argv[1])
     )

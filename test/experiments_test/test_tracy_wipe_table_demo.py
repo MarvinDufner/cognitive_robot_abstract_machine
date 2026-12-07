@@ -18,6 +18,9 @@ from coraplex.robot_plans.actions.core.robot_body import MoveManipulatorAction
 from cramph.context import StatechartContext
 from cramph.node import StatechartNode
 from experiments.tracy_wipe_table_demo.demo import TracyWipeTableDemonstration
+from experiments.tracy_wipe_table_demo.wavy_demo import (
+    TracyWipeWavyBenchDemonstration,
+)
 from giskardpy.motion_statechart.tasks.admittance_tasks import (
     AdmittanceCartesianTrajectory,
 )
@@ -27,6 +30,7 @@ from giskardpy.motion_statechart.tasks.cartesian_tasks import (
 from semantic_digital_twin.datastructures.definitions import StaticJointState
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.robots.tracy import Tracy
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
 
@@ -190,7 +194,8 @@ def test_the_wiped_patch_lies_on_the_bench_top() -> None:
 def test_the_wiped_patch_stays_clear_of_what_stands_on_the_bench() -> None:
     """
     The whole hand, turned any way about the surface normal anywhere over the patch,
-    keeps a gap to everything standing on the bench top.
+    keeps a gap to everything standing on the bench top; the arms, which the plan moves,
+    are not standing on it, the fixture they are mounted on is.
     """
     clearance = 0.05
     demonstration, world = populated_demonstration()
@@ -213,9 +218,17 @@ def test_the_wiped_patch_stays_clear_of_what_stands_on_the_bench() -> None:
     reach_x = patch.length / 2 + reach + clearance
     reach_y = patch.width / 2 + reach + clearance
 
+    arm_links = [
+        body
+        for arm in demonstration.robot(world).all_arms
+        for body in arm.bodies_with_collision
+        if body is not arm.root
+    ]
+
     standing_on_the_bench = [
         box
         for body in world.bodies_with_collision
+        if body not in arm_links
         for box in body.collision.as_bounding_box_collection_in_frame(world.root)
         if top < box.max_z and box.min_z < top + swept_height
     ]
@@ -258,7 +271,7 @@ def test_the_press_keeps_the_sponge_on_the_bench(
 
     monkeypatch.setattr(AdmittanceCartesianTrajectory, "on_tick", recording_on_tick)
 
-    TracyWipeTableDemonstration(used_robot=Tracy).run()
+    TracyWipeTableDemonstration(used_robot=Tracy, headless=True).run()
 
     assert np.mean(touching) > least_share_touching
 
@@ -354,6 +367,88 @@ def test_the_tool_turns_onto_the_bench_well_above_it_and_only_then_comes_down() 
     assert heights == pytest.approx(
         [demonstration.turning_height, demonstration.approach_height]
     )
+
+
+# %% the ridged bench
+
+
+@pytest.fixture
+def ridged_bench() -> tuple[TracyWipeWavyBenchDemonstration, World]:
+    """
+    :return: The wavy demonstration, run with Tracy, and its simulated world.
+    """
+    demonstration = TracyWipeWavyBenchDemonstration(used_robot=Tracy)
+    return demonstration, demonstration.build_simulated_world()
+
+
+def bench_ridges(
+    demonstration: TracyWipeWavyBenchDemonstration, world: World
+) -> list[VolumetricBoundingBox]:
+    """
+    :param demonstration: The demonstration that laid the ridges.
+    :param world: The world holding them.
+    :return: The box of every ridge, in the world frame.
+    """
+    return [
+        body.collision.as_bounding_box_collection_in_frame(world.root).bounding_box()
+        for body in world.bodies
+        if body.name.name.startswith(demonstration.ridge_name_prefix)
+    ]
+
+
+def test_the_ridges_cover_the_patch_along_its_lanes(
+    ridged_bench: tuple[TracyWipeWavyBenchDemonstration, World],
+) -> None:
+    """
+    Without a span of their own the crests lie one wave length apart, centred on the
+    patch, and reach past both ends of it along its lanes.
+    """
+    demonstration, world = ridged_bench
+    patch = demonstration.first_patch(world)
+    patch_T_world = HomogeneousTransformationMatrix.invert_numeric_matrix(
+        patch.centre.to_np()
+    )
+
+    crests_along_the_lanes = np.sort(
+        [
+            (
+                patch_T_world
+                @ [0.5 * (box.min_x + box.max_x), 0.5 * (box.min_y + box.max_y), 0, 1]
+            )[0]
+            for box in bench_ridges(demonstration, world)
+        ]
+    )
+
+    np.testing.assert_allclose(
+        np.diff(crests_along_the_lanes), demonstration.wave_length, atol=1e-6
+    )
+    assert crests_along_the_lanes[0] == pytest.approx(
+        -crests_along_the_lanes[-1], abs=1e-6
+    )
+    assert crests_along_the_lanes[-1] >= 0.5 * patch.length
+
+
+def test_every_ridge_lies_on_the_bench_top(
+    ridged_bench: tuple[TracyWipeWavyBenchDemonstration, World],
+) -> None:
+    """
+    Every ridge lies within the bench top, and only its crest stands out of it.
+    """
+    demonstration, world = ridged_bench
+    bench_top = max(
+        demonstration.wiped_surface(
+            world
+        ).collision.as_bounding_box_collection_in_frame(world.root),
+        key=lambda box: box.max_x - box.min_x,
+    )
+
+    for box in bench_ridges(demonstration, world):
+        assert bench_top.min_x <= box.min_x and box.max_x <= bench_top.max_x
+        assert bench_top.min_y <= box.min_y and box.max_y <= bench_top.max_y
+        assert box.max_z == pytest.approx(
+            demonstration.surface_height(world) + demonstration.wave_amplitude,
+            abs=1e-6,
+        )
 
 
 # %% the charts the controller compiles

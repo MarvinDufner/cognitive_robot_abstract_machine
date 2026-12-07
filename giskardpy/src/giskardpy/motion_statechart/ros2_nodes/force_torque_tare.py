@@ -16,14 +16,11 @@ from cramph.context import ContextExtension
 from cramph.data_types import ObservationStateValues
 from cramph.node import SucceedsOnObservingTrue
 from giskardpy.middleware.ros2.exceptions import ServiceUnavailableError
-from giskardpy.motion_statechart.exceptions import (
+from giskardpy.motion_statechart.ros2_nodes.exceptions import (
     RetareFailedError,
     SensorWithoutRetareError,
 )
-from giskardpy.motion_statechart.graph_node import (
-    MotionNodeArtifacts,
-    MotionStatechartNode,
-)
+from giskardpy.motion_statechart.graph_node import MotionStatechartNode
 from giskardpy.motion_statechart.ros_context import RosContextExtension
 from krrood.ormatic.utils import classproperty
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
@@ -73,15 +70,15 @@ class RetareForceTorqueSensor(SucceedsOnObservingTrue, MotionStatechartNode):
         """
         return super().required_context_extensions + (RosContextExtension,)
 
-    def build_artifacts(self) -> MotionNodeArtifacts:
+    def set_up(self) -> None:
         """
-        Resolve the sensor and its service; the observation is written by
-        :meth:`on_tick`.
+        Resolve the sensor and connect to its re-tare service.
 
         :raises SensorWithoutRetareError: If nothing compensates the sensor's readings.
         :raises ServiceUnavailableError: If the re-tare service does not become
             available within :attr:`service_wait_timeout`.
         """
+        super().set_up()
         self._sensor = ForceTorqueSensor.measuring_sensor(self.tip_link)
         compensation = self._sensor.compensation
         if compensation is None:
@@ -92,7 +89,6 @@ class RetareForceTorqueSensor(SucceedsOnObservingTrue, MotionStatechartNode):
             timeout_sec=self.service_wait_timeout.total_seconds()
         ):
             raise ServiceUnavailableError(service_name=compensation.retare_service)
-        return MotionNodeArtifacts()
 
     def on_start(self) -> None:
         """
@@ -112,3 +108,11 @@ class RetareForceTorqueSensor(SucceedsOnObservingTrue, MotionStatechartNode):
         if not response.success:
             raise RetareFailedError(sensor=self._sensor, reason=response.message)
         return ObservationStateValues.TRUE
+
+    def cleanup(self) -> None:
+        """
+        Disconnect from the re-tare service.
+        """
+        self.context.require_extension(RosContextExtension).ros_node.destroy_client(
+            self._client
+        )

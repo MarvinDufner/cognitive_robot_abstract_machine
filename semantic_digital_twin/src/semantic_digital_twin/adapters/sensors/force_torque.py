@@ -15,7 +15,7 @@ from semantic_digital_twin.adapters.sensors.exceptions import (
 )
 from semantic_digital_twin.datastructures.wrench import Wrench
 from semantic_digital_twin.input_synchronization import InputSynchronizer
-from semantic_digital_twin.robots.input_source import SimulatedWrenchSource
+from semantic_digital_twin.robots.input_source import WrenchSource
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.world_description.world_entity import Body
 
@@ -23,7 +23,7 @@ from semantic_digital_twin.world_description.world_entity import Body
 
 
 @dataclass
-class PhysicallySimulatedContactWrench(SimulatedWrenchSource, InputSynchronizer):
+class PhysicallySimulatedContactWrench(WrenchSource, InputSynchronizer):
     """
     Writes what a physics simulation presses a tool with into the force/torque sensor
     measuring for it, in place of a real sensor's topic.
@@ -48,9 +48,6 @@ class PhysicallySimulatedContactWrench(SimulatedWrenchSource, InputSynchronizer)
 
     def apply(self) -> bool:
         """
-        Write the contact wrench, and report that nothing has to be announced: a wrench
-        leaves the kinematic state untouched.
-
         :raises ContactWrenchUnavailableError: If the simulation does not know the tool.
         """
         world_T_sensor = self.world.compute_forward_kinematics_np(
@@ -94,7 +91,7 @@ class Push:
 
 
 @dataclass
-class ScheduledPushes(SimulatedWrenchSource, InputSynchronizer):
+class ScheduledPushes(WrenchSource, InputSynchronizer):
     """
     Writes what a person pushes a hand with, following a schedule, into the force/torque
     sensor measuring for it, in place of a real sensor's topic: the sum of the pushes
@@ -122,10 +119,6 @@ class ScheduledPushes(SimulatedWrenchSource, InputSynchronizer):
     """
 
     def apply(self) -> bool:
-        """
-        Write the force of the pushes under way, and report that nothing has to be
-        announced: a wrench leaves the kinematic state untouched.
-        """
         elapsed = self._cycles_applied * self.cycle_duration
         self._cycles_applied += 1
         world_force = sum(

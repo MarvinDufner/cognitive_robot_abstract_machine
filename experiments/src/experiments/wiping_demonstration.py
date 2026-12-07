@@ -216,19 +216,10 @@ class WipingDemonstration(RobotDemonstration, ABC):
     def is_scene_populated(self, world: World) -> bool:
         return world.is_kinematic_structure_entity_in_world_by_name(self.sponge_name)
 
-    def populate_scene_with_robot(self, world: World) -> None:
+    def equip_robot(self, world: World) -> None:
         """
-        Bolt the sponge into the gripper, see
-        :meth:`~coraplex.demonstrations.RobotDemonstration.populate_scene_with_robot`.
-        """
-        self.attach_sponge(world)
-
-    def attach_sponge(self, world: World) -> Sponge:
-        """
-        Bolt the sponge into the gripper's fingers and annotate it as a tool.
-
-        :param world: World holding the robot.
-        :return: The sponge, whose frame follows the wipe path.
+        Bolt the sponge into the gripper's fingers and annotate it as a tool, see
+        :meth:`~coraplex.demonstrations.RobotDemonstration.equip_robot`.
         """
         end_effector = self.wiping_arm(world).end_effector
         sponge_body = Body(
@@ -251,7 +242,6 @@ class WipingDemonstration(RobotDemonstration, ABC):
                 )
             )
             world.add_semantic_annotations([sponge])
-        return sponge
 
     def held_sponge_pose(
         self, end_effector: HasTwoFingers
@@ -466,12 +456,12 @@ class RidgedSurface(WipingDemonstration, ABC):
     What the name of every ridge body starts with.
     """
 
-    def populate_scene_with_robot(self, world: World) -> None:
+    def equip_robot(self, world: World) -> None:
         """
-        Differs from :meth:`WipingDemonstration.populate_scene_with_robot` in also
-        laying the ridges across the patch wiped first, crests across its lanes.
+        Differs from :meth:`WipingDemonstration.equip_robot` in also laying the ridges
+        across the patch wiped first, crests across its lanes.
         """
-        super().populate_scene_with_robot(world)
+        super().equip_robot(world)
         patch = self.first_patch(world)
         span = patch.length if self.ridged_span is None else self.ridged_span
         # Rounded up, so the crests cover the span rather than stopping short of it.
