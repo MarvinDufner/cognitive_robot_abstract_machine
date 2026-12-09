@@ -17,8 +17,10 @@ from coraplex.plans.executors import (
     RealRobotPlanExecutor,
 )
 from coraplex.robot_plans.actions.composite.tool_based import WipingAction
-from cramph.composites import CancelledWhenTrue
+from coraplex.robot_plans.actions.core.robot_body import MoveManipulatorAction
+from cramph.composites import CancelledWhenTrue, Sequence, StoppedWhenTrue, TryInOrder
 from cramph.context import StatechartContext
+from cramph.node import CancelStatechart
 from experiments.exceptions import ContactForceExceeded
 from experiments.tracy_wipe_table_demo.demo import TracyWipeTableDemonstration
 from experiments.wipe_table_demo.demo import WipeTableDemonstration
@@ -210,6 +212,41 @@ def test_a_wipe_given_an_abort_force_is_cancelled_above_it(
     assert guarded.monitor.threshold == abort_force
     assert guarded.monitor.tip_link is world.get_body_by_name(demonstration.sponge_name)
     assert isinstance(guarded.exception, ContactForceExceeded)
+
+
+def test_a_wipe_given_a_retreat_lifts_the_tool_before_the_abort_cancels_the_plan(
+    kind: WipingDemonstrationKind,
+) -> None:
+    """
+    A wipe given an abort force and a retreat is stopped by the contact monitor, then
+    lifts the tool along its axis by the retreat, and only then cancels the plan.
+    """
+    abort_force = 30.0
+    abort_retreat = 0.05
+    demonstration = kind.build(abort_force=abort_force, abort_retreat=abort_retreat)
+    world = demonstration.build_simulated_world()
+
+    guarded = demonstration.build_wipe(world, demonstration.first_patch(world))
+
+    assert isinstance(guarded, TryInOrder)
+    stopped, recovery = guarded.nodes
+    assert isinstance(stopped, StoppedWhenTrue)
+    assert isinstance(stopped.monitored_node, WipingAction)
+    assert isinstance(stopped.monitor, ContactForceReached)
+    assert stopped.monitor.threshold == abort_force
+    assert isinstance(recovery, Sequence)
+    retreat, cancel = recovery.nodes
+    end_effector = demonstration.wiping_arm(world).end_effector
+    assert isinstance(retreat, MoveManipulatorAction)
+    assert retreat.end_effector is end_effector
+    assert retreat.target_pose.reference_frame is end_effector.tool_frame
+    assert [
+        float(retreat.target_pose.x),
+        float(retreat.target_pose.y),
+        float(retreat.target_pose.z),
+    ] == pytest.approx([0.0, 0.0, -abort_retreat])
+    assert isinstance(cancel, CancelStatechart)
+    assert isinstance(cancel.exception, ContactForceExceeded)
 
 
 # %% where the readings come from

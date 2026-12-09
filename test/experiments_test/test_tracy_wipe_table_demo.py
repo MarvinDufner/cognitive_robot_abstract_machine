@@ -35,6 +35,7 @@ from giskardpy.motion_statechart.tasks.cartesian_tasks import (
 from semantic_digital_twin.datastructures.definitions import StaticJointState
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.robots.tracy import Tracy
+from semantic_digital_twin.semantic_annotations.semantic_annotations import Sponge
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
@@ -512,3 +513,49 @@ def test_position_control_below_the_bench_is_cancelled_by_the_abort_force() -> N
 
     with pytest.raises(ContactForceExceeded):
         demonstration.run()
+
+
+def test_the_hybrid_on_the_misjudged_bench_gives_up_half_a_sponge_below_its_path() -> None:
+    """
+    The hybrid on the misjudged bench holds its force no deeper than half the
+    sponge's thickness below its path, so a sponge sliding into the grip stops it.
+    """
+    misjudged = TracyWipeMisjudgedBench(used_robot=Tracy)
+    world = misjudged.build_simulated_world()
+
+    sponge = world.get_semantic_annotations_by_type(Sponge)[0]
+    assert misjudged.normal_force.maximum_depth == pytest.approx(
+        sponge.contact_face_distance
+    )
+
+
+@pytest.mark.skipif(
+    not runs_in_continuous_integration(), reason="MuJoCo tests only run in CI"
+)
+def test_the_abort_lifts_the_sponge_off_the_bench_before_it_cancels_the_plan() -> None:
+    """
+    A position-controlled wipe driven into the bench is stopped by the abort force,
+    and the sponge is lifted clear of the bench before the plan is cancelled.
+    """
+    demonstration = TracyWipeMisjudgedBench(
+        used_robot=Tracy,
+        headless=True,
+        contact_control=ContactControl.POSITION,
+        height_error=-0.02,
+    )
+    world = demonstration.acquire_world()
+    demonstration.start_simulation(world)
+    try:
+        executor = demonstration.create_executor(world)
+        executor.compile(demonstration.build_statechart(executor.context))
+        with pytest.raises(ContactForceExceeded):
+            executor.execute()
+        sponge = world.get_semantic_annotations_by_type(Sponge)[0]
+        face_height = (
+            sponge.get_tool_frame().global_pose.z
+            - sponge.contact_face_distance
+        )
+        bench_top = demonstration.surface_height(world) - demonstration.height_error
+        assert float(face_height) > bench_top
+    finally:
+        demonstration.tear_down()

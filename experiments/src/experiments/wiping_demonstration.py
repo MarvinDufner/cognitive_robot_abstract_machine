@@ -23,10 +23,15 @@ from coraplex.robot_plans.actions.composite.tool_based import (
     WipingAction,
 )
 from coraplex.robot_plans.actions.core.robot_body import MoveManipulatorAction
-from cramph.composites import CancelledWhenTrue, Sequence
+from cramph.composites import (
+    CancelledWhenTrue,
+    Sequence,
+    StoppedWhenTrue,
+    TryInOrder,
+)
 from cramph.context import ContextExtension, StatechartContext
 from cramph.executor import ExecutorExtension
-from cramph.node import StatechartNode
+from cramph.node import CancelStatechart, StatechartNode
 from cramph.statechart import Statechart
 from experiments.exceptions import ContactForceExceeded
 from giskardpy.motion_control import WorldStateInputSynchronization
@@ -196,6 +201,12 @@ class WipingDemonstration(RobotDemonstration, ABC):
     """
     Force magnitude above which the wipe cancels the plan, in N, or ``None`` to let it
     press however hard its contact control asks.
+    """
+
+    abort_retreat: float | None = None
+    """
+    How far the tool is lifted away from the surface once :attr:`abort_force` stopped
+    the wipe, before the plan is cancelled, in m, or ``None`` to cancel it where it is.
     """
 
     wipe_speed: float = 0.045
@@ -406,13 +417,14 @@ class WipingDemonstration(RobotDemonstration, ABC):
 
     def build_wipe(
         self, world: World, patch: WipedPatch
-    ) -> WipingAction | CancelledWhenTrue:
+    ) -> WipingAction | CancelledWhenTrue | TryInOrder:
         """
         :param world: World holding the robot and the sponge.
         :param patch: The patch to wipe, in the world frame.
         :return: Wiping that patch with :attr:`technique` at :attr:`wipe_speed`, its
             contact force controlled as :attr:`contact_control` says, and cancelled once
-            the sensor feels more than :attr:`abort_force` where there is one.
+            the sensor feels more than :attr:`abort_force` where there is one, after
+            lifting the tool by :attr:`abort_retreat` where there is one.
         """
         sponge = world.get_semantic_annotations_by_type(Sponge)[0]
         target_pose = patch.centre
@@ -437,12 +449,29 @@ class WipingDemonstration(RobotDemonstration, ABC):
         )
         if self.abort_force is None:
             return wipe
-        return CancelledWhenTrue(
-            monitor=ContactForceReached(
-                tip_link=sponge.get_tool_frame(), threshold=self.abort_force
+        monitor = ContactForceReached(
+            tip_link=sponge.get_tool_frame(), threshold=self.abort_force
+        )
+        exception = ContactForceExceeded(abort_force=self.abort_force)
+        if self.abort_retreat is None:
+            return CancelledWhenTrue(
+                monitor=monitor, monitored_node=wipe, exception=exception
+            )
+        end_effector = self.wiping_arm(world).end_effector
+        # Stopping only freezes the arm, which keeps pressing as hard as it was stopped.
+        # The tool frame's z axis points away from the arm.
+        retreat = MoveManipulatorAction(
+            target_pose=Pose.from_xyz_rpy(
+                z=-self.abort_retreat, reference_frame=end_effector.tool_frame
             ),
-            monitored_node=wipe,
-            exception=ContactForceExceeded(abort_force=self.abort_force),
+            end_effector=end_effector,
+            allow_gripper_collision=True,
+        )
+        return TryInOrder(
+            nodes=[
+                StoppedWhenTrue(monitor=monitor, monitored_node=wipe),
+                Sequence(nodes=[retreat, CancelStatechart(exception=exception)]),
+            ]
         )
 
     @staticmethod

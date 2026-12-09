@@ -1,7 +1,7 @@
 """
 Tracy wipes its bench under one contact force control, with the plan believing the bench
 top a given height above where it really is, and the wipe cancelled once the left wrist
-feels more than a safe force. Running it once per control and height error compares
+feels more than a safe force, after lifting the sponge off the bench. Running it once per control and height error compares
 position control with force control::
 
     python3 -m experiments.tracy_wipe_table_demo.control_comparison --execution real \
@@ -11,12 +11,14 @@ position control with force control::
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from coraplex.demonstrations import ExecutionChoice
 from coraplex.plans.executors import PlanExecutor
 from experiments.tracy_wipe_table_demo.demo import TracyWipeTableDemonstration
 from experiments.wiping_demonstration import ContactControl
+from giskardpy.motion_statechart.tasks.admittance_tasks import NormalForce
+from krrood_spatial_math.spatial_types import Vector3
 from semantic_digital_twin.robots.tracy import Tracy
 from semantic_digital_twin.world import World
 
@@ -40,6 +42,26 @@ class TracyWipeMisjudgedBench(TracyWipeTableDemonstration):
     abort_force: float | None = 100.0
     """
     See :attr:`~experiments.wiping_demonstration.WipingDemonstration.abort_force`.
+    """
+
+    abort_retreat: float | None = 0.05
+    """
+    See :attr:`~experiments.wiping_demonstration.WipingDemonstration.abort_retreat`.
+    """
+
+    normal_force: NormalForce = field(
+        default_factory=lambda: NormalForce(
+            # The October offset wipe held 8 N on the real bench; 15 N doubled the
+            # friction the grip had to hold and let the sponge slide into it.
+            force=Vector3(z=8.0),
+            damping=300.0,
+            # Half the sponge's thickness, so that a sponge sliding into the grip stops
+            # the wipe before the bare fingers reach the bench.
+            maximum_depth=0.015,
+        )
+    )
+    """
+    See :attr:`~experiments.wiping_demonstration.WipingDemonstration.normal_force`.
     """
 
     def surface_height(self, world: World) -> float:
@@ -74,8 +96,13 @@ def main(
         height_error=height_error,
         abort_force=abort_force,
     )
-    # The descent has to reach the real bench however high the plan believes it is.
+    # The descent, and the hybrid below its path, have to reach the real bench however
+    # high the plan believes it is.
     demonstration.descent_overshoot += max(0.0, height_error)
+    demonstration.normal_force = replace(
+        demonstration.normal_force,
+        maximum_depth=demonstration.normal_force.maximum_depth + max(0.0, height_error),
+    )
     demonstration.run()
 
 
