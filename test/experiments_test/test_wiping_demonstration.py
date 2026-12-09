@@ -21,10 +21,11 @@ from coraplex.robot_plans.actions.core.robot_body import MoveManipulatorAction
 from cramph.composites import CancelledWhenTrue, Sequence, StoppedWhenTrue, TryInOrder
 from cramph.context import StatechartContext
 from cramph.node import CancelStatechart
-from experiments.exceptions import ContactForceExceeded
+from experiments.exceptions import ContactForceExceeded, SurfaceLost
 from experiments.tracy_wipe_table_demo.demo import TracyWipeTableDemonstration
 from experiments.wipe_table_demo.demo import WipeTableDemonstration
 from experiments.wiping_demonstration import ContactControl, WipingDemonstration
+from giskardpy.motion_statechart.monitors.feature_monitors import HeightMonitor
 from giskardpy.motion_statechart.monitors.force_monitors import ContactForceReached
 from semantic_digital_twin.adapters.sensors.force_torque import (
     PhysicallySimulatedContactWrench,
@@ -247,6 +248,37 @@ def test_a_wipe_given_a_retreat_lifts_the_tool_before_the_abort_cancels_the_plan
     ] == pytest.approx([0.0, 0.0, -abort_retreat])
     assert isinstance(cancel, CancelStatechart)
     assert isinstance(cancel.exception, ContactForceExceeded)
+
+
+def test_a_wipe_sinking_below_its_path_retreats_inside_the_force_abort(
+    kind: WipingDemonstrationKind,
+) -> None:
+    """
+    A wipe given a surface lost depth is stopped once the sponge sinks that far below
+    its path, then retreats and cancels the plan, all under the force abort.
+    """
+    surface_lost_depth = 0.03
+    demonstration = kind.build(
+        abort_force=30.0, surface_lost_depth=surface_lost_depth, abort_retreat=0.05
+    )
+    world = demonstration.build_simulated_world()
+    patch = demonstration.first_patch(world)
+    sponge = world.get_semantic_annotations_by_type(Sponge)[0]
+
+    guarded = demonstration.build_wipe(world, patch)
+
+    stopped_by_force, _ = guarded.nodes
+    assert isinstance(stopped_by_force.monitor, ContactForceReached)
+    stopped_by_depth, (_, cancel) = stopped_by_force.monitored_node.nodes
+    assert isinstance(stopped_by_depth.monitored_node, WipingAction)
+    depth = stopped_by_depth.monitor
+    assert isinstance(depth, HeightMonitor)
+    assert depth.tip_link is sponge.get_tool_frame()
+    assert depth.upper_limit == -surface_lost_depth
+    assert float(depth.reference_point.z) == pytest.approx(
+        float(patch.centre.z) + sponge.contact_face_distance
+    )
+    assert isinstance(cancel.exception, SurfaceLost)
 
 
 # %% where the readings come from

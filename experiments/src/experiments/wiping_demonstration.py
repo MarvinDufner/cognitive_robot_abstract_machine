@@ -18,6 +18,7 @@ from coraplex.datastructures.enums import WipingTechnique
 from coraplex.demonstrations import RobotDemonstration
 from coraplex.plans.context_extensions import RobotAccess
 from coraplex.plans.executors import PhysicallySimulatedPlanExecutor, PlanExecutor
+from coraplex.plans.failures import PlanFailure
 from coraplex.robot_plans.actions.composite.tool_based import (
     LowerUntilContactAction,
     WipingAction,
@@ -33,12 +34,15 @@ from cramph.context import ContextExtension, StatechartContext
 from cramph.executor import ExecutorExtension
 from cramph.node import CancelStatechart, StatechartNode
 from cramph.statechart import Statechart
-from experiments.exceptions import ContactForceExceeded
+from experiments.exceptions import ContactForceExceeded, SurfaceLost
 from giskardpy.motion_control import WorldStateInputSynchronization
+from giskardpy.motion_statechart.graph_node import MotionStatechartNode
+from giskardpy.motion_statechart.monitors.feature_monitors import HeightMonitor
 from giskardpy.motion_statechart.monitors.force_monitors import ContactForceReached
 from giskardpy.motion_statechart.tasks.admittance_tasks import NormalForce, Press
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
+    Point3,
     Pose,
     Vector3,
 )
@@ -203,10 +207,17 @@ class WipingDemonstration(RobotDemonstration, ABC):
     press however hard its contact control asks.
     """
 
+    surface_lost_depth: float | None = None
+    """
+    How far the tool may sink below the path it wipes along before the wipe cancels the
+    plan, in m, or ``None`` to let it sink however far its contact control asks.
+    """
+
     abort_retreat: float | None = None
     """
-    How far the tool is lifted away from the surface once :attr:`abort_force` stopped
-    the wipe, before the plan is cancelled, in m, or ``None`` to cancel it where it is.
+    How far the tool is lifted away from the surface once :attr:`abort_force` or
+    :attr:`surface_lost_depth` stopped the wipe, before the plan is cancelled, in m, or
+    ``None`` to cancel it where it is.
     """
 
     wipe_speed: float = 0.045
@@ -417,13 +428,14 @@ class WipingDemonstration(RobotDemonstration, ABC):
 
     def build_wipe(
         self, world: World, patch: WipedPatch
-    ) -> WipingAction | CancelledWhenTrue | TryInOrder:
+    ) -> StatechartNode:
         """
         :param world: World holding the robot and the sponge.
         :param patch: The patch to wipe, in the world frame.
         :return: Wiping that patch with :attr:`technique` at :attr:`wipe_speed`, its
             contact force controlled as :attr:`contact_control` says, and cancelled once
-            the sensor feels more than :attr:`abort_force` where there is one, after
+            the sensor feels more than :attr:`abort_force` or the tool sank more than
+            :attr:`surface_lost_depth` below its path, where they are given, after
             lifting the tool by :attr:`abort_retreat` where there is one.
         """
         sponge = world.get_semantic_annotations_by_type(Sponge)[0]
@@ -447,31 +459,72 @@ class WipingDemonstration(RobotDemonstration, ABC):
             ),
             maximum_linear_velocity=self.wipe_speed,
         )
-        if self.abort_force is None:
-            return wipe
-        monitor = ContactForceReached(
-            tip_link=sponge.get_tool_frame(), threshold=self.abort_force
-        )
-        exception = ContactForceExceeded(abort_force=self.abort_force)
-        if self.abort_retreat is None:
-            return CancelledWhenTrue(
-                monitor=monitor, monitored_node=wipe, exception=exception
+        guards: list[tuple[MotionStatechartNode, PlanFailure]] = []
+        if self.surface_lost_depth is not None:
+            guards.append(
+                (
+                    HeightMonitor(
+                        root_link=world.root,
+                        tip_link=sponge.get_tool_frame(),
+                        reference_point=Point3(
+                            x=patch.centre.x,
+                            y=patch.centre.y,
+                            z=patch.centre.z + sponge.contact_face_distance,
+                            reference_frame=patch.centre.reference_frame,
+                        ),
+                        tip_point=Point3(reference_frame=sponge.get_tool_frame()),
+                        lower_limit=-math.inf,
+                        upper_limit=-self.surface_lost_depth,
+                    ),
+                    SurfaceLost(surface_lost_depth=self.surface_lost_depth),
+                )
             )
+        if self.abort_force is not None:
+            guards.append(
+                (
+                    ContactForceReached(
+                        tip_link=sponge.get_tool_frame(), threshold=self.abort_force
+                    ),
+                    ContactForceExceeded(abort_force=self.abort_force),
+                )
+            )
+        # Each guard holds the ones before it, so the force abort also covers their
+        # retreats.
+        guarded: StatechartNode = wipe
+        for monitor, exception in guards:
+            if self.abort_retreat is None:
+                guarded = CancelledWhenTrue(
+                    monitor=monitor, monitored_node=guarded, exception=exception
+                )
+                continue
+            guarded = TryInOrder(
+                nodes=[
+                    StoppedWhenTrue(monitor=monitor, monitored_node=guarded),
+                    Sequence(
+                        nodes=[
+                            self.build_retreat(world),
+                            CancelStatechart(exception=exception),
+                        ]
+                    ),
+                ]
+            )
+        return guarded
+
+    def build_retreat(self, world: World) -> MoveManipulatorAction:
+        """
+        :param world: World holding the robot.
+        :return: Lifting the tool by :attr:`abort_retreat` along its axis, away from the
+            surface, from wherever it was stopped.
+        """
         end_effector = self.wiping_arm(world).end_effector
         # Stopping only freezes the arm, which keeps pressing as hard as it was stopped.
         # The tool frame's z axis points away from the arm.
-        retreat = MoveManipulatorAction(
+        return MoveManipulatorAction(
             target_pose=Pose.from_xyz_rpy(
                 z=-self.abort_retreat, reference_frame=end_effector.tool_frame
             ),
             end_effector=end_effector,
             allow_gripper_collision=True,
-        )
-        return TryInOrder(
-            nodes=[
-                StoppedWhenTrue(monitor=monitor, monitored_node=wipe),
-                Sequence(nodes=[retreat, CancelStatechart(exception=exception)]),
-            ]
         )
 
     @staticmethod

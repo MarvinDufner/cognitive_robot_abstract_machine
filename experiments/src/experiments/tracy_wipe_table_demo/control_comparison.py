@@ -11,7 +11,7 @@ position control with force control::
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from coraplex.demonstrations import ExecutionChoice
 from coraplex.plans.executors import PlanExecutor
@@ -49,15 +49,19 @@ class TracyWipeMisjudgedBench(TracyWipeTableDemonstration):
     See :attr:`~experiments.wiping_demonstration.WipingDemonstration.abort_retreat`.
     """
 
+    # On the real bench the sponge slid 1.6 cm into the grip over 36 s at 8 N, and the
+    # bare fingers only reached the bench after it had sunk 4.9 cm.
+    surface_lost_depth: float | None = 0.03
+    """
+    See :attr:`~experiments.wiping_demonstration.WipingDemonstration.surface_lost_depth`.
+    """
+
     normal_force: NormalForce = field(
         default_factory=lambda: NormalForce(
             # The October offset wipe held 8 N on the real bench; 15 N doubled the
             # friction the grip had to hold and let the sponge slide into it.
             force=Vector3(z=8.0),
             damping=300.0,
-            # Half the sponge's thickness, so that a sponge sliding into the grip stops
-            # the wipe before the bare fingers reach the bench.
-            maximum_depth=0.015,
         )
     )
     """
@@ -96,13 +100,10 @@ def main(
         height_error=height_error,
         abort_force=abort_force,
     )
-    # The descent, and the hybrid below its path, have to reach the real bench however
-    # high the plan believes it is.
+    # The descent has to reach the real bench however high the plan believes it is, and
+    # the tool may sink that much further below its path.
     demonstration.descent_overshoot += max(0.0, height_error)
-    demonstration.normal_force = replace(
-        demonstration.normal_force,
-        maximum_depth=demonstration.normal_force.maximum_depth + max(0.0, height_error),
-    )
+    demonstration.surface_lost_depth += max(0.0, height_error)
     demonstration.run()
 
 

@@ -515,20 +515,6 @@ def test_position_control_below_the_bench_is_cancelled_by_the_abort_force() -> N
         demonstration.run()
 
 
-def test_the_hybrid_on_the_misjudged_bench_gives_up_half_a_sponge_below_its_path() -> None:
-    """
-    The hybrid on the misjudged bench holds its force no deeper than half the
-    sponge's thickness below its path, so a sponge sliding into the grip stops it.
-    """
-    misjudged = TracyWipeMisjudgedBench(used_robot=Tracy)
-    world = misjudged.build_simulated_world()
-
-    sponge = world.get_semantic_annotations_by_type(Sponge)[0]
-    assert misjudged.normal_force.maximum_depth == pytest.approx(
-        sponge.contact_face_distance
-    )
-
-
 @pytest.mark.skipif(
     not runs_in_continuous_integration(), reason="MuJoCo tests only run in CI"
 )
