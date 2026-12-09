@@ -226,6 +226,16 @@ class WipingDemonstration(RobotDemonstration, ABC):
     contact over an uneven surface as well as on a flat one.
     """
 
+    # The default 0.4 m/s lifted Tracy's sponge 5 cm off the bench while it crossed to the
+    # first lane, in MuJoCo and on the real bench; 0.1 keeps it within 2 mm at 8 N and the
+    # lanes at the wipe speed.
+    cruise_velocity: float = 0.1
+    """
+    How fast the tool heads for the point it tracks along its path, in m/s, which has to
+    stay low enough for the contact control to hold the tool on the surface while it
+    crosses to the start of the path.
+    """
+
     sponge_resolution_time: timedelta = timedelta(milliseconds=500)
     """
     How long the simulation takes to resolve a contact with the sponge's pad, which is
@@ -426,9 +436,7 @@ class WipingDemonstration(RobotDemonstration, ABC):
             )
         ]
 
-    def build_wipe(
-        self, world: World, patch: WipedPatch
-    ) -> StatechartNode:
+    def build_wipe(self, world: World, patch: WipedPatch) -> StatechartNode:
         """
         :param world: World holding the robot and the sponge.
         :param patch: The patch to wipe, in the world frame.
@@ -458,6 +466,7 @@ class WipingDemonstration(RobotDemonstration, ABC):
                 else None
             ),
             maximum_linear_velocity=self.wipe_speed,
+            cruise_velocity=self.cruise_velocity,
         )
         guards: list[tuple[MotionStatechartNode, PlanFailure]] = []
         if self.surface_lost_depth is not None:

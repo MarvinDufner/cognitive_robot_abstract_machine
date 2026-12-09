@@ -194,6 +194,21 @@ def test_hybrid_control_holds_the_normal_force(kind: WipingDemonstrationKind) ->
     assert wipe.target_pose is patch.centre
 
 
+def test_the_wipe_heads_for_its_path_at_the_demonstration_cruise_velocity(
+    kind: WipingDemonstrationKind,
+) -> None:
+    """
+    The wipe crosses from where the tool was set down to the start of its path at the
+    demonstration's cruise velocity, which the contact control can follow.
+    """
+    demonstration = kind.build(contact_control=ContactControl.HYBRID)
+    world = demonstration.build_simulated_world()
+
+    wipe = demonstration.build_wipe(world, demonstration.first_patch(world))
+
+    assert wipe.cruise_velocity == demonstration.cruise_velocity
+
+
 def test_a_wipe_given_an_abort_force_is_cancelled_above_it(
     kind: WipingDemonstrationKind,
 ) -> None:

@@ -57,6 +57,7 @@ from coraplex.robot_plans.actions.base import (
 )
 from coraplex.robot_plans.mixins import MovesToolCenterPoint
 from cramph.composites import CancelledWhenTrue, Parallel, PausedUntilTrue
+from giskardpy.motion_statechart.cruise_velocities import DefaultCruiseVelocity
 from giskardpy.motion_statechart.weights import DefaultWeights
 from giskardpy.motion_statechart.monitors.cartesian_monitors import PositionReached
 from giskardpy.motion_statechart.monitors.progress_monitors import Stalled
@@ -256,6 +257,12 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
     :attr:`~FullBodyControlledAction.controlled_root`, in m/s, or ``None`` for no cap.
     """
 
+    cruise_velocity: float = DefaultCruiseVelocity.TRANSLATION
+    """
+    How fast the tool heads for the point it tracks along its path, in m/s, such as the
+    path's first point from wherever the tool starts.
+    """
+
     def __post_init__(self) -> None:
         """
         :raises ConflictingForceControl: If both a press and a normal force are given.
@@ -325,6 +332,7 @@ class ToolMotionAction(AlignedToolAction, ActionOfSteps, ABC):
                 maximum_skip_ahead=self.maximum_skip_ahead,
                 weight=float(DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE),
                 threshold=self.position_threshold,
+                cruise_velocity=self.cruise_velocity,
             ),
             DefaultWeights.WEIGHT_BELOW_COLLISION_AVOIDANCE,
             self.maximum_linear_velocity,

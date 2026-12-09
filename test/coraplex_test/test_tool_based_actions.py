@@ -907,6 +907,25 @@ def test_a_wipe_holding_a_normal_force_follows_its_path_with_a_hybrid_trajectory
     assert trajectory.normal_force is normal_force
 
 
+def test_a_tool_motion_heads_for_its_path_at_its_cruise_velocity(
+    tool_action_world,
+) -> None:
+    """
+    The trajectory following the tool path heads for it at the tool motion's cruise
+    velocity.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    wipe = wipe_around_a_target_pose(
+        tool_action_world,
+        normal_force=NormalForce(force=Vector3(z=10.0)),
+        cruise_velocity=0.1,
+    )
+
+    [goal] = _tool_path_goals(wipe, extensions)
+
+    assert _trajectory_of(goal).cruise_velocity == wipe.cruise_velocity
+
+
 def test_a_tool_motion_given_a_press_and_a_normal_force_is_rejected(
     tool_action_world,
 ) -> None:
