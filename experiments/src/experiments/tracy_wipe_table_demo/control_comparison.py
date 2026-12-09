@@ -37,9 +37,9 @@ class TracyWipeMisjudgedBench(TracyWipeTableDemonstration):
     How far above the real bench top the plan believes it is, in m; negative below.
     """
 
-    # In MuJoCo the force magnitude peaks at 51 N under the press, 61 N under the hybrid
-    # and 85 N under position control a centimetre too deep, but at 409 N two too deep.
-    abort_force: float | None = 100.0
+    # About 70 N toward the bench, with the sideways friction measured at 0.7 times that
+    # on the real bench. In MuJoCo position control a centimetre too deep peaks at 85 N.
+    abort_force: float | None = 85.0
     """
     See :attr:`~experiments.wiping_demonstration.WipingDemonstration.abort_force`.
     """
