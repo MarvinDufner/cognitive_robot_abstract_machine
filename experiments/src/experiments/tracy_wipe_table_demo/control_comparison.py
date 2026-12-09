@@ -61,7 +61,9 @@ class TracyWipeMisjudgedBench(TracyWipeTableDemonstration):
             # The October offset wipe held 8 N on the real bench; 15 N doubled the
             # friction the grip had to hold and let the sponge slide into it.
             force=Vector3(z=8.0),
-            damping=300.0,
+            # At 300 every 30-50 N stick-slip spike on the real bench lifted the tool
+            # at up to 14 cm/s and dropped the force to -10 N.
+            damping=500.0,
         )
     )
     """
