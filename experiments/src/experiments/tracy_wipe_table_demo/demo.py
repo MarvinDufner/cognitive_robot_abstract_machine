@@ -130,7 +130,7 @@ class TracyWipeTableDemonstration(WipingDemonstration):
             [
                 ParkArmsAction(arms=robot.all_arms),
                 *self.build_approach(context, patch.centre),
-                self.build_touchdown(context, patch.centre),
+                *self.build_touchdown(context, patch.centre),
                 self.build_wipe(world, patch),
             ],
         )

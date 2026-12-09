@@ -127,7 +127,7 @@ class ToolResponseMeasurement(WipingDemonstration, ABC):
             context,
             [
                 *self.preparation(context, patch),
-                self.build_touchdown(context, patch.centre),
+                *self.build_touchdown(context, patch.centre),
                 self._contact_measurement,
                 lift,
                 self._motion_measurement,

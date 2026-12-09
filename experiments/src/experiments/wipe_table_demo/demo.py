@@ -172,7 +172,7 @@ class WipeTableDemonstration(WipingDemonstration):
         for standing_pose in self.standing_poses(world)[: self.placements]:
             patch = self.reachable_patch(world, standing_pose)
             steps.append(NavigateAction(target_location=standing_pose))
-            steps.append(self.build_touchdown(context, patch.centre))
+            steps.extend(self.build_touchdown(context, patch.centre))
             steps.append(self.build_wipe(world, patch))
         return self.sequential_statechart(context, steps)
 

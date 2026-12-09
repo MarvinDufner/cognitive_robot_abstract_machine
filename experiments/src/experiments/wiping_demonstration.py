@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import timedelta
+from enum import StrEnum
 
 import numpy as np
 
@@ -22,13 +23,15 @@ from coraplex.robot_plans.actions.composite.tool_based import (
     WipingAction,
 )
 from coraplex.robot_plans.actions.core.robot_body import MoveManipulatorAction
-from cramph.composites import Sequence
+from cramph.composites import CancelledWhenTrue, Sequence
 from cramph.context import ContextExtension, StatechartContext
 from cramph.executor import ExecutorExtension
 from cramph.node import StatechartNode
 from cramph.statechart import Statechart
+from experiments.exceptions import ContactForceExceeded
 from giskardpy.motion_control import WorldStateInputSynchronization
-from giskardpy.motion_statechart.tasks.admittance_tasks import Press
+from giskardpy.motion_statechart.monitors.force_monitors import ContactForceReached
+from giskardpy.motion_statechart.tasks.admittance_tasks import NormalForce, Press
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
     Pose,
@@ -80,6 +83,32 @@ class WipedPatch:
     width: float
     """
     Width of the patch across the lanes, in m.
+    """
+
+
+# %% how the contact force is controlled
+
+
+class ContactControl(StrEnum):
+    """
+    How a wipe controls how hard the tool presses against the surface.
+    """
+
+    POSITION = "position"
+    """
+    The tool's face follows the surface where the plan believes it lies, whatever force
+    that takes.
+    """
+
+    PRESS = "press"
+    """
+    The tool follows the surface the plan believes in and yields to an admittance press.
+    """
+
+    HYBRID = "hybrid"
+    """
+    The tool follows the path across the surface normal and moves along the normal for a
+    force, wherever the surface really lies.
     """
 
 
@@ -141,7 +170,32 @@ class WipingDemonstration(RobotDemonstration, ABC):
         )
     )
     """
-    How hard the tool is held against the surface, and how it may yield to get there.
+    How hard the tool is held against the surface, and how it may yield to get there,
+    under :attr:`ContactControl.PRESS`.
+    """
+
+    contact_control: ContactControl = ContactControl.PRESS
+    """
+    How the wipe controls the contact force.
+    """
+
+    normal_force: NormalForce = field(
+        default_factory=lambda: NormalForce(
+            force=Vector3(z=15.0),
+            # Kept both robots' wipes steady on the MuJoCo bench, where 100 rang on the
+            # HSRB.
+            damping=300.0,
+        )
+    )
+    """
+    The force the tool is held against the surface with under
+    :attr:`ContactControl.HYBRID`.
+    """
+
+    abort_force: float | None = None
+    """
+    Force magnitude above which the wipe cancels the plan, in N, or ``None`` to let it
+    press however hard its contact control asks.
     """
 
     wipe_speed: float = 0.045
@@ -327,39 +381,68 @@ class WipingDemonstration(RobotDemonstration, ABC):
 
     def build_touchdown(
         self, context: StatechartContext, patch: Pose
-    ) -> LowerUntilContactAction:
+    ) -> list[LowerUntilContactAction]:
         """
         :param context: Plan context holding the robot.
         :param patch: Where the tool is set down, in the world frame.
-        :return: Lowering the tool until the sensor feels the surface.
+        :return: Lowering the tool until the sensor feels the surface, or nothing under
+            :attr:`ContactControl.POSITION`, which trusts the surface the plan believes
+            in.
         """
+        if self.contact_control is ContactControl.POSITION:
+            return []
         world = context.world
         below_the_surface = deepcopy(patch)
         below_the_surface.z = patch.z - self.descent_overshoot
-        return LowerUntilContactAction(
-            goal_pose=below_the_surface,
-            arm=self.wiping_arm(world),
-            tool=world.get_semantic_annotations_by_type(Sponge)[0],
-            contact_force=self.touchdown_force,
-            descent_velocity=self.descent_velocity,
-        )
+        return [
+            LowerUntilContactAction(
+                goal_pose=below_the_surface,
+                arm=self.wiping_arm(world),
+                tool=world.get_semantic_annotations_by_type(Sponge)[0],
+                contact_force=self.touchdown_force,
+                descent_velocity=self.descent_velocity,
+            )
+        ]
 
-    def build_wipe(self, world: World, patch: WipedPatch) -> WipingAction:
+    def build_wipe(
+        self, world: World, patch: WipedPatch
+    ) -> WipingAction | CancelledWhenTrue:
         """
         :param world: World holding the robot and the sponge.
         :param patch: The patch to wipe, in the world frame.
-        :return: Wiping that patch with :attr:`technique`, pressing with :attr:`press`
-            at :attr:`wipe_speed`.
+        :return: Wiping that patch with :attr:`technique` at :attr:`wipe_speed`, its
+            contact force controlled as :attr:`contact_control` says, and cancelled once
+            the sensor feels more than :attr:`abort_force` where there is one.
         """
-        return WipingAction(
+        sponge = world.get_semantic_annotations_by_type(Sponge)[0]
+        target_pose = patch.centre
+        if self.contact_control is ContactControl.POSITION:
+            # The path is followed by the sponge's centre, which sits behind its face.
+            target_pose = deepcopy(patch.centre)
+            target_pose.z = patch.centre.z + sponge.contact_face_distance
+        wipe = WipingAction(
             arm=self.wiping_arm(world),
-            tool=world.get_semantic_annotations_by_type(Sponge)[0],
-            target_pose=patch.centre,
+            tool=sponge,
+            target_pose=target_pose,
             patch_length=patch.length,
             patch_width=patch.width,
             technique=self.technique,
-            press=self.press,
+            press=self.press if self.contact_control is ContactControl.PRESS else None,
+            normal_force=(
+                self.normal_force
+                if self.contact_control is ContactControl.HYBRID
+                else None
+            ),
             maximum_linear_velocity=self.wipe_speed,
+        )
+        if self.abort_force is None:
+            return wipe
+        return CancelledWhenTrue(
+            monitor=ContactForceReached(
+                tip_link=sponge.get_tool_frame(), threshold=self.abort_force
+            ),
+            monitored_node=wipe,
+            exception=ContactForceExceeded(abort_force=self.abort_force),
         )
 
     @staticmethod

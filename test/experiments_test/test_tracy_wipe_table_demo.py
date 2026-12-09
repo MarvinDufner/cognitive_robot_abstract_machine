@@ -17,7 +17,12 @@ from coraplex.robot_plans.actions.composite.tool_based import (
 from coraplex.robot_plans.actions.core.robot_body import MoveManipulatorAction
 from cramph.context import StatechartContext
 from cramph.node import StatechartNode
+from experiments.exceptions import ContactForceExceeded
+from experiments.tracy_wipe_table_demo.control_comparison import (
+    TracyWipeMisjudgedBench,
+)
 from experiments.tracy_wipe_table_demo.demo import TracyWipeTableDemonstration
+from experiments.wiping_demonstration import ContactControl
 from experiments.tracy_wipe_table_demo.wavy_demo import (
     TracyWipeWavyBenchDemonstration,
 )
@@ -470,3 +475,40 @@ def test_the_whole_plan_compiles() -> None:
     compiled = executor.statechart.nodes
     assert any(isinstance(node, AdmittanceCartesianTrajectory) for node in compiled)
     assert any(isinstance(node, LowerUntilContactAction) for node in compiled)
+
+
+# %% comparing position and force control on a misjudged bench
+
+
+def test_the_plan_believes_the_bench_off_by_the_height_error() -> None:
+    """
+    The misjudged bench lies the height error above the bench top of the description.
+    """
+    height_error = -0.01
+    world = TracyWipeTableDemonstration(used_robot=Tracy).build_simulated_world()
+
+    misjudged = TracyWipeMisjudgedBench(used_robot=Tracy, height_error=height_error)
+
+    assert misjudged.surface_height(world) == pytest.approx(
+        TracyWipeTableDemonstration(used_robot=Tracy).surface_height(world)
+        + height_error
+    )
+
+
+@pytest.mark.skipif(
+    not runs_in_continuous_integration(), reason="MuJoCo tests only run in CI"
+)
+def test_position_control_below_the_bench_is_cancelled_by_the_abort_force() -> None:
+    """
+    A position-controlled wipe along a bench believed below the real one drives the
+    sponge into it until the abort force cancels the plan.
+    """
+    demonstration = TracyWipeMisjudgedBench(
+        used_robot=Tracy,
+        headless=True,
+        contact_control=ContactControl.POSITION,
+        height_error=-0.02,
+    )
+
+    with pytest.raises(ContactForceExceeded):
+        demonstration.run()

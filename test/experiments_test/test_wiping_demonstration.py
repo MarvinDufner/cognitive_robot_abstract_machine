@@ -16,9 +16,14 @@ from coraplex.plans.executors import (
     PlanExecutor,
     RealRobotPlanExecutor,
 )
+from coraplex.robot_plans.actions.composite.tool_based import WipingAction
+from cramph.composites import CancelledWhenTrue
+from cramph.context import StatechartContext
+from experiments.exceptions import ContactForceExceeded
 from experiments.tracy_wipe_table_demo.demo import TracyWipeTableDemonstration
 from experiments.wipe_table_demo.demo import WipeTableDemonstration
-from experiments.wiping_demonstration import WipingDemonstration
+from experiments.wiping_demonstration import ContactControl, WipingDemonstration
+from giskardpy.motion_statechart.monitors.force_monitors import ContactForceReached
 from semantic_digital_twin.adapters.sensors.force_torque import (
     PhysicallySimulatedContactWrench,
 )
@@ -126,6 +131,85 @@ def test_the_sponge_is_measured_by_the_sensor_of_the_hand_that_holds_it(
     )
 
     assert sensor in demonstration.wiping_arm(world).sensors
+
+
+# %% how the contact force is controlled
+
+
+def test_position_control_holds_the_sponge_face_on_the_surface_the_plan_believes_in(
+    kind: WipingDemonstrationKind,
+) -> None:
+    """
+    Under position control the sponge's centre follows the patch half a sponge above it,
+    so its face runs on the surface, with neither a press nor a normal force.
+    """
+    demonstration = kind.build(contact_control=ContactControl.POSITION)
+    world = demonstration.build_simulated_world()
+    patch = demonstration.first_patch(world)
+    sponge = world.get_semantic_annotations_by_type(Sponge)[0]
+
+    wipe = demonstration.build_wipe(world, patch)
+
+    assert (wipe.press, wipe.normal_force) == (None, None)
+    assert float(wipe.target_pose.z) == pytest.approx(
+        float(patch.centre.z) + sponge.contact_face_distance
+    )
+
+
+def test_position_control_does_not_feel_for_the_surface(
+    kind: WipingDemonstrationKind,
+) -> None:
+    """
+    Position control trusts the surface height the plan believes in, so it lowers the
+    tool onto nothing before it wipes.
+    """
+    demonstration = kind.build(contact_control=ContactControl.POSITION)
+    world = demonstration.build_simulated_world()
+    context = StatechartContext.with_extensions(
+        world, demonstration.build_context_extensions(world)
+    )
+
+    assert (
+        demonstration.build_touchdown(context, demonstration.first_patch(world).centre)
+        == []
+    )
+
+
+def test_hybrid_control_holds_the_normal_force(kind: WipingDemonstrationKind) -> None:
+    """
+    Under hybrid control the wipe holds the demonstration's normal force in place of its
+    press, along the patch as the plan believes it lies.
+    """
+    demonstration = kind.build(contact_control=ContactControl.HYBRID)
+    world = demonstration.build_simulated_world()
+    patch = demonstration.first_patch(world)
+
+    wipe = demonstration.build_wipe(world, patch)
+
+    assert wipe.press is None
+    assert wipe.normal_force is demonstration.normal_force
+    assert wipe.target_pose is patch.centre
+
+
+def test_a_wipe_given_an_abort_force_is_cancelled_above_it(
+    kind: WipingDemonstrationKind,
+) -> None:
+    """
+    A wipe given an abort force runs under a contact monitor on the sponge at that
+    force, which cancels the plan.
+    """
+    abort_force = 30.0
+    demonstration = kind.build(abort_force=abort_force)
+    world = demonstration.build_simulated_world()
+
+    guarded = demonstration.build_wipe(world, demonstration.first_patch(world))
+
+    assert isinstance(guarded, CancelledWhenTrue)
+    assert isinstance(guarded.monitored_node, WipingAction)
+    assert isinstance(guarded.monitor, ContactForceReached)
+    assert guarded.monitor.threshold == abort_force
+    assert guarded.monitor.tip_link is world.get_body_by_name(demonstration.sponge_name)
+    assert isinstance(guarded.exception, ContactForceExceeded)
 
 
 # %% where the readings come from
