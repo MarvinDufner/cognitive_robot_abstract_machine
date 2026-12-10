@@ -52,7 +52,9 @@ from coraplex.robot_plans.actions.core.robot_body import (
     SetGripperAction,
 )
 from coraplex.robot_plans.plan_transformations import (
+    ReleaseWhatTheGripperLetsGo,
     SimulationWeld,
+    SimulationWeldRelease,
     WeldWhatTheGripperTakes,
     CloseFingersToObjectWidth,
     DetectBeforeGrasp,
@@ -775,6 +777,17 @@ class WeldRecordingSimulation:
         """
         self.welds.append((body, held_body))
 
+    released_bodies: list[Body] = field(default_factory=list)
+    """
+    The bodies whose welds it was asked to release, in order.
+    """
+
+    def release_welds(self, *, body: Body) -> None:
+        """
+        Record the release.
+        """
+        self.released_bodies.append(body)
+
 
 def test_the_gripper_welds_what_it_closed_on_right_after_closing(
     pr2_apartment_context,
@@ -801,6 +814,36 @@ def test_the_gripper_welds_what_it_closed_on_right_after_closing(
     assert isinstance(weld, SimulationWeld)
     weld.on_tick()
     assert simulation.welds == [(view.right_arm.end_effector.tool_frame, milk.root)]
+
+
+def test_the_gripper_releases_what_is_welded_to_it_right_after_opening_only(
+    pr2_apartment_context,
+):
+    """
+    Right after the gripper opens, the welds on its tool frame are released; closing it
+    releases nothing.
+    """
+    world, view, extensions = pr2_apartment_context
+    end_effector = view.right_arm.end_effector
+    opening, closing = [
+        SetGripperAction(
+            gripper_configuration=end_effector.default_configuration(state)
+        )
+        for state in (GripperState.OPEN, GripperState.CLOSE)
+    ]
+    simulation = WeldRecordingSimulation()
+
+    plan = rewritten(
+        Sequence(nodes=[opening, closing]),
+        extensions,
+        [ReleaseWhatTheGripperLetsGo(simulation=simulation)],
+    )
+
+    [opened, release, closed] = steps_of(plan)
+    assert (opened, closed) == (opening, closing)
+    assert isinstance(release, SimulationWeldRelease)
+    release.on_tick()
+    assert simulation.released_bodies == [end_effector.tool_frame]
 
 
 # %% opening the drawer an object lies in

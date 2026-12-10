@@ -48,6 +48,7 @@ from coraplex.robot_plans.actions.core.pick_up import (
 from coraplex.robot_plans.actions.core.robot_body import (
     MoveFingersToWidthAction,
     ParkArmsAction,
+    SetGripperAction,
 )
 from coraplex.robot_plans.mixins import ReattachesBranches
 from cramph.composites import Sequence, StatementNode
@@ -66,6 +67,7 @@ from krrood.entity_query_language.core.variable import (
 from krrood.entity_query_language.factories import a, variable
 from krrood.entity_query_language.query.match import Match
 from krrood.patterns.subclass_safe_generic import SubClassSafeGeneric
+from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.reasoning.predicates import InsideOf
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
@@ -661,5 +663,64 @@ class WeldWhatTheGripperTakes(SequentialInsertion[GraspingAction]):
                 simulation=self.simulation,
                 body=plan_node.arm.end_effector.tool_frame,
                 held_body=plan_node.grasp_candidate.graspable.root,
+            )
+        ]
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class SimulationWeldRelease(SucceedsOnObservingTrue, StatechartNode):
+    """
+    Statechart node that releases every body welded to a body in a running physics
+    simulation, see :class:`SimulationWeld`, so what it held falls by its contacts
+    alone.
+    """
+
+    simulation: MujocoSim
+    """
+    The running simulation the bodies are released in.
+    """
+
+    body: Body
+    """
+    The body letting go of what is welded to it.
+    """
+
+    def on_tick(self) -> ObservationStateValue:
+        """
+        :meth:`StatechartNode.on_tick`, releasing the welds and observing true.
+        """
+        self.simulation.release_welds(body=self.body)
+        return ObservationStateValue.TRUE
+
+
+@dataclass(kw_only=True)
+class ReleaseWhatTheGripperLetsGo(SequentialInsertion[SetGripperAction]):
+    """
+    Releases whatever :class:`WeldWhatTheGripperTakes` welded to a gripper's tool frame
+    right after the gripper opened, so what it held falls once the fingers let go.
+    """
+
+    simulation: MujocoSim
+    """
+    The running simulation the plan is performed in.
+    """
+
+    @property
+    def position(self) -> InsertionPosition:
+        return InsertionPosition.AFTER
+
+    def is_applicable(self, plan_node: SetGripperAction) -> bool:
+        return (
+            plan_node.gripper_configuration.joint_state.state_type == GripperState.OPEN
+        )
+
+    def anchor(self, plan_node: SetGripperAction) -> StatechartNode:
+        return plan_node
+
+    def nodes_to_insert(self, plan_node: SetGripperAction) -> list[StatechartNode]:
+        return [
+            SimulationWeldRelease(
+                simulation=self.simulation,
+                body=plan_node.gripper_configuration.end_effector.tool_frame,
             )
         ]

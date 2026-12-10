@@ -593,6 +593,44 @@ class MujocoSimulator(BaseSimulator):
             info=f"Welded {held_body_name} to {body_name}",
         )
 
+    @BaseSimulator.simulator_callback
+    def release_welded_bodies(self, *, body_name: str) -> SimulatorCallbackResult:
+        """
+        Remove every weld holding a body to another, so the bodies it held move by
+        their contacts alone again.
+
+        :param body_name: The name of the body holding the others.
+        :return: A SimulatorCallbackResult indicating the success or failure of the
+            operation
+        """
+        if (
+            mujoco.mj_name2id(
+                m=self._mj_model, type=mujoco.mjtObj.mjOBJ_BODY, name=body_name
+            )
+            == -1
+        ):
+            return SimulatorCallbackResult(
+                type=SimulatorCallbackResult.ResultType.FAILURE_WITHOUT_EXECUTION,
+                info=f"Body {body_name} not found",
+            )
+        welds = [
+            equality
+            for equality in self._mj_spec.equalities
+            if equality.type == mujoco.mjtEq.mjEQ_WELD and equality.name1 == body_name
+        ]
+        if not welds:
+            return SimulatorCallbackResult(
+                type=SimulatorCallbackResult.ResultType.SUCCESS_WITHOUT_EXECUTION,
+                info=f"Nothing is welded to {body_name}",
+            )
+        for weld in welds:
+            self._mj_spec.delete(weld)
+        self._recompile()
+        return SimulatorCallbackResult(
+            type=SimulatorCallbackResult.ResultType.SUCCESS_AFTER_EXECUTION_ON_MODEL,
+            info=f"Released {len(welds)} bodies welded to {body_name}",
+        )
+
     def _add_weld(
         self, *, body_id: int, held_body_id: int, torque_scale: float
     ) -> None:

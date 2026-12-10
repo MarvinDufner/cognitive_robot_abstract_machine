@@ -2714,6 +2714,32 @@ class WeldFailedError(UsageError):
 
 
 @dataclass(kw_only=True)
+class WeldReleaseFailedError(UsageError):
+    """
+    Raised when a simulation cannot release the bodies welded to a body.
+    """
+
+    body_name: str
+    """
+    Name of the body whose welds were to be released.
+    """
+
+    reason: str
+    """
+    What the simulator reported.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"The simulation could not release the bodies welded to {self.body_name}: "
+            f"{self.reason}"
+        )
+
+    def suggest_correction(self) -> str:
+        return "Release only bodies of the world the simulation was built from."
+
+
+@dataclass(kw_only=True)
 class SnapshotDoesNotFitSimulationError(UsageError):
     """
     Raised when a simulation is restored from a snapshot of a simulation that was built

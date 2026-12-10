@@ -65,6 +65,7 @@ from semantic_digital_twin.exceptions import (
     SimulationNotStartedError,
     SnapshotDoesNotFitSimulationError,
     WeldFailedError,
+    WeldReleaseFailedError,
 )
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
@@ -5262,6 +5263,22 @@ class MujocoSim(MultiSim):
             raise WeldFailedError(
                 body_name=body_name, held_body_name=held_body_name, reason=result.info
             )
+
+    def release_welds(self, *, body: Body) -> None:
+        """
+        Release every body welded to a body, see :meth:`weld`, so it moves by its
+        contacts alone again.
+
+        :param body: The body holding the others.
+        :raises WeldReleaseFailedError: If the simulation lacks the body.
+        """
+        body_name = self.synchronizer.element_names.of(body)
+        result = self.simulator.release_welded_bodies(body_name=body_name)
+        if result.type not in (
+            SimulatorCallbackResult.ResultType.SUCCESS_WITHOUT_EXECUTION,
+            SimulatorCallbackResult.ResultType.SUCCESS_AFTER_EXECUTION_ON_MODEL,
+        ):
+            raise WeldReleaseFailedError(body_name=body_name, reason=result.info)
 
     @property
     def _physics_state_size(self) -> int:
