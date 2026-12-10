@@ -2,21 +2,102 @@
 """
 ROS 2 node and utilities to filter and differentiate force-torque signals.
 
-Provides a configurable low-pass filtering pipeline with optional offset
-removal and a smoothed first derivative for six-axis wrench data.
+The node republishes a six-axis wrench through one of several filters, which can be
+switched while it runs, so force control can be compared on the raw and on filtered
+readings.
 """
+
 from __future__ import annotations
 
 import dataclasses
+from abc import ABC, abstractmethod
+from collections import deque
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import Vector3, Wrench
-from geometry_msgs.msg import WrenchStamped
+from geometry_msgs.msg import Vector3, Wrench, WrenchStamped
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
-from scipy.signal import butter, sosfilt
+from rclpy.parameter import Parameter
+from rclpy.publisher import Publisher
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.subscription import Subscription
+from scipy.signal import butter, sosfilt, sosfilt_zi
+from std_msgs.msg import String
+from typing_extensions import get_type_hints
+
+from giskardpy.data_types.exceptions import SetupException
+from giskardpy.ros2_tools.exceptions import (
+    CutoffAboveNyquistError,
+    NonPositiveFilterSettingError,
+    ParameterFixedAtStartError,
+    SmoothingFactorOutOfRangeError,
+    UnknownParameterChoiceError,
+)
+from krrood.ormatic.utils import classproperty
+
+# %% filter modes
+
+
+class WrenchFilterMode(StrEnum):
+    """
+    How the node filters each reading before it republishes it.
+    """
+
+    PASS_THROUGH = "pass_through"
+    """
+    Every reading unchanged, which costs only the node's own transport.
+    """
+
+    MEDIAN = "median"
+    """
+    The median of the last :attr:`FilterConfig.window_length` readings, per axis.
+    """
+
+    MOVING_AVERAGE = "moving_average"
+    """
+    The mean of the last :attr:`FilterConfig.window_length` readings, per axis.
+    """
+
+    EXPONENTIAL = "exponential"
+    """
+    An exponentially weighted average with :attr:`FilterConfig.smoothing_factor`.
+    """
+
+    BUTTERWORTH = "butterworth"
+    """
+    A Butterworth low-pass of :attr:`FilterConfig.order_main` cutting off at
+    :attr:`FilterConfig.cutoff_main_hz`.
+    """
+
+    SPIKE_GATE = "spike_gate"
+    """
+    Every reading unchanged, except an axis that lies more than
+    :attr:`FilterConfig.spike_tolerance` off the median of the last
+    :attr:`FilterConfig.window_length` readings, which is replaced by that median.
+    """
+
+
+class OffsetRemoval(StrEnum):
+    """
+    Whether a slowly learned offset is subtracted from the readings.
+    """
+
+    NONE = "none"
+    """
+    The readings keep their offset, so a sustained contact force stays in them.
+    """
+
+    EWMA = "ewma"
+    """
+    An exponentially weighted average of the readings is subtracted, which also
+    removes any force held for longer than the average remembers.
+    """
+
+
+# %% configuration
 
 
 @dataclass
@@ -29,39 +110,73 @@ class FilterConfig:
     """
     Name of the topic with the unfiltered force torque data.
     """
+
     topic_filtered_out_suffix: str = "filtered"
     """
     Suffix to append to the topic_in topic name to produce the filtered output topic.
     """
+
     topic_derivative_out_suffix: str = "filtered/derivative"
     """
-    Suffix to append to the topic_in topic name to produce the first time derivative the filtered output topic.
+    Suffix to append to the topic_in topic name to produce the first time derivative the
+    filtered output topic.
     """
+
+    topic_active_filter_out_suffix: str = "filtered/active_filter"
+    """
+    Suffix to append to the topic_in topic name to produce the topic naming the filter
+    in use, which keeps its last message for late subscribers such as a recorder.
+    """
+
     expected_rate_hz: float = 100.0
     """
     Expected rate of the input topic, used to compute the filter cutoff frequencies.
     """
+
+    mode: WrenchFilterMode = WrenchFilterMode.BUTTERWORTH
+    """
+    How each reading is filtered.
+    """
+
+    window_length: int = 3
+    """
+    How many of the latest readings a median, moving average or spike gate looks at.
+    """
+
+    smoothing_factor: float = 0.5
+    """
+    Weight of the newest reading in the exponential filter, in (0, 1].
+    """
+
+    spike_tolerance: float = 3.0
+    """
+    How far an axis may lie off the median of its window before the spike gate replaces
+    it, in the readings' unit.
+    """
+
     cutoff_main_hz: float = 5.0
     """
     Cutoff frequency for the main low-pass filter.
     """
+
     order_main: int = 3
     """
     Order of the main low-pass filter.
     """
+
     cutoff_diff_hz: float = 3.0
     """
     Cutoff frequency for the derivative low-pass filter.
     """
+
     order_diff: int = 2
     """
     Order of the derivative low-pass filter.
     """
-    offset_mode: str = "ewma"
+
+    offset_mode: OffsetRemoval = OffsetRemoval.NONE
     """
-    Method for offset removal from the signal. Options:
-    - "ewma": Use exponentially weighted moving average to estimate and remove offset
-    - "none": Disable offset removal
+    Whether a slowly learned offset is subtracted before filtering.
     """
 
     offset_alpha: float = 0.005
@@ -71,11 +186,9 @@ class FilterConfig:
     Valid range: (0.0, 1.0), typical values: 0.001 to 0.01
     """
 
-    warmup_samples: int = 50
+    warmup_samples: int = 0
     """
-    Number of initial samples to discard before publishing filtered output.
-    This prevents startup transients from affecting the filtered signal.
-    The node will process but not publish the first N samples.
+    Number of initial samples to process without publishing them.
     """
 
     qos_depth: int = 10
@@ -91,136 +204,339 @@ class FilterConfig:
     - False: Use BEST_EFFORT delivery (faster but may drop messages)
     """
 
-    def __post_init__(self) -> None:
+    def validate(self) -> None:
         """
-        Run validation after dataclass initialization.
+        :raises SetupException: If this configuration cannot run, see
+            :meth:`configuration_error`.
+        """
+        error = self.configuration_error()
+        if error is not None:
+            raise error
 
-        Ensures that the configuration values are consistent before use.
+    def configuration_error(self) -> SetupException | None:
         """
-        self.sanity_check_params()
+        :return: Why this configuration cannot run, or ``None`` if it can.
+        """
+        values = dataclasses.asdict(self)
+        for setting in (
+            "expected_rate_hz",
+            "window_length",
+            "cutoff_main_hz",
+            "order_main",
+            "cutoff_diff_hz",
+            "order_diff",
+        ):
+            if values[setting] <= 0:
+                return NonPositiveFilterSettingError(
+                    setting=setting, value=values[setting]
+                )
+        if not 0.0 < self.smoothing_factor <= 1.0:
+            return SmoothingFactorOutOfRangeError(
+                smoothing_factor=self.smoothing_factor
+            )
+        for cutoff in (self.cutoff_main_hz, self.cutoff_diff_hz):
+            if cutoff >= self.expected_rate_hz / 2.0:
+                return CutoffAboveNyquistError(
+                    cutoff_frequency=cutoff, sampling_frequency=self.expected_rate_hz
+                )
+        return None
 
-    def sanity_check_params(self):
+    @classproperty
+    def parameters_fixed_at_start(cls) -> frozenset[str]:
         """
-        Validate configuration values.
-
-        Ensures that all numerical parameters are within acceptable ranges and
-        that categorical parameters use supported values.
+        The parameters a running node cannot change, because its topics are set up
+        from them as it starts.
         """
-        if self.offset_mode not in ("ewma", "none"):
-            raise ValueError("Parameter 'offset_mode' must be 'ewma' or 'none'")
-        if self.order_main <= 0 or self.order_diff <= 0:
-            raise ValueError("Filter orders must be positive integers")
-        if self.expected_rate_hz <= 0.0:
-            raise ValueError("expected_rate_hz must be > 0")
+        return frozenset(
+            {
+                "topic_in",
+                "topic_filtered_out_suffix",
+                "topic_derivative_out_suffix",
+                "topic_active_filter_out_suffix",
+                "qos_depth",
+                "qos_reliable",
+            }
+        )
 
     @property
     def topic_filtered_out(self) -> str:
         """
-        Build the topic name for the filtered wrench output.
-
-        Concatenates the input topic with the configured filtered suffix.
-
-        :return: Full topic name for the filtered wrench output.
+        The topic the filtered wrench is published on.
         """
-        return (
-            self.topic_in.rstrip("/") + "/" + self.topic_filtered_out_suffix.lstrip("/")
-        )
+        return self._topic_with_suffix(self.topic_filtered_out_suffix)
 
     @property
     def topic_derivative_out(self) -> str:
         """
-        Build the topic name for the derivative output.
-
-        Concatenates the input topic with the configured derivative suffix.
-
-        :return: Full topic name for the derivative wrench output.
+        The topic the derivative of the filtered wrench is published on.
         """
-        return (
-            self.topic_in.rstrip("/")
-            + "/"
-            + self.topic_derivative_out_suffix.lstrip("/")
+        return self._topic_with_suffix(self.topic_derivative_out_suffix)
+
+    @property
+    def topic_active_filter_out(self) -> str:
+        """
+        The topic naming the filter in use.
+        """
+        return self._topic_with_suffix(self.topic_active_filter_out_suffix)
+
+    def _topic_with_suffix(self, suffix: str) -> str:
+        """
+        :param suffix: A topic suffix.
+        :return: :attr:`topic_in` with the suffix appended as a further level.
+        """
+        return self.topic_in.rstrip("/") + "/" + suffix.lstrip("/")
+
+    def build_wrench_filter(self) -> WrenchFilter:
+        """
+        :return: A fresh filter of :attr:`mode` with this configuration's settings.
+        """
+        match self.mode:
+            case WrenchFilterMode.PASS_THROUGH:
+                return PassThroughFilter()
+            case WrenchFilterMode.MEDIAN:
+                return MedianFilter(window_length=self.window_length)
+            case WrenchFilterMode.MOVING_AVERAGE:
+                return MovingAverageFilter(window_length=self.window_length)
+            case WrenchFilterMode.EXPONENTIAL:
+                return ExponentialFilter(smoothing_factor=self.smoothing_factor)
+            case WrenchFilterMode.BUTTERWORTH:
+                return LowPassButterworthFilter(
+                    cutoff_hz=self.cutoff_main_hz,
+                    sampling_frequency=self.expected_rate_hz,
+                    order=self.order_main,
+                )
+            case WrenchFilterMode.SPIKE_GATE:
+                return SpikeGate(
+                    window_length=self.window_length,
+                    spike_tolerance=self.spike_tolerance,
+                )
+
+    def declare_parameters(self, node: Node) -> None:
+        """
+        Declare every field as a parameter of the node, defaulting to this
+        configuration's value, so it can be overridden as the node starts.
+
+        :param node: The node to declare the parameters on.
+        """
+        for name, value in dataclasses.asdict(self).items():
+            node.declare_parameter(
+                name, str(value) if isinstance(value, StrEnum) else value
+            )
+
+    @classmethod
+    def parameter_error(cls, parameters: list[Parameter]) -> SetupException | None:
+        """
+        :param parameters: Parameters naming fields of this configuration.
+        :return: Why one of them names a choice its field does not offer, or ``None``.
+        """
+        field_types = get_type_hints(cls)
+        for parameter in parameters:
+            field_type = field_types[parameter.name]
+            if isinstance(field_type, type) and issubclass(field_type, StrEnum):
+                if parameter.value not in set(field_type):
+                    return UnknownParameterChoiceError(
+                        parameter=parameter.name,
+                        value=str(parameter.value),
+                        choices=[str(choice) for choice in field_type],
+                    )
+        return None
+
+    @classmethod
+    def field_values(cls, parameters: list[Parameter]) -> dict[str, object]:
+        """
+        :param parameters: Parameters naming fields of this configuration, free of a
+            :meth:`parameter_error`.
+        :return: Their values, converted to the types of the fields they name.
+        """
+        field_types = get_type_hints(cls)
+        return {
+            parameter.name: field_types[parameter.name](parameter.value)
+            for parameter in parameters
+        }
+
+
+# %% filters
+
+
+@dataclass
+class WrenchFilter(ABC):
+    """
+    Filters a stream of readings, one reading at a time.
+    """
+
+    @abstractmethod
+    def step(self, reading: np.ndarray) -> np.ndarray:
+        """
+        :param reading: The newest reading, one value per axis.
+        :return: The filtered reading.
+        """
+
+
+@dataclass
+class PassThroughFilter(WrenchFilter):
+    """
+    Hands every reading on unchanged.
+    """
+
+    def step(self, reading: np.ndarray) -> np.ndarray:
+        return reading
+
+
+@dataclass
+class SlidingWindowFilter(WrenchFilter, ABC):
+    """
+    Filters each reading from the window of the latest readings, which starts out
+    holding only the first reading.
+    """
+
+    window_length: int = 3
+    """
+    How many of the latest readings the window holds.
+    """
+
+    _window: deque[np.ndarray] = field(init=False, repr=False)
+    """
+    The latest readings, oldest first.
+    """
+
+    def __post_init__(self) -> None:
+        self._window = deque(maxlen=self.window_length)
+
+    def step(self, reading: np.ndarray) -> np.ndarray:
+        self._window.append(reading)
+        return self.filtered_reading(np.stack(self._window), reading)
+
+    @abstractmethod
+    def filtered_reading(self, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
+        """
+        :param window: The latest readings, one row each, oldest first and ending with
+            ``reading``.
+        :param reading: The newest reading.
+        :return: The filtered reading.
+        """
+
+
+@dataclass
+class MedianFilter(SlidingWindowFilter):
+    """
+    The median of the window, per axis.
+    """
+
+    def filtered_reading(self, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
+        return np.median(window, axis=0)
+
+
+@dataclass
+class MovingAverageFilter(SlidingWindowFilter):
+    """
+    The mean of the window, per axis.
+    """
+
+    def filtered_reading(self, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
+        return window.mean(axis=0)
+
+
+@dataclass
+class SpikeGate(SlidingWindowFilter):
+    """
+    The reading itself, except on an axis lying more than :attr:`spike_tolerance` off
+    the window's median, which is replaced by that median.
+    """
+
+    spike_tolerance: float = 3.0
+    """
+    How far an axis may lie off the window's median, in the readings' unit.
+    """
+
+    def filtered_reading(self, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
+        median = np.median(window, axis=0)
+        return np.where(np.abs(reading - median) > self.spike_tolerance, median, reading)
+
+
+@dataclass
+class ExponentialFilter(WrenchFilter):
+    """
+    An exponentially weighted average of the readings, starting at the first reading.
+    """
+
+    smoothing_factor: float = 0.5
+    """
+    Weight of the newest reading, in (0, 1].
+    """
+
+    _average: np.ndarray | None = field(init=False, default=None, repr=False)
+    """
+    The average so far, or ``None`` before the first reading.
+    """
+
+    def step(self, reading: np.ndarray) -> np.ndarray:
+        if self._average is None:
+            self._average = reading
+        self._average = (
+            self.smoothing_factor * reading
+            + (1.0 - self.smoothing_factor) * self._average
+        )
+        return self._average
+
+
+@dataclass
+class LowPassButterworthFilter(WrenchFilter):
+    """
+    Stateful Butterworth low-pass filter in second-order sections, starting settled at
+    the first reading.
+    """
+
+    cutoff_hz: float
+    """
+    Cutoff frequency of the low-pass filter in hertz.
+    """
+
+    sampling_frequency: float
+    """
+    Sampling frequency of the input signal in hertz.
+    """
+
+    order: int
+    """
+    Order of the Butterworth filter.
+    """
+
+    second_order_sections: np.ndarray = field(init=False, repr=False)
+    """
+    The filter's coefficients, one row ``[b0, b1, b2, a0, a1, a2]`` per second-order
+    section.
+    """
+
+    filter_state: np.ndarray | None = field(init=False, default=None, repr=False)
+    """
+    The state of each section per axis, or ``None`` before the first reading.
+    """
+
+    def __post_init__(self) -> None:
+        self.second_order_sections = butter(
+            int(self.order),
+            float(self.cutoff_hz) / (0.5 * float(self.sampling_frequency)),
+            btype="low",
+            output="sos",
         )
 
-    @classmethod
-    def from_ros2_params(cls, node: Node) -> FilterConfig:
-        """
-        Build a configuration from ROS 2 node parameters.
+    def step(self, reading: np.ndarray) -> np.ndarray:
+        reading = np.atleast_1d(np.asarray(reading, dtype=float))
+        if self.filter_state is None:
+            # Settled at the first reading, so the output does not ramp up from zero.
+            self.filter_state = (
+                sosfilt_zi(self.second_order_sections)[:, :, np.newaxis] * reading
+            )
+        filtered, self.filter_state = sosfilt(
+            self.second_order_sections,
+            reading[np.newaxis, :],
+            axis=0,
+            zi=self.filter_state,
+        )
+        return filtered[0]
 
-        Declares parameters with defaults on the provided node and
-        then reads their current values into a new configuration.
 
-        :param node: ROS 2 node used to declare and read parameters.
-        :return: New configuration populated from the node parameters.
-        """
-        cls._declare_parameters_from_config(node)
-        return cls._read_parameters_to_config(node)
-
-    @classmethod
-    def _declare_parameters_from_config(cls, node: Node) -> None:
-        """
-        Declare all configuration fields as ROS 2 parameters on the node.
-
-        Uses type-appropriate neutral defaults for fields without explicit
-        defaults so that parameters exist and can be overridden externally.
-
-        :param node: Node on which parameters will be declared.
-        """
-        for f in dataclasses.fields(cls):
-            # Compute a neutral default for required fields (no default provided)
-            if f.default is not dataclasses.MISSING:
-                default_val = f.default
-            elif getattr(f, "default_factory", dataclasses.MISSING) is not dataclasses.MISSING:  # type: ignore[attr-defined]
-                default_val = f.default_factory()  # type: ignore[misc]
-            else:
-                # Required without default: declare with neutral type-based default
-                if f.type is str:
-                    default_val = ""
-                elif f.type is bool:
-                    default_val = False
-                elif f.type is int:
-                    default_val = 0
-                else:
-                    # fallback float/others
-                    default_val = 0.0
-            node.declare_parameter(f.name, default_val)
-
-    @classmethod
-    def _read_parameters_to_config(cls, node: Node) -> FilterConfig:
-        """
-        Read ROS 2 parameters into a new configuration instance.
-
-        Uses typed accessors to remain compatible across ROS 2 distributions.
-
-        :param node: Node from which parameters are read.
-        :return: Configuration populated from the node parameters.
-        """
-
-        # Typed getters for maximum ROS 2 compatibility across distros
-        def get_str(name: str) -> str:
-            return str(node.get_parameter(name).get_parameter_value().string_value)
-
-        def get_bool(name: str) -> bool:
-            return bool(node.get_parameter(name).get_parameter_value().bool_value)
-
-        def get_int(name: str) -> int:
-            return int(node.get_parameter(name).get_parameter_value().integer_value)
-
-        def get_float(name: str) -> float:
-            return float(node.get_parameter(name).get_parameter_value().double_value)
-
-        kwargs = {}
-        for f in dataclasses.fields(cls):
-            if f.type == "str":
-                kwargs[f.name] = get_str(f.name)
-            elif f.type == "bool":
-                kwargs[f.name] = get_bool(f.name)
-            elif f.type == "int":
-                kwargs[f.name] = get_int(f.name)
-            else:
-                # Treat anything else as float in this config
-                kwargs[f.name] = get_float(f.name)
-
-        return cls(**kwargs)
+# %% offset and derivative
 
 
 @dataclass
@@ -262,74 +578,6 @@ class OffsetEstimator:
 
 
 @dataclass
-class LowPassButterworthFilter:
-    """
-    Stateful Butterworth low-pass filter using Second-Order-Sections form for stability.
-    """
-
-    cutoff_hz: float
-    """
-    Cutoff frequency of the low-pass filter in hertz.
-    """
-    sampling_frequency: float
-    """
-    Sampling frequency of the input signal in hertz.
-    """
-    order: int
-    """
-    Order of the Butterworth filter.
-    """
-    second_order_sections: np.ndarray = field(init=False, repr=False)
-    """
-    Internal filter coefficients that define how the low-pass filter processes signals.
-
-    This array contains the mathematical recipe for the Butterworth filter, broken down
-    into smaller, more stable pieces called "second-order sections". Think of it like
-    having a complex filter recipe split into simpler sub-recipes that work together.
-
-    Why this approach?
-    - **Stability**: Large filters can become numerically unstable when represented as 
-      a single equation. Breaking them into smaller pieces prevents this.
-    - **Accuracy**: Each smaller piece maintains better precision during calculations.
-
-    Technical details:
-    - Shape: (n_sections, 6) where n_sections ≈ filter_order/2
-    - Each row contains 6 coefficients [b0, b1, b2, a0, a1, a2] for one filter section
-    - Created automatically from filter parameters (cutoff frequency, order, sample rate)
-    - Used internally by scipy.signal.sosfilt() for real-time filtering
-
-    You don't need to modify this directly - it's automatically generated when the
-    filter is initialized with your desired cutoff frequency and filter order.
-    """
-
-    filter_state: np.ndarray = field(init=False, repr=False)
-    """
-    Internal filter state for streaming processing.
-    """
-
-    def __post_init__(self) -> None:
-        nyq = 0.5 * float(self.sampling_frequency)
-        wn = float(self.cutoff_hz) / nyq
-        self.second_order_sections = butter(
-            int(self.order), wn, btype="low", output="sos"
-        )
-        # zi per SOS section: shape (n_sections, 2)
-        self.filter_state = np.zeros((self.second_order_sections.shape[0], 2))
-
-    def step(self, x: float) -> float:
-        """
-        Process a single sample through the filter.
-
-        :param x: Input sample.
-        :return: Filtered sample.
-        """
-        y, self.filter_state = sosfilt(
-            self.second_order_sections, [x], zi=self.filter_state
-        )
-        return float(y[-1])
-
-
-@dataclass
 class DerivativeEstimator:
     """
     First derivative via sample-to-sample difference using provided dt.
@@ -359,160 +607,178 @@ class DerivativeEstimator:
         return float(dx)
 
 
+# %% processing one wrench
+
+
 @dataclass
 class WrenchProcessor:
     """
-    Composes offset removal, main low-pass, derivative, and derivative smoothing for six axes.
+    Removes the offset where configured, filters the wrench and differentiates the
+    filtered wrench.
     """
 
     config: FilterConfig
     """
     Configuration that defines filter and derivative behavior.
     """
-    remove_offset: bool = field(init=False)
+
+    wrench_filter: WrenchFilter = field(init=False)
     """
-    Whether offset removal is enabled based on the configuration.
+    The filter of :attr:`FilterConfig.mode`.
     """
-    offset: list = field(init=False, repr=False)
+
+    offset: list[OffsetEstimator] = field(init=False, repr=False)
     """
-    Per-axis offset estimators for the six wrench components.
+    One offset estimator per axis, none without offset removal.
     """
-    main: list = field(init=False, repr=False)
+
+    differentiators: list[DerivativeEstimator] = field(init=False, repr=False)
     """
-    Per-axis main low-pass filters for the six wrench components.
+    One differentiator per axis of the filtered wrench.
     """
-    diff: list = field(init=False, repr=False)
+
+    derivative_smoothing: LowPassButterworthFilter = field(init=False, repr=False)
     """
-    Per-axis discrete derivative estimators for the six wrench components.
-    """
-    diff_smooth: list = field(init=False, repr=False)
-    """
-    Per-axis smoothing low-pass filters applied to the derivative signals.
+    Smooths the derivative of all axes.
     """
 
     def __post_init__(self) -> None:
         """
-        Initialize per-axis processors according to the configuration.
-
-        Creates optional offset estimators, main low-pass filters, derivative
-        estimators, and derivative smoothing filters for each of the six axes.
-
-        :return: None
+        :raises SetupException: If the configuration cannot run.
         """
-        fs = float(self.config.expected_rate_hz)
-        self.remove_offset = self.config.offset_mode != "none"
-        self.offset = [
-            OffsetEstimator(self.config.offset_alpha) if self.remove_offset else None
-            for _ in range(6)
-        ]
-        self.main = [
-            LowPassButterworthFilter(
-                self.config.cutoff_main_hz, fs, self.config.order_main
-            )
-            for _ in range(6)
-        ]
-        self.diff = [DerivativeEstimator() for _ in range(6)]
-        self.diff_smooth = [
-            LowPassButterworthFilter(
-                self.config.cutoff_diff_hz, fs, self.config.order_diff
-            )
-            for _ in range(6)
-        ]
+        self.config.validate()
+        self.wrench_filter = self.config.build_wrench_filter()
+        self.offset = (
+            []
+            if self.config.offset_mode == OffsetRemoval.NONE
+            else [OffsetEstimator(self.config.offset_alpha) for _ in range(6)]
+        )
+        self.differentiators = [DerivativeEstimator() for _ in range(6)]
+        self.derivative_smoothing = LowPassButterworthFilter(
+            self.config.cutoff_diff_hz,
+            self.config.expected_rate_hz,
+            self.config.order_diff,
+        )
 
     @staticmethod
-    def _axes_from_wrench(w: Wrench) -> list[float]:
+    def _axes_from_wrench(w: Wrench) -> np.ndarray:
         """
-        Extract the six scalar components from a wrench message.
-
-        Returns force (x, y, z) followed by torque (x, y, z).
-
         :param w: Input wrench message.
-        :return: List of six values: force (x, y, z) then torque (x, y, z).
+        :return: Force (x, y, z) followed by torque (x, y, z).
         """
-        return [w.force.x, w.force.y, w.force.z, w.torque.x, w.torque.y, w.torque.z]
+        return np.array(
+            [w.force.x, w.force.y, w.force.z, w.torque.x, w.torque.y, w.torque.z],
+            dtype=float,
+        )
 
     @staticmethod
-    def _wrench_from_axes(a: list[float]) -> Wrench:
+    def _wrench_from_axes(a: np.ndarray) -> Wrench:
         """
-        Build a wrench message from six scalar components.
-
-        Interprets the list as force (x, y, z) followed by torque (x, y, z).
-
-        :param a: Six values: force (x, y, z) then torque (x, y, z).
+        :param a: Force (x, y, z) followed by torque (x, y, z).
         :return: Wrench message with forces and torques set.
         """
-        f = Vector3(x=float(a[0]), y=float(a[1]), z=float(a[2]))
-        t = Vector3(x=float(a[3]), y=float(a[4]), z=float(a[5]))
-        return Wrench(force=f, torque=t)
+        return Wrench(
+            force=Vector3(x=float(a[0]), y=float(a[1]), z=float(a[2])),
+            torque=Vector3(x=float(a[3]), y=float(a[4]), z=float(a[5])),
+        )
 
     def process(self, w: Wrench, dt: float) -> tuple[Wrench, Wrench]:
         """
-        Filter a wrench and compute its smoothed first derivative.
-
-        Applies optional offset removal, a main low-pass filter, a discrete
-        derivative, and a secondary low-pass on the derivative for each axis.
-        Returns a tuple of the filtered wrench and the derivative wrench.
-
         :param w: Input wrench to process.
-        :param dt: Time step in seconds between samples.
-        :return: Tuple of (filtered wrench, derivative wrench).
+        :param dt: Time step in seconds since the previous wrench.
+        :return: The filtered wrench and its smoothed derivative.
         """
         axes = self._axes_from_wrench(w)
-        filtered = [0.0] * 6
-        deriv = [0.0] * 6
-        for i, x in enumerate(axes):
-            x_in = float(x)
-            if self.remove_offset and self.offset[i] is not None:
-                x_in = x_in - self.offset[i].update(x_in)
-            xf = self.main[i].step(x_in)
-            dxf = self.diff[i].step(xf, dt)
-            dxf_sm = self.diff_smooth[i].step(dxf)
-            filtered[i] = xf
-            deriv[i] = dxf_sm
-        return self._wrench_from_axes(filtered), self._wrench_from_axes(deriv)
+        if self.offset:
+            axes = axes - np.array(
+                [estimator.update(x) for estimator, x in zip(self.offset, axes)]
+            )
+        filtered = self.wrench_filter.step(axes)
+        derivative = np.array(
+            [
+                differentiator.step(x, dt)
+                for differentiator, x in zip(self.differentiators, filtered)
+            ]
+        )
+        return (
+            self._wrench_from_axes(filtered),
+            self._wrench_from_axes(self.derivative_smoothing.step(derivative)),
+        )
+
+
+# %% ros node
 
 
 @dataclass(eq=False)
 class ForceTorqueFilterNode(Node):
     """
-    ROS 2 node: subscribes to a raw WrenchStamped and publishes filtered and derivative topics.
+    ROS 2 node: subscribes to a raw WrenchStamped and publishes the filtered wrench, its
+    derivative, and which filter is in use.
 
-    It publishes two topics:
-    - filtered: the denoised signal with offset removed
-    - filtered/diff: the first derivative of the filtered signal with reduced noise
+    Every field of :class:`FilterConfig` is a parameter of the node; setting one while
+    the node runs switches the filter from the next reading on, except
+    :attr:`FilterConfig.parameters_fixed_at_start`.
     """
 
-    config: FilterConfig | None = None
+    config: FilterConfig = field(default_factory=FilterConfig)
     """
-    Optional configuration to initialize the node. If not provided, parameters are read from the ROS 2 node.
+    The configuration the node starts from, whose values parameters given as the node
+    starts override.
     """
+
     processor: WrenchProcessor = field(init=False, repr=False)
     """
     Internal processor that performs filtering and derivative computation.
     """
+
     last_stamp_ns: int | None = None
     """
     Timestamp of the last processed message in nanoseconds.
     """
+
     sample_count: int = 0
     """
     Count of received samples used for warm-up gating.
     """
 
+    subscription: Subscription = field(init=False, repr=False)
+    """
+    Receives the raw wrench.
+    """
+
+    pub_filtered: Publisher = field(init=False, repr=False)
+    """
+    Publishes the filtered wrench.
+    """
+
+    pub_diff: Publisher = field(init=False, repr=False)
+    """
+    Publishes the derivative of the filtered wrench.
+    """
+
+    pub_active_filter: Publisher = field(init=False, repr=False)
+    """
+    Publishes which filter is in use, whenever it changes.
+    """
+
     def __post_init__(self) -> None:
         """
-        Set up the ROS 2 node, parameters, quality of service, and topics.
+        Read the parameters, and set up the processor and the topics.
 
-        Creates the processor pipeline, declares and reads parameters, and
-        wires subscriptions and publishers for filtered and derivative output.
-
-        :return: None
+        :raises SetupException: If the parameters describe a configuration that cannot
+            run.
         """
         super().__init__("force_torque_filter")
-
-        # Declare parameters with defaults, then read actual values
-        if self.config is None:
-            self.config = FilterConfig.from_ros2_params(self)
+        self.config.declare_parameters(self)
+        parameters = [
+            self.get_parameter(configured.name)
+            for configured in dataclasses.fields(FilterConfig)
+        ]
+        error = FilterConfig.parameter_error(parameters)
+        if error is not None:
+            raise error
+        self.config = FilterConfig(**FilterConfig.field_values(parameters))
+        self.processor = WrenchProcessor(self.config)
 
         qos = QoSProfile(
             reliability=(
@@ -523,10 +789,14 @@ class ForceTorqueFilterNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=self.config.qos_depth,
         )
-
-        self.processor = WrenchProcessor(self.config)
-
-        self.sub = self.create_subscription(
+        # Kept for subscribers that join later, such as a recorder started mid-run.
+        latched = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+        self.subscription = self.create_subscription(
             WrenchStamped, self.config.topic_in, self._on_msg, qos
         )
         self.pub_filtered = self.create_publisher(
@@ -535,19 +805,55 @@ class ForceTorqueFilterNode(Node):
         self.pub_diff = self.create_publisher(
             WrenchStamped, self.config.topic_derivative_out, qos
         )
+        self.pub_active_filter = self.create_publisher(
+            String, self.config.topic_active_filter_out, latched
+        )
+        self.add_on_set_parameters_callback(self._on_parameters)
+        self._publish_active_filter()
 
-        self.get_logger().info("ForceTorqueFilterNode started")
+    def _publish_active_filter(self) -> None:
+        """
+        Publish and log the filter in use.
+        """
+        description = repr(self.processor.wrench_filter)
+        self.pub_active_filter.publish(String(data=description))
+        self.get_logger().info(f"Filtering {self.config.topic_in} with {description}")
+
+    def _on_parameters(self, parameters: list[Parameter]) -> SetParametersResult:
+        """
+        Switch to the configuration the changed parameters describe, starting the
+        filter afresh, or refuse it.
+
+        :param parameters: The parameters that change.
+        :return: Whether the change was applied, and why not.
+        """
+        fixed = [
+            parameter.name
+            for parameter in parameters
+            if parameter.name in FilterConfig.parameters_fixed_at_start
+        ]
+        error = (
+            ParameterFixedAtStartError(parameter=fixed[0])
+            if fixed
+            else FilterConfig.parameter_error(parameters)
+        )
+        if error is None:
+            changed = dataclasses.replace(
+                self.config, **FilterConfig.field_values(parameters)
+            )
+            error = changed.configuration_error()
+        if error is not None:
+            return SetParametersResult(successful=False, reason=error.error_message())
+        self.config = changed
+        self.processor = WrenchProcessor(self.config)
+        self._publish_active_filter()
+        return SetParametersResult(successful=True)
 
     def _on_msg(self, msg: WrenchStamped) -> None:
         """
-        Callback that processes an incoming wrench sample.
-
-        - Computes dt from the message header timestamp
-        - Processes the signal to produce filtered and derivative outputs
-        - Applies a warm-up gate to avoid startup transients
+        Filter one reading and publish it, unless the node is still warming up.
 
         :param msg: Incoming wrench message with header timestamp.
-        :return: None
         """
         stamp = msg.header.stamp
         cur_ns = int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
@@ -557,13 +863,10 @@ class ForceTorqueFilterNode(Node):
         self.last_stamp_ns = cur_ns
 
         self.sample_count += 1
-        dt_use = dt if dt > 0.0 else 1.0 / max(1e-6, self.config.expected_rate_hz)
+        dt_use = dt if dt > 0.0 else 1.0 / self.config.expected_rate_hz
 
         filt_wrench, diff_wrench = self.processor.process(msg.wrench, dt_use)
 
-        # Warmup gate to avoid startup transients
-        # Do not publish for the first `warmup_samples` messages, inclusive of the Nth sample
-        # so that exactly publishing `warmup_samples` inputs produces zero outputs.
         if self.sample_count <= self.config.warmup_samples:
             return
 
@@ -578,12 +881,9 @@ class ForceTorqueFilterNode(Node):
         self.pub_diff.publish(out_diff)
 
 
-def main():
+def main() -> None:
     """
-    Run the force-torque filter as a ROS 2 node.
-
-    Initializes rclpy, spins the node, and shuts down on exit.
-
+    Run the force-torque filter as a ROS 2 node, configured by its parameters.
     """
     rclpy.init()
     node = ForceTorqueFilterNode()

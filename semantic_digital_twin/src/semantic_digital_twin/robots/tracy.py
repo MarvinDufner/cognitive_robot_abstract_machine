@@ -340,10 +340,12 @@ class TracyWrenchTopic(StrEnum):
     The topics each arm's force/torque reading travels on.
     """
 
-    LEFT = "/left_arm/force_torque_sensor_broadcaster/wrench"
+    LEFT = "/left_arm/force_torque_sensor_broadcaster/wrench/filtered"
     """
-    The left arm's contact wrench. The control program tares the sensor as it starts,
-    so what the driver publishes already has the gripper's weight taken off it.
+    The left arm's contact wrench after :class:`~giskardpy.ros2_tools.force_torque_filter_node.ForceTorqueFilterNode`,
+    which has to run on the driver's topic without this ``/filtered`` suffix. The control
+    program tares the sensor as it starts, so the driver's wrench already has the
+    gripper's weight taken off it.
     """
 
     RIGHT = "/right_arm/force_torque_sensor_broadcaster/wrench"
