@@ -548,8 +548,8 @@ class LaundryBasketDemonstration(RobotDemonstration):
     """
     Performs the plan in MuJoCo by default, where friction alone holds the lifted
     T-shirt, or welded to the hand by a :class:`GraspWeldingPlanExecutor`. A
-    :class:`~coraplex.hsrb_hand.RealHSRBPlanExecutor` performs it on the real HSR, whose
-    hand moves through the grasp action of its gripper controller.
+    :class:`~coraplex.plans.executors.RealRobotPlanExecutor` performs it on the real
+    HSR, whose hand moves through the trajectory server of its gripper controller.
     """
 
     collision_avoidance: bool = True

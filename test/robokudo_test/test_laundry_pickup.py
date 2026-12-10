@@ -35,6 +35,7 @@ from semantic_digital_twin.world import World
 
 from .dataset.laundry_basket_on_floor import LaundryBasketScene
 from .test_cloth_unfolding import update_in_pipeline
+from semantic_digital_twin.datastructures.camera_resolution import CameraResolution
 
 pytestmark = pytest.mark.usefixtures("annotator_output_buffer")
 
@@ -215,7 +216,11 @@ def test_the_laundry_farthest_from_a_tilted_floor_is_grasped(
     [grasp] = laundry_grasps(basket)
     depth = RegisteredDepthImage.from_cas(cas)
     basket_rows, basket_columns = np.nonzero(
-        basket.roi.full_image_mask((scene.image_size, scene.image_size))
+        basket.roi.place_mask(
+            image_resolution=CameraResolution(
+                width=scene.image_size, height=scene.image_size
+            )
+        )
     )
     left_wall = np.nanmin(
         depth.world_points(np.column_stack([basket_columns, basket_rows]))[:, 0]

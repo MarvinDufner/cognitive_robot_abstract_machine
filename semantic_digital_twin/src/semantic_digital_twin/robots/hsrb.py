@@ -32,6 +32,7 @@ from semantic_digital_twin.datastructures.definitions import (
     TorsoState,
 )
 from semantic_digital_twin.datastructures.camera_model import FieldOfViewCameraModel
+from semantic_digital_twin.datastructures.camera_resolution import CameraResolution
 from semantic_digital_twin.datastructures.field_of_view import FieldOfView
 from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
@@ -130,16 +131,15 @@ class HSRBFrame(StrEnum):
     """
 
 
-class HSRBAction(StrEnum):
+class HSRBActionServer(StrEnum):
     """
-    The ROS actions the drivers of the real HSRB serve, by the name they serve them
-    under.
+    Action servers of the real HSRB that drive parts no velocity controller commands.
     """
 
-    HAND_GRASP = "/gripper_controller/grasp"
+    GRIPPER_TRAJECTORY = "/gripper_controller/follow_joint_trajectory"
     """
-    Drives the hand's motor with a torque until the hand stalls, on what it holds or at
-    the end of its stroke.
+    The ``control_msgs/FollowJointTrajectory`` server of the hand, which moves
+    :attr:`HSRBJoint.HAND_MOTOR`.
     """
 
 
@@ -320,6 +320,11 @@ class HSRBGripper(
 
 @dataclass(eq=False)
 class HSRBHandCamera(RobotCamera[FieldOfViewCameraModel]):
+    """
+    The wide-angle camera in the palm of the hand of the HSRB, which hsr_description
+    gives 640 by 480 square pixels and 2 radians across.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -336,8 +341,9 @@ class HSRBHandCamera(RobotCamera[FieldOfViewCameraModel]):
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(
-                    horizontal_angle=0.99483, vertical_angle=0.75049
-                )
+                    horizontal_angle=2.0, vertical_angle=1.72552
+                ),
+                image_resolution=CameraResolution(width=640, height=480),
             ),
             minimal_height=0.75049,
             maximal_height=0.99483,
@@ -404,6 +410,11 @@ class HSRBArm(Arm[HSRBGripper], HasSensors[HSRBHandCamera], ServoedRobotPart):
 
 @dataclass(eq=False)
 class HSRBHeadCenterCamera(RobotCamera[FieldOfViewCameraModel]):
+    """
+    The wide-angle camera in the middle of the head of the HSRB, between its stereo
+    cameras, which hsr_description gives 640 by 480 square pixels and 2 radians across.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -420,8 +431,9 @@ class HSRBHeadCenterCamera(RobotCamera[FieldOfViewCameraModel]):
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(
-                    horizontal_angle=0.99483, vertical_angle=0.75049
-                )
+                    horizontal_angle=2.0, vertical_angle=1.72552
+                ),
+                image_resolution=CameraResolution(width=640, height=480),
             ),
             minimal_height=0.75049,
             maximal_height=0.99483,
@@ -431,6 +443,11 @@ class HSRBHeadCenterCamera(RobotCamera[FieldOfViewCameraModel]):
 
 @dataclass(eq=False)
 class HSRBHeadLeftCamera(RobotCamera[FieldOfViewCameraModel]):
+    """
+    The left camera of the stereo pair in the head of the HSRB, a Chameleon that
+    hsr_description gives 1280 by 960 square pixels and 67 degrees across.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -447,8 +464,9 @@ class HSRBHeadLeftCamera(RobotCamera[FieldOfViewCameraModel]):
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(
-                    horizontal_angle=0.99483, vertical_angle=0.75049
-                )
+                    horizontal_angle=1.16763, vertical_angle=0.92004
+                ),
+                image_resolution=CameraResolution(width=1280, height=960),
             ),
             minimal_height=0.75049,
             maximal_height=0.99483,
@@ -457,6 +475,11 @@ class HSRBHeadLeftCamera(RobotCamera[FieldOfViewCameraModel]):
 
 @dataclass(eq=False)
 class HSRBHeadRightCamera(RobotCamera[FieldOfViewCameraModel]):
+    """
+    The right camera of the stereo pair in the head of the HSRB, a Chameleon that
+    hsr_description gives 1280 by 960 square pixels and 67 degrees across.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -473,8 +496,9 @@ class HSRBHeadRightCamera(RobotCamera[FieldOfViewCameraModel]):
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(
-                    horizontal_angle=0.99483, vertical_angle=0.75049
-                )
+                    horizontal_angle=1.16763, vertical_angle=0.92004
+                ),
+                image_resolution=CameraResolution(width=1280, height=960),
             ),
             minimal_height=0.75049,
             maximal_height=0.99483,
@@ -483,6 +507,11 @@ class HSRBHeadRightCamera(RobotCamera[FieldOfViewCameraModel]):
 
 @dataclass(eq=False)
 class HSRBHeadRGBDCamera(RobotCamera[FieldOfViewCameraModel]):
+    """
+    The Asus Xtion on top of the head of the HSRB, taking color and depth images, which
+    hsr_description gives 640 by 480 square pixels and 58 degrees across.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -499,8 +528,9 @@ class HSRBHeadRGBDCamera(RobotCamera[FieldOfViewCameraModel]):
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(
-                    horizontal_angle=0.99483, vertical_angle=0.75049
-                )
+                    horizontal_angle=1.01229, vertical_angle=0.78799
+                ),
+                image_resolution=CameraResolution(width=640, height=480),
             ),
             minimal_height=0.75049,
             maximal_height=0.99483,

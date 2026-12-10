@@ -27,6 +27,8 @@ from robokudo.types.tf import Pose
 if TYPE_CHECKING:
     import numpy.typing as npt
 
+    from semantic_digital_twin.datastructures.camera_resolution import CameraResolution
+
 
 @dataclass(kw_only=True)
 class Point2D(Type):
@@ -174,26 +176,23 @@ class ImageROI(Type):
     Rectangular region of interest
     """
 
-    def full_image_mask(self, image_shape: tuple[int, int]) -> npt.NDArray[np.uint8]:
+    def place_mask(
+        self, *, image_resolution: CameraResolution
+    ) -> npt.NDArray[np.uint8]:
         """
-        :param image_shape: The height and width of the image the region lies in.
-        :return: The mask placed on an otherwise empty image, cut at the image's edges
-            where the region reaches past them.
+        Place the region's mask at its position in a full-size image.
+
+        The region must have a mask covering the part of the region inside the image.
+
+        :param image_resolution: The dimensions of the original image.
+        :return: The mask in image coordinates, with zero outside the region.
         """
-        image_height, image_width = image_shape
-        mask_height, mask_width = self.mask.shape[:2]
-        top, left = self.roi.pos.y, self.roi.pos.x
-        inside_top, inside_left = max(top, 0), max(left, 0)
-        inside_bottom = min(top + mask_height, image_height)
-        inside_right = min(left + mask_width, image_width)
-        mask = np.zeros(image_shape, dtype=np.uint8)
-        if inside_bottom <= inside_top or inside_right <= inside_left:
-            return mask
-        mask[inside_top:inside_bottom, inside_left:inside_right] = self.mask[
-            inside_top - top : inside_bottom - top,
-            inside_left - left : inside_right - left,
-        ]
-        return mask
+        image_mask = np.zeros(
+            (image_resolution.height, image_resolution.width), dtype=np.uint8
+        )
+        left, top, right, bottom = self.roi.get_corner_points()
+        image_mask[max(top, 0) : bottom, max(left, 0) : right] = self.mask
+        return image_mask
 
 
 @dataclass(kw_only=True)
