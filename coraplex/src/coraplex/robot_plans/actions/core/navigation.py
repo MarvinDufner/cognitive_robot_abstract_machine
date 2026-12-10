@@ -15,6 +15,7 @@ from datetime import timedelta
 import numpy as np
 
 from coraplex.exceptions import NoFloorBelowRobot, NotOnASingleLevelException
+from coraplex.plans.context_extensions import RobotAccess
 from coraplex.robot_plans.actions.core.exceptions import NavigationGoalOutsideFreeSpace
 from cramph.node import StatechartNode
 from coraplex.robot_plans.actions.base import (
@@ -124,14 +125,15 @@ class NavigateAction(DrivesBase, GoalAction, HasPlanarGoalPoseParameter):
         """
         super().on_start()
         self._last_progress_report = time.monotonic()
-        logger.info(f"Navigation started: {self._describe_drive()}")
+        if self._reports_drive:
+            logger.info(f"Navigation started: {self._describe_drive()}")
 
     def on_tick(self) -> None:
         """
         Log the drive's progress every :attr:`_progress_report_period`.
         """
         now = time.monotonic()
-        if (
+        if not self._reports_drive or (
             now - self._last_progress_report
             < self._progress_report_period.total_seconds()
         ):
@@ -144,10 +146,20 @@ class NavigateAction(DrivesBase, GoalAction, HasPlanarGoalPoseParameter):
         """
         :meth:`GoalAction.on_end`, logging how far from the goal the drive ended.
         """
-        logger.info(
-            f"Navigation ended {self.life_cycle_state.name}: {self._describe_drive()}"
-        )
+        if self._reports_drive:
+            logger.info(
+                f"Navigation ended {self.life_cycle_state.name}: "
+                f"{self._describe_drive()}"
+            )
         super().on_end()
+
+    @property
+    def _reports_drive(self) -> bool:
+        """
+        :return: Whether the drive is logged, which needs the robot of the context: a
+            statechart Giskard runs has no :class:`RobotAccess`.
+        """
+        return self.context.get_extension(extension_type=RobotAccess) is not None
 
     def _describe_drive(self) -> str:
         """
