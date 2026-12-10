@@ -1143,8 +1143,9 @@ class LaundryBasketPerception(
 ):
     """
     Statechart node that asks RoboKudo's doing-laundry engine for the laundry baskets in
-    view and moves a basket to the one seen nearest to it. The basket keeps its
-    orientation, which the engine estimates only up to half a turn.
+    view and moves a basket across the floor to the one seen nearest to it. The basket
+    keeps its orientation, which the engine estimates only up to half a turn, and its
+    height, since the engine reports the middle of the points it saw of the basket.
     """
 
     basket: LaundryBasket
@@ -1218,13 +1219,19 @@ class LaundryBasketPerception(
             f"yaw={math.degrees(float(basket_pose.yaw)):.0f} deg in {world.root.name}."
         )
         for designator in designators:
+            box_sizes = ", ".join(
+                f"{shape_size.dimensions.x:.2f} x {shape_size.dimensions.y:.2f} x "
+                f"{shape_size.dimensions.z:.2f} m"
+                for shape_size in designator.shape_size
+            )
             for pose_stamped in designator.pose:
                 position = pose_stamped.pose.position
                 logger.info(
                     f"RoboKudo reported {designator.type!r} at x={position.x:.2f} "
                     f"y={position.y:.2f} z={position.z:.2f} in frame "
                     f"{pose_stamped.header.frame_id!r} stamped "
-                    f"{pose_stamped.header.stamp.sec}.{pose_stamped.header.stamp.nanosec:09d}."
+                    f"{pose_stamped.header.stamp.sec}.{pose_stamped.header.stamp.nanosec:09d}, "
+                    f"its box {box_sizes or 'of unknown size'}."
                 )
         detections = [
             Detection(
@@ -1255,13 +1262,24 @@ class LaundryBasketPerception(
             logger.info(
                 f"RoboKudo sees a basket in {detection.pose.reference_frame.name} at "
                 f"x={float(world_P_detection.x):.2f} y={float(world_P_detection.y):.2f} "
-                f"z={float(world_P_detection.z):.2f} in {world.root.name}, "
-                f"{float(base_P_detection.x):+.2f} m ahead of and "
+                f"z={float(world_P_detection.z):.2f} "
+                f"yaw={math.degrees(float(world_P_detection.yaw)):.0f} deg in "
+                f"{world.root.name}, {float(base_P_detection.x):+.2f} m ahead of and "
                 f"{float(base_P_detection.y):+.2f} m left of the base, "
                 f"{distance:.2f} m from where it was assumed."
             )
-        nearest = detections[distances.index(min(distances))]
-        nearest.apply_to(world, trust_orientation=False)
+        world_P_nearest = world.transform(
+            detections[distances.index(min(distances))].pose, world.root
+        )
+        Detection(
+            semantic_annotation=LaundryBasket,
+            pose=Pose.from_xyz_rpy(
+                x=float(world_P_nearest.x),
+                y=float(world_P_nearest.y),
+                z=float(basket_position.z),
+                reference_frame=world.root,
+            ),
+        ).apply_to(world, trust_orientation=False)
         basket_pose = self.basket.root.global_pose
         base_P_basket = world.transform(basket_pose, robot.root)
         logger.info(

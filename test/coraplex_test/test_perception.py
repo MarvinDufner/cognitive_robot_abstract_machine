@@ -2041,7 +2041,7 @@ def test_the_basket_is_moved_to_where_the_engine_found_it(
     find_basket(free_laundry_basket, rclpy_node)
 
     position = free_laundry_basket.root.global_pose.position
-    assert position.to_np().flatten()[:3].tolist() == pytest.approx(found_position)
+    assert position.to_np().flatten()[:2].tolist() == pytest.approx(found_position[:2])
 
 
 def test_the_found_basket_keeps_its_orientation(
@@ -2065,6 +2065,26 @@ def test_the_found_basket_keeps_its_orientation(
     )
 
 
+def test_the_found_basket_keeps_its_height(
+    free_laundry_basket, rclpy_node, query_server_reporting
+) -> None:
+    """
+    The engine reports the middle of the points it saw of the basket, which lies higher
+    than the middle of a basket seen from above, so the basket keeps the height the
+    world gave it.
+    """
+    expected_height = float(free_laundry_basket.root.global_pose.z)
+    query_server_reporting(
+        [ReportedObject(class_label="laundry basket", position=(2.3, -0.8, 0.29))]
+    )
+
+    find_basket(free_laundry_basket, rclpy_node)
+
+    assert float(free_laundry_basket.root.global_pose.z) == pytest.approx(
+        expected_height
+    )
+
+
 def test_of_several_baskets_found_the_one_nearest_the_basket_is_taken(
     free_laundry_basket, rclpy_node, query_server_reporting
 ) -> None:
@@ -2083,7 +2103,9 @@ def test_of_several_baskets_found_the_one_nearest_the_basket_is_taken(
     find_basket(free_laundry_basket, rclpy_node)
 
     position = free_laundry_basket.root.global_pose.position
-    assert position.to_np().flatten()[:3].tolist() == pytest.approx(nearest_position)
+    assert position.to_np().flatten()[:2].tolist() == pytest.approx(
+        nearest_position[:2]
+    )
 
 
 def test_the_engine_is_asked_for_the_laundry_baskets_in_view(
