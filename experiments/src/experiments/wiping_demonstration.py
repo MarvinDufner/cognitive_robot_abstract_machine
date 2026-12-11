@@ -236,10 +236,10 @@ class WipingDemonstration(RobotDemonstration, ABC):
     crosses to the start of the path.
     """
 
-    sponge_resolution_time: timedelta = timedelta(milliseconds=500)
+    sponge_resolution_time: timedelta = timedelta(milliseconds=200)
     """
-    How long the simulation takes to resolve a contact with the sponge's pad, which is
-    how soft the pad is.
+    How long the simulation takes to resolve a contact with the sponge's pad, which with
+    :attr:`sponge_impedance` sets how far the pad squashes under the wiping force.
 
     .. warning:: A tenth of this makes the pad a rigid block the press can only chase.
     """
@@ -250,10 +250,13 @@ class WipingDemonstration(RobotDemonstration, ABC):
     """
 
     sponge_impedance: ContactImpedance = field(
-        default_factory=lambda: ContactImpedance(minimum=0.4, maximum=0.7, width=0.01)
+        default_factory=lambda: ContactImpedance(minimum=0.1, maximum=0.2, width=0.01)
     )
     """
     How the sponge's surface gives way, softly over a centimetre of squash.
+
+    .. warning:: A higher impedance lets a change of the arm's joint torques reach the
+        contact force within one control cycle, faster than a real sponge answers.
     """
 
     approach_height: float = 0.08
