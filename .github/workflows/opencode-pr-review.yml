@@ -1,0 +1,179 @@
+name: OpenCode PR review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: opencode-pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      github.event.pull_request.user.login == 'MarvinDufner' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/marvindufner/cognitive_robot_abstract_machine:jazzy
+    defaults:
+      run:
+        shell: bash -ieo pipefail {0}
+    env:
+      UV_CACHE_DIR: /opt/ros/.uv_cache
+      UV_INDEX: https://download.pytorch.org/whl/cpu
+      UV_INDEX_STRATEGY: unsafe-best-match
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check OpenCode credentials
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          if [[ -z "$OPENCODE_API_KEY" ]]; then
+            echo "::error::Add an OPENCODE_API_KEY Actions secret to enable OpenCode Go reviews."
+            exit 1
+          fi
+
+      - name: Install OpenCode
+        run: |
+          curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 2.5.1 --no-modify-path
+          opencode --version
+
+      - name: Prepare the repository test environment
+        id: test-environment
+        continue-on-error: true
+        run: |
+          source /opt/ros/cram-env/bin/activate
+          apt-get update
+          apt-get install -y xvfb libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libegl1
+          uv sync --extra dev --active
+
+      - name: Review with GPT-6 Luna
+        id: primary-review
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TEST_ENVIRONMENT: ${{ steps.test-environment.outcome }}
+        run: |
+          opencode run \
+            --model opencode-go/gpt-6-luna \
+            --agent pr-reviewer \
+            --auto \
+            --file .github/prompts/pr-review.md \
+            "Review PR #${PR_NUMBER}. Compare base commit ${BASE_SHA} with head commit ${HEAD_SHA}. The test environment setup outcome was ${TEST_ENVIRONMENT}. Follow the attached review instructions." \
+            > "$RUNNER_TEMP/gpt-review.md"
+
+          test -s "$RUNNER_TEMP/gpt-review.md"
+          if grep -Fxq 'ESCALATION=STANDARD' "$RUNNER_TEMP/gpt-review.md"; then
+            echo "escalate=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "escalate=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Escalate complex review to DeepSeek V4 Pro
+        id: escalation-review
+        if: steps.primary-review.outputs.escalate == 'true'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        continue-on-error: true
+        run: |
+          opencode run \
+            --model opencode-go/deepseek-v4-pro \
+            --agent pr-reviewer \
+            --auto \
+            --file .github/prompts/pr-review-escalation.md \
+            "Independently review PR #${PR_NUMBER}, comparing ${BASE_SHA} with ${HEAD_SHA}. The first-pass GPT-6 Luna review follows:
+
+          $(cat "$RUNNER_TEMP/gpt-review.md")" \
+            > "$RUNNER_TEMP/deepseek-review.md"
+
+          test -s "$RUNNER_TEMP/deepseek-review.md"
+
+      - name: Prepare the PR review comment
+        env:
+          ESCALATED: ${{ steps.primary-review.outputs.escalate }}
+          DEEPSEEK_OUTCOME: ${{ steps.escalation-review.outcome }}
+        run: |
+          if [[ "$ESCALATED" != "true" ]]; then
+            {
+              echo "## OpenCode review — GPT-6 Luna"
+              echo
+              sed '1{/^ESCALATION=STANDARD$/d;}' "$RUNNER_TEMP/gpt-review.md"
+            } > "$RUNNER_TEMP/final-review.md"
+          elif [[ "$DEEPSEEK_OUTCOME" == "success" ]]; then
+            {
+              echo "## OpenCode review — GPT-6 Luna + DeepSeek V4 Pro"
+              echo
+              cat "$RUNNER_TEMP/deepseek-review.md"
+            } > "$RUNNER_TEMP/final-review.md"
+          else
+            {
+              echo "## OpenCode review — GPT-6 Luna"
+              echo
+              echo "> DeepSeek V4 Pro escalation was attempted but did not complete; this review contains the GPT-6 Luna pass only."
+              echo
+              sed '1{/^ESCALATION=COMPLEX$/d;}' "$RUNNER_TEMP/gpt-review.md"
+            } > "$RUNNER_TEMP/final-review.md"
+          fi
+
+          test -s "$RUNNER_TEMP/final-review.md"
+
+      - name: Create or update the PR review comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs")
+            const issueNumber = context.payload.pull_request.number
+            const marker = "<!-- opencode-pr-review -->"
+            const review = fs.readFileSync(
+              `${process.env.RUNNER_TEMP}/final-review.md`,
+              "utf8",
+            ).trim()
+            const body = `${marker}\n${review}`
+            const { owner, repo } = context.repo
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              { owner, repo, issue_number: issueNumber },
+            )
+            const previous = comments
+              .reverse()
+              .find(
+                (comment) =>
+                  comment.user?.login === "github-actions[bot]" &&
+                  comment.body?.includes(marker),
+              )
+
+            if (previous) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: previous.id,
+                body,
+              })
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                body,
+              })
+            }
