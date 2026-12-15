@@ -24,6 +24,8 @@ from coraplex.datastructures.enums import (
     WipingTechnique,
 )
 
+# %% tool paths
+
 LocalCurve = Callable[[float], np.ndarray]
 """
 A curve mapping a normalized time in [0, 1] to a local 3D point.
@@ -152,6 +154,9 @@ class ToolPath:
         )
 
 
+# %% planar curves
+
+
 def ramp(tau: float, tau_end: float, d_max: float) -> float:
     """
     :param tau: Normalized time in [0, 1].
@@ -190,30 +195,112 @@ def planar_sweep_x(tau: float, length: float, cycles: float) -> np.ndarray:
     return np.array([sweep, 0.0, 0.0], dtype=float)
 
 
-def planar_raster_xy(tau: float, width: float, height: float, lanes: int) -> np.ndarray:
+@dataclass(frozen=True)
+class Raster:
     """
-    :param tau: Normalized time in [0, 1].
-    :param width: Width of the covered rectangle along X in meters.
-    :param height: Height of the covered rectangle along Y in meters.
-    :param lanes: Number of parallel lanes of the raster scan.
-    :return: A point on a raster scan covering a rectangle in XY.
+    A raster scan covering a rectangle in XY: parallel lanes along X, spread evenly
+    across Y and joined by half turns, all inside the rectangle.
     """
-    rectangle_width = float(width)
-    rectangle_height = float(height)
-    number_of_lanes = max(2, int(lanes))
-    lane_progress = float(np.clip(tau, 0.0, 1.0)) * number_of_lanes
-    lane = min(int(np.floor(lane_progress)), number_of_lanes - 1)
-    local_t = lane_progress - lane
 
-    x_start = -0.5 * rectangle_width
-    x_end = 0.5 * rectangle_width
-    if lane % 2 == 0:
-        x = x_start + (x_end - x_start) * local_t
-    else:
-        x = x_end - (x_end - x_start) * local_t
+    width: float
+    """
+    Extent of the rectangle along X, in m.
+    """
 
-    y = -0.5 * rectangle_height + (rectangle_height * lane / float(number_of_lanes - 1))
-    return np.array([x, y, 0.0], dtype=float)
+    height: float
+    """
+    Extent of the rectangle along Y, in m.
+    """
+
+    lanes: int
+    """
+    Number of lanes, at least two.
+    """
+
+    @property
+    def lane_count(self) -> int:
+        """
+        The number of lanes actually laid, which is at least two.
+        """
+        return max(2, int(self.lanes))
+
+    @property
+    def lane_spacing(self) -> float:
+        """
+        The distance between neighbouring lanes, in m.
+        """
+        return self.height / (self.lane_count - 1)
+
+    @property
+    def turn_radius(self) -> float:
+        """
+        The radius of the half turn joining two neighbouring lanes, in m.
+        """
+        return 0.5 * self.lane_spacing
+
+    @property
+    def lane_length(self) -> float:
+        """
+        The length of one lane, short of the rectangle's ends by the turns, in m.
+        """
+        return max(0.0, self.width - 2.0 * self.turn_radius)
+
+    @property
+    def turn_length(self) -> float:
+        """
+        The length of one half turn, in m.
+        """
+        return np.pi * self.turn_radius
+
+    def point_at(self, tau: float) -> np.ndarray:
+        """
+        :param tau: Normalized parameter in [0, 1].
+        :return: The point on the scan that far along it, measured by the distance
+            travelled.
+        """
+        lane_length, turn_length = self.lane_length, self.turn_length
+        travelled = float(np.clip(tau, 0.0, 1.0)) * (
+            self.lane_count * lane_length + (self.lane_count - 1) * turn_length
+        )
+        for lane in range(self.lane_count - 1):
+            if travelled <= lane_length:
+                return self._point_on_lane(lane, travelled)
+            travelled -= lane_length
+            if self.turn_radius > 0.0 and travelled <= turn_length:
+                angle = np.pi * travelled / turn_length
+                return self._point_on_lane(lane, lane_length) + [
+                    self._lane_direction(lane) * self.turn_radius * np.sin(angle),
+                    self.turn_radius * (1.0 - np.cos(angle)),
+                    0.0,
+                ]
+            travelled -= turn_length
+        return self._point_on_lane(self.lane_count - 1, min(travelled, lane_length))
+
+    @staticmethod
+    def _lane_direction(lane: int) -> float:
+        """
+        :param lane: The index of the lane, counted from the one at the lowest Y.
+        :return: The sign of X the lane runs towards: even lanes run towards +X, odd
+            ones back.
+        """
+        return 1.0 if lane % 2 == 0 else -1.0
+
+    def _point_on_lane(self, lane: int, along_the_lane: float) -> np.ndarray:
+        """
+        :param lane: The index of the lane, counted from the one at the lowest Y.
+        :param along_the_lane: How far along that lane the tool has travelled, in m.
+        :return: That point.
+        """
+        return np.array(
+            [
+                self._lane_direction(lane) * (along_the_lane - 0.5 * self.lane_length),
+                -0.5 * self.height + lane * self.lane_spacing,
+                0.0,
+            ]
+        )
+
+
+# %% shearing curves
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -285,6 +372,9 @@ def oscillatory_shear_xy_profiled(tau: float, profile: ShearXYProfile) -> np.nda
     return np.array(
         [amplitude * np.sin(angle), amplitude * np.cos(angle), 0.0], dtype=float
     )
+
+
+# %% keeping a curve within a shape
 
 
 def clamp_to_cylinder_xy(
@@ -465,6 +555,9 @@ def _top_surface_hull_xy(
         return None
 
     return _convex_hull_xy(top_vertices[:, :2])
+
+
+# %% tool paths for bodies
 
 
 def _duration_scale_from_body(
@@ -675,16 +768,16 @@ def build_surface_path(
                 kind=ToolPathSegmentKind.RASTER,
                 duration=2.0 * duration_scale,
                 local_curve=_with_hull_constraint(
-                    lambda tau: planar_raster_xy(
-                        tau,
-                        width=raster_width,
-                        height=raster_height,
-                        lanes=raster_lanes,
-                    )
+                    Raster(
+                        width=raster_width, height=raster_height, lanes=raster_lanes
+                    ).point_at
                 ),
             )
         ]
     )
+
+
+# %% cutting
 
 
 @dataclass(kw_only=True)

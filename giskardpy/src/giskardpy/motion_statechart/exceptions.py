@@ -1,5 +1,5 @@
 """
-The errors a motion statechart raises while it is built or run.
+Errors the nodes of a motion statechart raise while they are set up, built or run.
 """
 
 from __future__ import annotations

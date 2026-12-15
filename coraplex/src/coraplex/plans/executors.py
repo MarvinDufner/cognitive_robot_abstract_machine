@@ -68,6 +68,7 @@ from giskardpy.motion_statechart.tasks.collision_avoidance import (
 )
 from giskardpy.motion_statechart.graph_node import ConvergingTask, EndMotion
 from giskardpy.motion_statechart.monitors.progress_monitors import StillProgressing
+from giskardpy.motion_statechart.tasks.admittance_tasks import HandGuidance
 from giskardpy.middleware.ros2.giskard_client_executor import GiskardClientExecutor
 from giskardpy.motion_statechart.ros_context import RosNodeAccess
 from giskardpy.qp.exceptions import InfeasibleException
@@ -132,7 +133,7 @@ class PlanExecutor(Executor, ABC):
     added unless one is there; the executor replaces the latter with one offering every
     node to :attr:`robot_adaptations` and :attr:`plan_adaptations` first. A context
     serves one executor. :meth:`compile` adds what a plan runs with: the collision
-    avoidance of the robot of :attr:`context` if asked for, one
+    avoidance and the hand guidance of the robot of :attr:`context` if asked for, one
     :class:`~giskardpy.motion_statechart.graph_node.EndMotion` once every plan node
     succeeded or one of them ended without succeeding, and the stall detection.
     Underspecified actions are grounded while it runs, see
@@ -153,6 +154,14 @@ class PlanExecutor(Executor, ABC):
     collision_avoidance: bool = field(default=False, kw_only=True)
     """
     Whether the robot avoids colliding with its surroundings and with itself.
+    """
+
+    hand_guidance: bool = field(default=False, kw_only=True)
+    """
+    Whether a person can lead each hand of the robot by pushing it while the plan runs,
+    which carries on from where the hand was let go.
+
+    .. warning:: The force of a contact the plan makes itself leads the hand as well.
     """
 
     debug: bool = field(default=False, kw_only=True)
@@ -264,8 +273,19 @@ class PlanExecutor(Executor, ABC):
             robot = self.context.require_extension(extension_type=RobotAccess).robot
             statechart.add_node(node=ExternalCollisionAvoidance(robot=robot))
             statechart.add_node(node=SelfCollisionAvoidance(robot=robot))
+        guidance = []
+        if self.hand_guidance:
+            robot = self.context.require_extension(extension_type=RobotAccess).robot
+            guidance = [
+                HandGuidance(
+                    root_link=self.context.world.root,
+                    tip_link=arm.end_effector.tool_frame,
+                )
+                for arm in robot.all_arms
+            ]
+            statechart.add_nodes(nodes=guidance)
         self._add_end_of_plan(statechart=statechart)
-        self._add_stall_detection(statechart=statechart)
+        self._add_stall_detection(statechart=statechart, guidance=guidance)
 
     def _add_end_of_plan(self, *, statechart: Statechart) -> None:
         """
@@ -281,9 +301,12 @@ class PlanExecutor(Executor, ABC):
         )
         statechart.add_node(node=end_of_plan)
 
-    def _add_stall_detection(self, *, statechart: Statechart) -> None:
+    def _add_stall_detection(
+        self, *, statechart: Statechart, guidance: list[HandGuidance]
+    ) -> None:
         """
-        Cancel the statechart once a plan node stops approaching its goal.
+        Cancel the statechart once a plan node stops approaching its goal, except while
+        a hand is led, which holds the stall detection.
 
         Only the motions a plan node holds when it is compiled are watched; an action a
         statement node chooses later is watched by its own stall monitor. A plan node
@@ -291,6 +314,7 @@ class PlanExecutor(Executor, ABC):
         its first tick.
 
         :param statechart: The statechart the plan was added to, which expanded it.
+        :param guidance: The hand guidance added beside the plan.
         """
         for plan_node in self.plan_nodes:
             if not any(
@@ -299,6 +323,10 @@ class PlanExecutor(Executor, ABC):
             ):
                 continue
             still_progressing = StillProgressing(monitored_node=plan_node)
+            if guidance:
+                still_progressing.pause_condition = logic_or(
+                    *[hand.observes_true for hand in guidance]
+                )
             statechart.add_node(node=still_progressing)
             statechart.add_node(node=still_progressing.cancel_motion())
 
@@ -649,6 +677,9 @@ class RealRobotPlanExecutor(PlanExecutor):
         ],
         kw_only=True,
     )
+    """
+    Transformations applied to each plan before it is sent to Giskard.
+    """
 
     def compile(self, *, statechart: Statechart) -> None:
         """

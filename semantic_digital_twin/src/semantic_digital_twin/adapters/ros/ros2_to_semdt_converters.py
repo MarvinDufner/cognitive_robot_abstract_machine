@@ -22,6 +22,7 @@ from semantic_digital_twin.adapters.ros.msg_converter import (
 )
 from semantic_digital_twin.datastructures.lidar_reading import LidarReading
 from semantic_digital_twin.datastructures.scan_pattern import ScanPattern
+from semantic_digital_twin.datastructures.wrench import Wrench
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
     Point3Dimensional,
@@ -238,6 +239,48 @@ class QuaternionToSemDTConverter(
                 name=data.header.frame_id
             )
         return result
+
+
+@dataclass(kw_only=True)
+class UnstampedQuaternionToSemDTConverter(
+    Ros2ToSemDTConverter[geometry_msgs.Quaternion, Quaternion]
+):
+    """
+    Converts a ROS 2 quaternion without a header into a quaternion that names no frame.
+    """
+
+    @classmethod
+    def convert(
+        cls, *, data: geometry_msgs.Quaternion, world: World | None = None
+    ) -> Quaternion:
+        """
+        Overrides :meth:`Ros2ToSemDTConverter.convert`: a quaternion without a header
+        names no frame of a world, so ``world`` may be left out.
+        """
+        return Quaternion(data.x, data.y, data.z, data.w)
+
+
+@dataclass(kw_only=True)
+class WrenchStampedToSemDTConverter(
+    Ros2ToSemDTConverter[geometry_msgs.WrenchStamped, Wrench]
+):
+    """
+    Converts a stamped ROS 2 wrench into a wrench, in the frame the message names.
+    """
+
+    @classmethod
+    def convert(
+        cls, *, data: geometry_msgs.WrenchStamped, world: World | None = None
+    ) -> Wrench:
+        """
+        Overrides :meth:`Ros2ToSemDTConverter.convert`: a wrench names no entity of a
+        world, so ``world`` may be left out.
+        """
+        force, torque = data.wrench.force, data.wrench.torque
+        return Wrench(
+            force=np.array([force.x, force.y, force.z]),
+            torque=np.array([torque.x, torque.y, torque.z]),
+        )
 
 
 @dataclass(kw_only=True)

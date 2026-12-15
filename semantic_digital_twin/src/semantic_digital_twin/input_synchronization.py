@@ -34,9 +34,10 @@ class InputSynchronizer(ABC):
     @abstractmethod
     def apply(self) -> bool:
         """
-        Write the most recent input into the world state.
+        Write the most recent input into the world, into its state or into what reads
+        it, such as a sensor.
 
-        :return: Whether anything was written.
+        :return: Whether the world state changed in a way that has to be announced.
         """
 
     def rewriting_every_cycle(self) -> InputSynchronizer:
@@ -129,19 +130,21 @@ class WorldStateInputs:
         """
         Write all inputs into the world state, in the order they were added.
 
-        :return: Whether any of them wrote something.
+        :return: Whether any of them changed the world state in a way that has to be
+            announced.
         """
-        wrote_something = False
+        has_to_be_announced = False
         for synchronizer in self.synchronizers:
-            wrote_something |= synchronizer.apply()
-        return wrote_something
+            has_to_be_announced |= synchronizer.apply()
+        return has_to_be_announced
 
     def synchronize(self) -> None:
         """
-        Write all inputs into the world state and announce the change.
+        Write all inputs into the world and announce the change.
 
-        Nothing is announced when no input wrote, because announcing recomputes the
-        forward kinematics and reaches every observer of the world.
+        Nothing is announced when no input changed the world state in a way that has to
+        be announced, because announcing recomputes the forward kinematics and reaches
+        every observer of the world.
         """
         if not self.apply_inputs():
             return
@@ -149,8 +152,8 @@ class WorldStateInputs:
 
     def synchronize_and_announce(self) -> None:
         """
-        Write all inputs into the world state and announce the state even if no input
-        wrote.
+        Write all inputs into the world and announce the state even if no input asked
+        for it.
 
         Use this where nothing else announces, so that the observers of the world do not
         go stale.

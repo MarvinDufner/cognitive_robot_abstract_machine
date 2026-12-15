@@ -297,12 +297,8 @@ class Costmap(Location):
             )
             indices = np.column_stack(np.unravel_index(indices, segmented_map.shape))
 
-            height = segmented_map.shape[0]
-            width = segmented_map.shape[1]
-            center = np.array([height // 2, width // 2])
+            center = np.array(segmented_map.shape[:2]) // 2
             for index in indices:
-                # Compute world position independent of origin orientation:
-                # map indices increase with world axes; origin is at the center.
                 offset = (index - center) * self.resolution
                 position = self.origin.position + Vector3Dimensional(
                     offset[0], offset[1], 0
@@ -315,6 +311,35 @@ class Costmap(Location):
                         self.world.root,
                     )
                 )
+
+    @property
+    def _central_cell(self) -> np.ndarray:
+        """
+        :return: The index of the cell this map's origin lies in, which is its middle:
+            its row counts along the world's x axis and its column along y.
+        """
+        return np.array(self.map.shape[:2]) // 2
+
+    def allows(self, *, pose: Pose3Dimensional) -> bool:
+        """
+        :param pose: Where the robot would stand, in any frame of the world.
+        :return: Whether the cell holding that pose carries any cost at all, which for
+            an occupancy map means the spot is clear and for a ring means it is on the
+            ring. A pose off the edge of the map carries nothing.
+        """
+        root = self.world.root
+        position = self.world.transform(
+            spatial_object=pose, target_frame=root
+        ).position.to_np()[:2]
+        origin = self.world.transform(
+            spatial_object=self.origin, target_frame=root
+        ).position.to_np()[:2]
+        index = np.rint((position - origin) / self.resolution).astype(
+            int
+        ) + self._central_cell
+        if np.any(index < 0) or np.any(index >= np.array(self.map.shape[:2])):
+            return False
+        return bool(self.map[index[0], index[1]] > 0.0)
 
     def segment_map(self) -> list[NDArray[np.float64]]:
         """

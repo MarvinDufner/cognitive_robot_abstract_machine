@@ -33,7 +33,9 @@ from krrood.class_diagrams.attribute_introspector import (
 from krrood.entity_query_language.factories import a, contains, entity, variable
 from krrood.patterns.classproperty import classproperty
 from krrood.patterns.subclass_safe_generic import SubClassSafeGeneric
+from krrood.symbolic_math.float_variable_data import FloatVariableData
 from krrood.utils import get_generic_type_parameters
+from semantic_digital_twin.datastructures.wrench import Wrench
 from semantic_digital_twin.datastructures.camera_model import (
     CameraModel,
     CameraModality,
@@ -67,14 +69,18 @@ from semantic_digital_twin.exceptions import (
 )
 from semantic_digital_twin.input_synchronization import InputSynchronizer
 from semantic_digital_twin.robots.exceptions import (
+    AmbiguousForceTorqueSensorError,
     MissingDriveConnectionError,
+    NoForceTorqueSensorForTipError,
     RobotDescriptionMissingError,
 )
 from semantic_digital_twin.robots.input_source import (
     BasePoseSource,
+    SimulatedWrenchSource,
     JointPositionSource,
     RobotTopic,
     SimulatedBasePoseSource,
+    WrenchSource,
     SimulatedJointPositionSource,
 )
 from semantic_digital_twin.robots.robot_part_mixins import (
@@ -812,6 +818,242 @@ class RobotCamera(Camera[TCameraModel], AbstractRobotPart, Generic[TCameraModel]
                 )
             )
         return optical_root
+
+
+# %% force/torque sensors
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class ForceTorqueSensorLoad:
+    """
+    The static load mounted past a force/torque sensor, in the sensor frame, which
+    predicts its reading at rest: ``force_raw = force_offset + mass * gravity`` and
+    ``torque_raw = torque_offset + first_moment x gravity``.
+    """
+
+    mass: float = 0.0
+    """Mass mounted past the sensor, in kg."""
+
+    first_moment: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    """First mass moment ``mass * centre_of_mass``, in kg m."""
+
+    force_offset: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    """Constant force bias of the unloaded sensor, in N."""
+
+    torque_offset: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    """Constant torque bias of the unloaded sensor, in N m."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class WrenchCompensation:
+    """
+    What a node needs to turn a force/torque sensor's own reading into the external
+    contact wrench, and what a caller needs to tare it.
+    """
+
+    uncompensated_topic_name: str
+    """
+    Topic the driver publishes the sensor's reading on, load and bias included.
+    """
+
+    gravity_frame: str
+    """
+    A frame of this robot whose z axis points up.
+    """
+
+    retare_service: str
+    """
+    The service that tares this sensor, measuring the bias to subtract.
+    """
+
+    load: ForceTorqueSensorLoad = field(default_factory=ForceTorqueSensorLoad)
+    """
+    The static load mounted past the sensor. Defaults to nothing mounted, so an
+    uncalibrated sensor compensates to its own raw reading.
+    """
+
+
+@dataclass(eq=False)
+class ForceTorqueSensor(Sensor, AbstractRobotPart, HasInputSource[WrenchSource], ABC):
+    """
+    A six-axis force/torque sensor, measuring the wrench acting at its root frame.
+
+    The sensor owns the symbolic force and torque of its live wrench together with the
+    values behind them; its source writes new readings through :meth:`write_wrench`.
+    """
+
+    source: TGenericInputSource = field(
+        default_factory=SimulatedWrenchSource, kw_only=True
+    )
+    """
+    Where the readings of this sensor come from.
+    """
+
+    force: Vector3Dimensional = field(init=False, compare=False, repr=False)
+    """
+    Symbolic force in the sensor frame, its live value held in :attr:`wrench_data`.
+    """
+
+    torque: Vector3Dimensional = field(init=False, compare=False, repr=False)
+    """
+    Symbolic torque in the sensor frame, its live value held in :attr:`wrench_data`.
+    """
+
+    wrench_data: FloatVariableData = field(
+        init=False, default_factory=FloatVariableData, compare=False, repr=False
+    )
+    """
+    Values behind :attr:`force` and :attr:`torque`, of a fixed size.
+    """
+
+    readings_received: int = field(init=False, default=0, compare=False, repr=False)
+    """
+    How many readings have been written.
+    """
+
+    def __post_init__(self) -> None:
+        """
+        Creates the symbolic force and torque, rooted at the sensor and registered with
+        :attr:`wrench_data`.
+        """
+        super().__post_init__()
+        self.force = Vector3Dimensional.create_with_variables(f"{self.name}/force")
+        self.force.reference_frame = self.root
+        self.torque = Vector3Dimensional.create_with_variables(f"{self.name}/torque")
+        self.torque.reference_frame = self.root
+        self.wrench_data.register_expression(expression=self.force)
+        self.wrench_data.register_expression(expression=self.torque)
+
+    def write_wrench(self, wrench: Wrench) -> None:
+        """
+        Overwrite the live reading, without notifying the world of a state change.
+
+        :param wrench: What the sensor measures, in its own frame.
+        """
+        self.wrench_data.set_value(expression=self.force, value=wrench.force)
+        self.wrench_data.set_value(expression=self.torque, value=wrench.torque)
+        self.readings_received += 1
+
+    @classmethod
+    def measuring_sensor(cls, tip: KinematicStructureEntity) -> ForceTorqueSensor:
+        """
+        :param tip: Tip whose measurements are wanted.
+        :return: The sensor rooted at a kinematic ancestor of ``tip``, the closest to it
+            where several lie on the chain.
+        :raises NoForceTorqueSensorForTipError: If no sensor lies on the chain.
+        :raises AmbiguousForceTorqueSensorError: If two sensors are equally close.
+        """
+        world = tip._world
+        chain = world.compute_chain_of_kinematic_structure_entities(root=world.root, tip=tip)
+        depth_by_entity = {entity: depth for depth, entity in enumerate(chain)}
+        on_chain = {
+            sensor: depth
+            for sensor in world.get_semantic_annotations_by_type(semantic_annotation_type=cls)
+            if (depth := sensor.chain_depth(depth_by_entity=depth_by_entity)) is not None
+        }
+        if not on_chain:
+            raise NoForceTorqueSensorForTipError(tip=tip)
+        deepest = max(on_chain.values())
+        closest = [sensor for sensor, depth in on_chain.items() if depth == deepest]
+        if len(closest) > 1:
+            raise AmbiguousForceTorqueSensorError(tip=tip, sensors=closest)
+        return closest[0]
+
+    def chain_depth(
+        self, depth_by_entity: dict[KinematicStructureEntity, int]
+    ) -> int | None:
+        """
+        :param depth_by_entity: The depth of each entity of a kinematic chain.
+        :return: The depth of the chain entity this sensor is bolted to through fixed
+            connections, or ``None`` if it is not bolted to the chain.
+        """
+        entity = self.root
+        while entity is not None:
+            if entity in depth_by_entity:
+                return depth_by_entity[entity]
+            connection = entity.parent_connection
+            if not isinstance(connection, FixedConnection):
+                return None
+            entity = connection.parent
+        return None
+
+    def force_in_frame(self, *, frame: KinematicStructureEntity) -> Vector3Dimensional:
+        """
+        :param frame: The frame to express the force in.
+        :return: The symbolic :attr:`force`, rotated into ``frame`` as the robot stands.
+        """
+        frame_R_sensor = self._world.compose_forward_kinematics_expression(
+            root=frame, tip=self.root
+        ).rotation_matrix
+        return frame_R_sensor.to_coordinate_change().dot(other=self.force)
+
+    @property
+    def measured_wrench(self) -> Wrench:
+        """
+        The last reading, in the sensor frame.
+        """
+        return Wrench(
+            force=self.wrench_data.data[:3].copy(),
+            torque=self.wrench_data.data[3:6].copy(),
+        )
+
+    @classmethod
+    def simulated_source(cls) -> WrenchSource:
+        return SimulatedWrenchSource()
+
+    def real_source(self, node: Node) -> WrenchSource:
+        from semantic_digital_twin.adapters.ros.input_synchronization import (
+            SubscribedWrenchSource,
+        )
+
+        return SubscribedWrenchSource(
+            world=self._world, node=node, topic_name=self.topic_name, sensor=self
+        )
+
+    @classproperty
+    @abstractmethod
+    def frame_name(cls) -> str:
+        """
+        Name of the body this kind of sensor measures in, which is the frame its driver
+        stamps its readings with.
+        """
+
+    @classproperty
+    def compensation(cls) -> WrenchCompensation | None:
+        """
+        What a node needs to turn this kind of sensor's own reading into contact force.
+
+        ``None`` for a sensor whose driver already publishes the contact wrench, which
+        is then read from :attr:`topic_name` with nothing in between.
+        """
+        return None
+
+    @classproperty
+    def contact_threshold(cls) -> float:
+        """
+        Force, in N, a reading has to exceed to mean that the tool touches something:
+        above the noise of carrying the tool and below the force a press holds.
+        """
+        return 2.0
+
+    def setup_hardware_interfaces(self) -> None:
+        pass
+
+    def setup_joint_states(self) -> list[JointState]:
+        return []
+
+    @classmethod
+    def setup_default_configuration_in_world_below_robot_root(
+        cls, *, robot_root: KinematicStructureEntity
+    ) -> Self:
+        return cls(
+            root=robot_root._world.get_body_in_branch_by_name(
+                branch_root=robot_root, name=cls.frame_name
+            )
+        )
+
+
+# %% robot parts
 
 
 @dataclass(eq=False, kw_only=True)

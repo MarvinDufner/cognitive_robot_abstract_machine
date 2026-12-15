@@ -833,3 +833,73 @@ def test_a_map_asked_for_no_candidates_says_so(pr2_apartment_context, asked_for)
 
     with pytest.raises(NonPositiveLimitValue):
         costmap.sample(number_of_samples=asked_for, seed=None)
+
+
+# %% asking a map about one pose
+
+
+@pytest.fixture
+def single_free_cell(pr2_apartment_context) -> Costmap:
+    """
+    :return: A map of three by three cells, only the middle one of which is free.
+    """
+    world, _, _ = pr2_apartment_context
+    return Costmap(
+        resolution=0.1,
+        width=3,
+        height=3,
+        world=world,
+        origin=Pose3Dimensional.from_xyz_rpy(
+            x=1.0, y=2.0, reference_frame=world.root
+        ),
+        map=np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]),
+    )
+
+
+def test_a_map_says_whether_it_leaves_anything_at_a_pose(
+    single_free_cell: Costmap,
+) -> None:
+    """
+    The middle cell is free, and its neighbour one resolution further along x is not.
+    """
+    origin = single_free_cell.origin
+    world = single_free_cell.world
+    beside = Pose3Dimensional.from_xyz_rpy(
+        x=float(origin.x) + single_free_cell.resolution,
+        y=float(origin.y),
+        reference_frame=world.root,
+    )
+
+    assert single_free_cell.allows(pose=origin)
+    assert not single_free_cell.allows(pose=beside)
+
+
+def test_a_map_reads_a_pose_given_in_another_frame(single_free_cell: Costmap) -> None:
+    """
+    A pose expressed relative to another body is looked up where it lies in the world.
+    """
+    world = single_free_cell.world
+    body = world.bodies[1]
+    body_T_origin = world.transform(
+        spatial_object=single_free_cell.origin, target_frame=body
+    )
+
+    assert single_free_cell.allows(pose=body_T_origin)
+
+
+@pytest.mark.parametrize("offset", [-0.2, 0.2])
+def test_a_map_leaves_nothing_beyond_its_own_edge(
+    single_free_cell: Costmap, offset: float
+) -> None:
+    """
+    A pose off the map, on either side, is as good as occupied.
+    """
+    origin = single_free_cell.origin
+    off_the_map = Pose3Dimensional.from_xyz_rpy(
+        x=float(origin.x) + offset,
+        y=float(origin.y),
+        reference_frame=single_free_cell.world.root,
+    )
+    single_free_cell.map = np.ones((3, 3))
+
+    assert not single_free_cell.allows(pose=off_the_map)

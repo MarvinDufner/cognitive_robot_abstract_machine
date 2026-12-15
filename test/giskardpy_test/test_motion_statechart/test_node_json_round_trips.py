@@ -4,6 +4,7 @@ Every motion statechart node class sent through JSON inside a statechart.
 
 from __future__ import annotations
 
+from datetime import timedelta
 import pytest
 
 from cramph.context import StatechartContext
@@ -80,6 +81,7 @@ from giskardpy.motion_statechart.monitors.feature_monitors import (
     HeightMonitor,
     PerpendicularMonitor,
 )
+from giskardpy.motion_statechart.monitors.force_monitors import ContactForceReached
 from giskardpy.motion_statechart.monitors.joint_monitors import JointPositionReached
 from giskardpy.motion_statechart.monitors.monitors import LocalMinimumReached
 from giskardpy.motion_statechart.monitors.overwrite_state_monitors import (
@@ -93,9 +95,28 @@ from giskardpy.motion_statechart.monitors.progress_monitors import (
     StillProgressing,
     _CancelBecauseNoProgress,
 )
+from giskardpy.motion_statechart.tasks.admittance_tasks import (
+    AdmittanceCartesianTrajectory,
+    ContactForceWindow,
+    ForceWindow,
+    HandGuidance,
+    ForceLead,
+    HybridForceTrajectory,
+    NormalForce,
+    Press,
+)
+from giskardpy.motion_statechart.tasks.response_tasks import (
+    ContactResponseMeasurement,
+    MotionResponseMeasurement,
+)
 from giskardpy.motion_statechart.tasks.align_planes import (
     AlignPlanes,
     KeepHeldBodyUpright,
+)
+from giskardpy.motion_statechart.tasks.cartesian_tasks import (
+    CartesianPositionVelocityLimit,
+    CartesianRotationVelocityLimit,
+    CartesianVelocityLimit,
 )
 from giskardpy.motion_statechart.tasks.feature_functions import (
     AlignPerpendicular,
@@ -116,6 +137,7 @@ from giskardpy.motion_statechart.tasks.pointing import (
 from giskardpy.motion_statechart.tasks.weight_scaling_goals import MaxManipulability
 from giskardpy.motion_statechart.tasks.wiggle_insert import WiggleInsert
 from giskardpy.qp.qp_controller_config import QPControllerConfig
+from semantic_digital_twin.robots.hsrb import HSRBArm
 from semantic_digital_twin.robots.robot_parts import MobileBase
 from semantic_digital_twin.collision_checking.collision_rules import (
     AvoidCollisionBetweenGroups,
@@ -223,6 +245,14 @@ def _driven_base_node(node_type: type[DrivenBaseTask], world: World) -> DrivenBa
             reference_frame=_root(world)
         ),
     )
+
+
+def _measured_tip(world: World) -> Body:
+    """
+    :param world: A world holding the HSR.
+    :return: The tool frame of the HSR's hand, which its wrist sensor measures for.
+    """
+    return world.get_semantic_annotations_by_type(semantic_annotation_type=HSRBArm)[0].end_effector.tool_frame
 
 
 def _collision_rule(world: World) -> AvoidCollisionBetweenGroups:
@@ -879,6 +909,112 @@ def _collision_cases() -> list[NodeRoundTripCase]:
     ]
 
 
+def _force_cases() -> list[NodeRoundTripCase]:
+    """
+    :return: One case per node that reads a force/torque sensor, in a world annotating
+        one.
+    """
+    return [
+        NodeRoundTripCase(
+            AdmittanceCartesianTrajectory,
+            lambda world: [
+                AdmittanceCartesianTrajectory(
+                    kinematic_chain=KinematicChain(
+                        root=world.root, tip=_measured_tip(world)
+                    ),
+                    goal_points=[
+                        Point3Dimensional(x=0.5, y=0.0, z=0.7, reference_frame=world.root),
+                        Point3Dimensional(x=0.6, y=0.0, z=0.7, reference_frame=world.root),
+                    ],
+                    press=Press(force=Vector3Dimensional(z=12.0), lead_time=0.03),
+                )
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+        NodeRoundTripCase(
+            ContactForceWindow,
+            lambda world: [
+                ContactForceWindow(
+                    root_link=world.root,
+                    tip_link=_measured_tip(world),
+                    normal=Vector3Dimensional(z=1.0, reference_frame=world.root),
+                    window=ForceWindow(minimum_force=3.0, maximum_force=40.0),
+                )
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+        NodeRoundTripCase(
+            HybridForceTrajectory,
+            lambda world: [
+                HybridForceTrajectory(
+                    kinematic_chain=KinematicChain(
+                        root=world.root, tip=_measured_tip(world)
+                    ),
+                    goal_points=[
+                        Point3Dimensional(x=0.5, y=0.0, z=0.7, reference_frame=world.root),
+                        Point3Dimensional(x=0.6, y=0.0, z=0.7, reference_frame=world.root),
+                    ],
+                    normal_force=NormalForce(
+                        force=Vector3Dimensional(z=12.0),
+                        damping=80.0,
+                        lead=ForceLead(
+                            lead_time=timedelta(milliseconds=50),
+                            contact_stiffness=1500.0,
+                        ),
+                    ),
+                )
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+        NodeRoundTripCase(
+            MotionResponseMeasurement,
+            lambda world: [
+                MotionResponseMeasurement(
+                    root_link=world.root,
+                    tip_link=_measured_tip(world),
+                    direction=Vector3Dimensional(z=1.0, reference_frame=world.root),
+                    speed=0.03,
+                    reversal_period=timedelta(milliseconds=800),
+                )
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+        NodeRoundTripCase(
+            ContactResponseMeasurement,
+            lambda world: [
+                ContactResponseMeasurement(
+                    root_link=world.root,
+                    tip_link=_measured_tip(world),
+                    direction=Vector3Dimensional(z=1.0, reference_frame=world.root),
+                    target_force=8.0,
+                    drift_damping=250.0,
+                    maximum_response_time=timedelta(milliseconds=200),
+                )
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+        NodeRoundTripCase(
+            HandGuidance,
+            lambda world: [
+                HandGuidance(
+                    root_link=world.root,
+                    tip_link=_measured_tip(world),
+                    leading_force=7.0,
+                    release_time=timedelta(milliseconds=300),
+                )
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+        NodeRoundTripCase(
+            ContactForceReached,
+            lambda world: [
+                ContactForceReached(tip_link=_measured_tip(world), threshold=5.0)
+            ],
+            WorldFixture.HSR_WORLD,
+        ),
+    ]
+
+
 def _cases() -> list[NodeRoundTripCase]:
     """
     :return: One case per motion statechart node class that needs no ROS.
@@ -889,6 +1025,7 @@ def _cases() -> list[NodeRoundTripCase]:
         *_feature_cases(),
         *_monitor_cases(),
         *_collision_cases(),
+        *_force_cases(),
     ]
 
 

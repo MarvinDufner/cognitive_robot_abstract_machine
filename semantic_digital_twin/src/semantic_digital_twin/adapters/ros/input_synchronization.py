@@ -7,6 +7,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
+from geometry_msgs.msg import WrenchStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import JointState
 from typing_extensions import Union
@@ -21,14 +22,19 @@ from semantic_digital_twin.exceptions import (
     AlreadyTrackedByTfFrameError,
     ConnectionCannotBeTrackedByTfFrameError,
 )
+from semantic_digital_twin.adapters.ros.ros2_to_semdt_converters import (
+    WrenchStampedToSemDTConverter,
+)
 from semantic_digital_twin.input_synchronization import InputSynchronizer
 from semantic_digital_twin.robots.input_source import (
     BasePoseSource,
     JointPositionSource,
+    WrenchSource,
 )
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
 )
+from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.world_description.connections import (
     ActiveConnection1DOF,
     Connection6DoF,
@@ -65,6 +71,21 @@ class TopicInputSynchronizer(
         """
         Write the message into the world state.
         """
+
+
+class ReadsEachMessageOnce:
+    """
+    Mixin for a :class:`TopicInputSynchronizer` that applies each message exactly once,
+    leaving nothing pending.
+    """
+
+    def take_message(self) -> MessageType | None:
+        """
+        Overrides :meth:`TopicInputSynchronizer.take_message`: the message is consumed.
+        """
+        message = self.latest_message
+        self.latest_message = None
+        return message
 
 
 # %% joint states
@@ -111,18 +132,13 @@ class JointStateInputSynchronizer(TopicInputSynchronizer[JointState], ABC):
 
 
 @dataclass(kw_only=True)
-class PendingJointStateSynchronizer(JointStateInputSynchronizer):
+class PendingJointStateSynchronizer(ReadsEachMessageOnce, JointStateInputSynchronizer):
     """
     Writes every joint state message exactly once, leaving nothing pending.
 
     Reports that it wrote nothing in cycles without a new message, so that the world
     state is not announced for positions the observers already know.
     """
-
-    def take_message(self) -> JointState | None:
-        message = self.latest_message
-        self.latest_message = None
-        return message
 
 
 @dataclass(kw_only=True)
@@ -217,6 +233,43 @@ class OdometrySynchronizer(TopicInputSynchronizer[Odometry]):
                 quat_z=pose.orientation.z,
             )
         )
+
+
+# %% force torque
+
+
+@dataclass(kw_only=True)
+class WrenchSynchronizer(ReadsEachMessageOnce, TopicInputSynchronizer[WrenchStamped]):
+    """
+    Writes each measured wrench once into a force/torque sensor annotation.
+    """
+
+    sensor: ForceTorqueSensor = field(kw_only=True)
+    """
+    The sensor whose live reading follows the topic.
+    """
+
+    def apply_message(self, *, message: WrenchStamped) -> None:
+        self.sensor.write_wrench(
+            wrench=WrenchStampedToSemDTConverter.convert(
+                data=message, world=self.world
+            )
+        )
+
+    def apply(self) -> bool:
+        """
+        Never asks for an announcement, see :meth:`InputSynchronizer.apply`: a wrench
+        leaves the kinematic state untouched.
+        """
+        super().apply()
+        return False
+
+
+@dataclass(kw_only=True)
+class SubscribedWrenchSource(WrenchSynchronizer, WrenchSource):
+    """
+    The wrench a real sensor publishes on a ROS 2 topic.
+    """
 
 
 @dataclass(kw_only=True)

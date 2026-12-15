@@ -15,6 +15,7 @@ from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import timedelta
+from enum import StrEnum
 from functools import partial
 
 import rclpy
@@ -25,10 +26,12 @@ from coraplex.plans.executors import (
     KinematicallySimulatedPlanExecutor,
     PhysicallySimulatedPlanExecutor,
     PlanExecutor,
+    RealRobotPlanExecutor,
     SimulatedPlanExecutor,
 )
 from cramph.visualization import RvizVisualization, WorldVisualization
 from cramph.context import ContextExtension, StatechartContext
+from cramph.executor import ExecutorExtension
 from cramph.statechart import Statechart
 from semantic_digital_twin.adapters.multi_sim import MujocoSim
 from semantic_digital_twin.adapters.ros.world_fetcher import (
@@ -40,6 +43,44 @@ from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.specifications.worlds import WorldSpecification
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import FixedConnection
+
+# %% where a demonstration runs
+
+
+class ExecutionChoice(StrEnum):
+    """
+    The values of a demonstration's ``--execution`` switch, each selecting where its
+    plan runs.
+    """
+
+    SIMULATED = "simulated"
+    """
+    Perform the plan in the kinematic simulation of this process.
+    """
+
+    PHYSICALLY_SIMULATED = "physically-simulated"
+    """
+    Perform the plan in a physics simulation of this process.
+    """
+
+    REAL = "real"
+    """
+    Send the plan to the real robot.
+    """
+
+    @property
+    def executor_type(self) -> type[PlanExecutor]:
+        """
+        :return: The executor running the plan for this choice.
+        """
+        match self:
+            case ExecutionChoice.SIMULATED:
+                return KinematicallySimulatedPlanExecutor
+            case ExecutionChoice.PHYSICALLY_SIMULATED:
+                return PhysicallySimulatedPlanExecutor
+            case ExecutionChoice.REAL:
+                return RealRobotPlanExecutor
+
 
 # %% ros session
 
@@ -104,7 +145,7 @@ class RobotDemonstrationRosSession:
             rclpy.init()
         node = rclpy.create_node(node_name)
         executor = MultiThreadedExecutor()
-        executor.add_node(node)
+        executor.add_node(node=node)
         session = cls(node=node, executor=executor, owns_context=owns_context)
         session.spin_thread = threading.Thread(
             target=executor.spin, daemon=True, name=f"{node_name}-executor"
@@ -148,7 +189,8 @@ class RobotDemonstration(ABC):
     A robot demonstration that runs either in simulation or against a real controller.
 
     The scene, the map the robot acts in together with the objects the plan acts on, is
-    built the same way for both kinds of run, by :meth:`build_scene`, and holds no robot.
+    built the same way for both kinds of run, by :meth:`build_scene`, and holds no
+    robot.
 
     A real run takes its world, with the robot in it, from the controller and keeps it
     synchronized, and merges the scene into it unless the controller already holds it,
@@ -177,6 +219,12 @@ class RobotDemonstration(ABC):
     collision_avoidance: bool = False
     """
     Whether collision avoidance is added to every motion state chart of this run.
+    """
+
+    hand_guidance: bool = False
+    """
+    Whether a person can lead the robot's hands by pushing them while the plan runs, see
+    :attr:`~coraplex.plans.executors.PlanExecutor.hand_guidance`.
     """
 
     event_segmentation: bool = True
@@ -218,8 +266,10 @@ class RobotDemonstration(ABC):
 
     visualization: WorldVisualization | None = None
     """
-    Shows every simulated run of this demonstration. Left ``None``, a simulated run is
-    shown in RViz through :attr:`ros_node`, if there is one; a real run is never shown.
+    Shows every simulated run of this demonstration.
+
+    Left ``None``, a simulated run is shown in RViz through :attr:`ros_node`, if there
+    is one; a real run is never shown.
     """
 
     ros_session: RobotDemonstrationRosSession | None = field(init=False, default=None)
@@ -243,8 +293,9 @@ class RobotDemonstration(ABC):
     @abstractmethod
     def robot_specification(self) -> RobotSpecification:
         """
-        How a simulated run puts :attr:`used_robot` into the scene. A real run takes the
-        robot from the controller instead.
+        How a simulated run puts :attr:`used_robot` into the scene.
+
+        A real run takes the robot from the controller instead.
 
         :return: The robot to put into the scene, with where it starts and how fast its
             drive is.
@@ -272,13 +323,23 @@ class RobotDemonstration(ABC):
         :param world: The scene, which holds no robot yet.
         """
 
+    def equip_robot(self, *, world: World) -> None:
+        """
+        Add what the plan needs once the robot stands in the scene, such as a tool held
+        in its hand.
+
+        Adds nothing unless a demonstration says what it needs.
+
+        :param world: The world holding the scene and the robot.
+        """
+
     @abstractmethod
     def build_context_extensions(self, *, world: World) -> list[ContextExtension]:
         """
         Build what the plan's nodes read from their context, at least the
         :class:`~coraplex.plans.context_extensions.RobotAccess` of the robot resolved in
-        ``world``, and the :class:`~coraplex.plans.plan_transformation.PlanRewriting`
-        if the plan is to be rewritten.
+        ``world``, and the :class:`~coraplex.plans.plan_transformation.PlanRewriting` if
+        the plan is to be rewritten.
         """
 
     @abstractmethod
@@ -286,6 +347,17 @@ class RobotDemonstration(ABC):
         """
         Build the statechart this demonstration performs, in `context`.
         """
+
+    def build_executor_extensions(self, *, world: World) -> list[ExecutorExtension]:
+        """
+        Build what the executor does around the ticks of the statechart, besides showing
+        the run with :attr:`visualization`.
+
+        Builds nothing unless a demonstration says what it needs.
+
+        :param world: The world the plan is performed in.
+        """
+        return []
 
     def segment_events(self, *, world: World) -> AbstractContextManager:
         """
@@ -321,18 +393,21 @@ class RobotDemonstration(ABC):
     def build_simulated_world(self) -> World:
         """
         Build the world for a simulated run, without contacting a controller: the scene,
-        with the robot of :meth:`robot_specification` put into it.
+        with the robot of :meth:`robot_specification` put into it, populated by
+        :meth:`equip_robot`.
 
         :return: A world holding the scene and the robot.
         """
         world = self.build_scene()
         self.robot_specification().spawn(world=world)
+        self.equip_robot(world=world)
         return world
 
     def fetch_real_world(self) -> World:
         """
         Fetch the world the controller serves and keep it synchronized with it, and
-        merge the scene into it unless :meth:`is_scene_populated` finds it there already.
+        merge the scene into it and populate it with what depends on the robot unless
+        :meth:`is_scene_populated` finds the scene there already.
 
         The scene's root is fixed to the root of the fetched world, which is the map frame
         the robot localizes in.
@@ -348,6 +423,7 @@ class RobotDemonstration(ABC):
                 other=scene,
                 root_connection=FixedConnection(parent=world.root, child=scene.root),
             )
+            self.equip_robot(world=world)
         return world
 
     def acquire_world(self) -> World:
@@ -393,8 +469,9 @@ class RobotDemonstration(ABC):
         """
         :param world: The world the plan is performed in.
         :return: An executor of :attr:`executor_type`, set up the way this demonstration
-            performs its plan in :attr:`simulation`, if there is one, showing its runs
-            with :attr:`visualization`.
+            performs its plan in :attr:`simulation`, if there is one, carrying the
+            extensions of :meth:`build_executor_extensions` and showing its runs with
+            :attr:`visualization`.
         """
         executor_type = self.executor_type
         if self.simulation is not None:
@@ -405,8 +482,12 @@ class RobotDemonstration(ABC):
             ),
             ros_node=self.ros_node,
             collision_avoidance=self.collision_avoidance,
+            hand_guidance=self.hand_guidance,
             debug=self.debug,
-            extensions=[] if self.visualization is None else [self.visualization],
+            extensions=[
+                *self.build_executor_extensions(world=world),
+                *([] if self.visualization is None else [self.visualization]),
+            ],
         )
         if self.simulation_time_per_action is not None and isinstance(
             executor, SimulatedPlanExecutor

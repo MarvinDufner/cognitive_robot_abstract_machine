@@ -142,25 +142,35 @@ class Action(CoraplexTickedNode, CompositeNode, ABC):
             None,
         )
 
+    @property
+    def holds_the_base(self) -> bool:
+        """
+        Whether the robot's base is held where it stands while this action runs: when it
+        has a mobile base that may not move along with the arm.
+        """
+        robot = self.robot
+        return (
+            isinstance(robot, HasMobileBase)
+            and not robot.mobile_base.full_body_controlled
+        )
+
     def keep_base_still(self) -> list[MotionStatechartNode]:
         """
-        :return: The task holding the robot's base where it stands, empty when the robot
-            has no mobile base or may move its whole body.
+        :return: The task holding the robot's base where it stands, empty unless
+            :attr:`holds_the_base`.
 
         A goal relative to the robot is bound when it starts, so a base that moves
         afterwards, which collision avoidance does to buy clearance, carries the goal
         away from its target.
         """
-        robot = self.robot
-        if (
-            not isinstance(robot, HasMobileBase)
-            or robot.mobile_base.full_body_controlled
-        ):
+        if not self.holds_the_base:
             return []
         return [
             HoldPose(
                 name="hold base",
-                kinematic_chain=KinematicChain(root=self.world.root, tip=robot.root),
+                kinematic_chain=KinematicChain(
+                    root=self.world.root, tip=self.robot.root
+                ),
             )
         ]
 

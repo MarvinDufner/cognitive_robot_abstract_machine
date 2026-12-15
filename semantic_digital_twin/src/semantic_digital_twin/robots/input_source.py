@@ -71,3 +71,21 @@ class SimulatedBasePoseSource(BasePoseSource):
     A source that leaves the drive origin the world already holds, as the simulator
     integrates it.
     """
+
+
+# %% contact wrench
+
+
+@dataclass
+class WrenchSource(InputSource, ABC):
+    """
+    Where the reading of a force/torque sensor comes from.
+    """
+
+
+@dataclass
+class SimulatedWrenchSource(WrenchSource):
+    """
+    A source that reads nothing itself, leaving the sensor's reading to whatever writes
+    it directly.
+    """

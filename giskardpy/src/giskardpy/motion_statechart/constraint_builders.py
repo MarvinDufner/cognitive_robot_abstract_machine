@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
 
 import krrood.symbolic_math.symbolic_math as sm
 from krrood.patterns.classproperty import classproperty
@@ -87,6 +88,69 @@ class GeometricConstraintBuilder:
                 name=self._indexed_constraint_name(name=name, index=i),
                 bound_cap=error_cap,
             )
+
+    def add_translational_velocity_limit(
+        self,
+        *,
+        frame_P_current: Point3Dimensional,
+        max_velocity: sm.ScalarData,
+        quadratic_weight: sm.ScalarData,
+        max_violation: sm.ScalarData = np.inf,
+        name: str | None = None,
+    ) -> None:
+        """
+        Bound the translational speed of :param:`frame_P_current` in either direction.
+
+        :param frame_P_current: The point whose speed is capped.
+        :param max_velocity: The speed cap, in m/s.
+        :param quadratic_weight: The constraint's priority.
+        :param max_violation: The slack allowed beyond the cap, in m/s.
+        :param name: The constraint's name.
+        """
+        translation_error = frame_P_current.norm()
+        translation_error = sm.if_eq_zero(
+            translation_error, sm.Scalar(0.01), translation_error
+        )
+        self.collection.add_velocity_constraint(
+            upper_velocity_limit=max_velocity,
+            lower_velocity_limit=-max_velocity,
+            quadratic_weight=quadratic_weight,
+            task_expression=translation_error,
+            velocity_scale=VelocityScale.TRANSLATION,
+            lower_slack_limit=-max_violation,
+            upper_slack_limit=max_violation,
+            name=name,
+        )
+
+    def add_rotational_velocity_limit(
+        self,
+        *,
+        frame_R_current: RotationMatrix,
+        max_velocity: sm.ScalarData,
+        quadratic_weight: sm.ScalarData,
+        max_violation: sm.ScalarData = np.inf,
+        name: str | None = None,
+    ) -> None:
+        """
+        Bound the rotational speed of :param:`frame_R_current` in either direction.
+
+        :param frame_R_current: The rotation whose speed is capped.
+        :param max_velocity: The speed cap, in rad/s.
+        :param quadratic_weight: The constraint's priority.
+        :param max_violation: The slack allowed beyond the cap, in rad/s.
+        :param name: The constraint's name.
+        """
+        angle_error = frame_R_current.quaternion.axis_angle.angle
+        self.collection.add_velocity_constraint(
+            upper_velocity_limit=max_velocity,
+            lower_velocity_limit=-max_velocity,
+            quadratic_weight=quadratic_weight,
+            task_expression=angle_error,
+            velocity_scale=VelocityScale.ROTATION,
+            lower_slack_limit=-max_violation,
+            upper_slack_limit=max_violation,
+            name=name,
+        )
 
     def add_position_constraint(
         self,

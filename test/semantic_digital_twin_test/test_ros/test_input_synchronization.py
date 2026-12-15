@@ -8,7 +8,7 @@ from dataclasses import dataclass, fields
 from typing_extensions import Any, Optional
 
 import pytest
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, WrenchStamped
 from nav_msgs.msg import Odometry
 from numpy.testing import assert_allclose
 from rclpy._rclpy_pybind11 import RCLError
@@ -16,6 +16,7 @@ from rclpy.node import Node
 from rclpy.subscription import Subscription
 from sensor_msgs.msg import JointState
 
+from ...dataset.force_torque_sensors import SensorWithoutHardware
 from semantic_digital_twin.adapters.ros.input_synchronization import (
     LatestJointPositionSource,
     LatestJointStateSynchronizer,
@@ -25,6 +26,7 @@ from semantic_digital_twin.adapters.ros.input_synchronization import (
     SubscribedBasePoseSource,
     TfFrameSynchronizer,
     TopicInputSynchronizer,
+    WrenchSynchronizer,
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.exceptions import (
@@ -36,6 +38,7 @@ from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
     Vector3Dimensional,
 )
+from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     ActiveConnection1DOF,
@@ -270,6 +273,13 @@ def test_joint_state_synchronizers_read_joint_state_messages():
 
 def test_odometry_synchronizer_reads_odometry_messages():
     assert OdometrySynchronizer.message_type() is Odometry
+
+
+def test_wrench_synchronizer_reads_wrench_messages() -> None:
+    """
+    A wrench synchronizer subscribes to stamped wrenches.
+    """
+    assert WrenchSynchronizer.message_type() is WrenchStamped
 
 
 def test_the_source_of_a_part_reads_the_same_messages_as_the_synchronizer_it_is():
@@ -768,3 +778,134 @@ def test_tracking_a_connection_without_six_degrees_of_freedom_is_rejected(
         synchronizer.track(
             connection=connection, tf_parent_frame="map", tf_child_frame="odom"
         )
+
+
+# %% writing a wrench into a sensor
+
+
+def wrench_message(force: list[float], torque: list[float]) -> WrenchStamped:
+    """
+    :param force: The force the reading carries, along x, y and z.
+    :param torque: The torque the reading carries, about x, y and z.
+    :return: A reading of a force/torque sensor.
+    """
+    message = WrenchStamped()
+    message.wrench.force.x, message.wrench.force.y, message.wrench.force.z = force
+    message.wrench.torque.x, message.wrench.torque.y, message.wrench.torque.z = torque
+    return message
+
+
+@pytest.fixture
+def wrench_synchronizer(rclpy_node: Node, hsr_world_copy: World) -> WrenchSynchronizer:
+    """
+    :return: A synchronizer writing into the force/torque sensor of the HSR.
+    """
+    sensor = hsr_world_copy.get_semantic_annotations_by_type(
+        semantic_annotation_type=ForceTorqueSensor
+    )[0]
+    return WrenchSynchronizer(
+        world=hsr_world_copy,
+        node=rclpy_node,
+        topic_name=sensor.topic_name,
+        sensor=sensor,
+    )
+
+
+@pytest.fixture
+def unmounted_wrench_synchronizer(rclpy_node: Node) -> WrenchSynchronizer:
+    """
+    :return: A synchronizer writing into a sensor that belongs to no robot.
+    """
+    sensor = SensorWithoutHardware(
+        name=PrefixedName(name="unmounted", prefix="test"), root=None
+    )
+    return WrenchSynchronizer(
+        world=World(), node=rclpy_node, topic_name="wrench", sensor=sensor
+    )
+
+
+def feed(synchronizer: WrenchSynchronizer, *forces: float) -> None:
+    """
+    Deliver readings along z the way the subscription does, applying each one.
+
+    :param synchronizer: The synchronizer to deliver to.
+    :param forces: The force along z of each reading, in the order they arrive.
+    """
+    for force in forces:
+        synchronizer.buffer_message(
+            message=wrench_message([0.0, 0.0, force], [0.0, 0.0, 0.0])
+        )
+        synchronizer.apply()
+
+
+def test_apply_writes_the_measured_wrench_into_the_sensor(
+    wrench_synchronizer: WrenchSynchronizer,
+) -> None:
+    """
+    The force and torque of a reading reach the sensor's symbols.
+    """
+    sensor = wrench_synchronizer.sensor
+    wrench_synchronizer.latest_message = wrench_message(
+        [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]
+    )
+
+    wrench_synchronizer.apply()
+
+    assert sensor.readings_received == 1
+    assert_allclose(sensor.force.evaluate().flatten()[:3], [1.0, 2.0, 3.0])
+    assert_allclose(sensor.torque.evaluate().flatten()[:3], [4.0, 5.0, 6.0])
+
+
+def test_a_wrench_leaves_the_kinematic_state_alone(
+    wrench_synchronizer: WrenchSynchronizer,
+) -> None:
+    """
+    A wrench is a measurement, not a degree of freedom, so writing one is not announced.
+    """
+    wrench_synchronizer.latest_message = wrench_message(
+        [0.0, 0.0, 9.0], [0.0, 0.0, 0.0]
+    )
+
+    assert wrench_synchronizer.apply() is False
+
+
+def test_a_sensor_without_a_reading_is_left_idle(
+    wrench_synchronizer: WrenchSynchronizer,
+) -> None:
+    """
+    Without a message nothing is written.
+    """
+    assert wrench_synchronizer.apply() is False
+    assert wrench_synchronizer.sensor.readings_received == 0
+
+
+def test_every_reading_is_written_through(
+    unmounted_wrench_synchronizer: WrenchSynchronizer,
+) -> None:
+    """
+    Each reading reaches the sensor as it arrived.
+    """
+    sensor = unmounted_wrench_synchronizer.sensor
+
+    feed(unmounted_wrench_synchronizer, 1.0, 12.0)
+
+    assert sensor.readings_received == 2
+    assert_allclose(sensor.measured_wrench.force, [0.0, 0.0, 12.0])
+
+
+def test_a_cycle_without_a_new_message_writes_nothing(
+    unmounted_wrench_synchronizer: WrenchSynchronizer,
+) -> None:
+    """
+    A reading the controller already has is not written again, so a sensor that falls
+    silent stops counting readings.
+    """
+    sensor = unmounted_wrench_synchronizer.sensor
+    feed(unmounted_wrench_synchronizer, 7.0)
+    written = sensor.readings_received
+
+    applied_again = unmounted_wrench_synchronizer.apply()
+
+    assert applied_again is False
+    assert sensor.readings_received == written
+    assert_allclose(sensor.measured_wrench.force, [0.0, 0.0, 7.0])

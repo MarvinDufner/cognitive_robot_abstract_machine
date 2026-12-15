@@ -18,6 +18,7 @@ from coraplex.robot_plans.actions.composite.tool_paths import (
     build_cutting_path,
     build_surface_path,
     clamp_to_cylinder_xy,
+    Raster,
     ramp,
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
@@ -216,6 +217,86 @@ def test_surface_path_stays_inside_xy_bounds(box_body):
         assert np.all(points[:, 1] >= -0.1 - 1e-9)
         assert np.all(points[:, 1] <= 0.1 + 1e-9)
         assert [segment.kind for segment in path.segments] == [expected_kind]
+
+
+# %% changing lanes without stopping
+
+
+@pytest.fixture
+def raster() -> Raster:
+    """
+    :return: A raster of five lanes over a rectangle wider than high.
+    """
+    return Raster(width=0.3, height=0.2, lanes=5)
+
+
+def sampled_points(raster: Raster, samples: int = 2001) -> np.ndarray:
+    """
+    :param raster: The raster to sample.
+    :param samples: How many evenly spaced points to take.
+    :return: The sampled points, as rows.
+    """
+    return np.array(
+        [raster.point_at(tau=tau) for tau in np.linspace(0.0, 1.0, samples)]
+    )
+
+
+def test_a_raster_turns_between_its_lanes_instead_of_reversing(raster: Raster) -> None:
+    """
+    The scan advances by equal steps and never turns sharply, so a lane change is a turn
+    rather than a reversal on the spot.
+    """
+    points = sampled_points(raster)
+    steps = np.linalg.norm(np.diff(points[:, :2], axis=0), axis=1)
+    total_length = (
+        raster.lane_count * raster.lane_length
+        + (raster.lane_count - 1) * raster.turn_length
+    )
+
+    np.testing.assert_allclose(steps, total_length / (len(points) - 1), rtol=1e-3)
+    headings = np.arctan2(*np.diff(points[:, :2], axis=0)[:, ::-1].T)
+    assert np.max(np.abs(np.diff(np.unwrap(headings)))) < np.radians(10.0)
+
+
+def test_a_raster_covers_its_rectangle_without_leaving_it(raster: Raster) -> None:
+    """
+    The lanes and their turns together span the rectangle exactly.
+    """
+    points = sampled_points(raster)
+    # Sampled, so the apex of a turn may fall between two samples.
+    step = np.max(np.linalg.norm(np.diff(points, axis=0), axis=1))
+
+    assert np.max(np.abs(points[:, 0])) <= 0.5 * raster.width + 1e-12
+    assert np.max(np.abs(points[:, 1])) <= 0.5 * raster.height + 1e-12
+    assert np.ptp(points[:, 0]) == pytest.approx(raster.width, abs=step)
+    assert np.ptp(points[:, 1]) == pytest.approx(raster.height)
+    for lane in range(raster.lane_count):
+        lane_y = -0.5 * raster.height + lane * raster.lane_spacing
+        on_the_lane = points[np.abs(points[:, 1] - lane_y) < 1e-9]
+        # A lane may lose a sample at either end to the turns joining it.
+        assert np.ptp(on_the_lane[:, 0]) == pytest.approx(
+            raster.lane_length, abs=2.0 * step
+        )
+
+
+def test_a_raster_of_no_height_runs_along_one_line() -> None:
+    """
+    Without height every lane lies on the same line, without turns between them.
+    """
+    raster = Raster(width=0.3, height=0.0, lanes=3)
+
+    points = sampled_points(raster)
+
+    np.testing.assert_array_equal(points[:, 1], np.zeros(len(points)))
+    assert raster.turn_length == 0.0
+    assert np.ptp(points[:, 0]) == pytest.approx(raster.width)
+
+
+def test_a_raster_lays_at_least_two_lanes() -> None:
+    """
+    Fewer than two lanes are laid as two.
+    """
+    assert Raster(width=0.3, height=0.2, lanes=1).lane_count == 2
 
 
 def test_clamp_to_cylinder_xy_clamps_radius_and_height():

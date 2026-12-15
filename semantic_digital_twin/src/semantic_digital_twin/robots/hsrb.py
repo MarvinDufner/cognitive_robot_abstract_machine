@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from importlib.resources import files
 from pathlib import Path
+
+import numpy as np
 from typing_extensions import Self
 
 from krrood.patterns.classproperty import classproperty
@@ -46,7 +48,10 @@ from semantic_digital_twin.robots.robot_part_mixins import (
 from semantic_digital_twin.robots.robot_parts import (
     AbstractRobot,
     Arm,
+    ForceTorqueSensor,
+    ForceTorqueSensorLoad,
     RobotCamera,
+    WrenchCompensation,
     Finger,
     Neck,
     Torso,
@@ -74,13 +79,53 @@ from semantic_digital_twin.world_description.world_entity import (
 
 class HSRBTopic(StrEnum):
     """
-    Topics the HSRB publishes the state of its parts on, where it does not follow the
+    Topics the state of the HSRB's parts is published on, where they do not follow the
     conventional name.
     """
 
     ODOMETRY = "laser_odom"
     """
     The topic the mobile base reports its odometry on.
+    """
+
+    RAW_WRENCH = "/wrist_wrench/raw"
+    """
+    What the wrist's force/torque sensor publishes, still carrying the gripper's weight.
+    """
+
+    LOAD_COMPENSATED_WRENCH = "/wrist_wrench/load_compensated"
+    """
+    The external contact wrench at the wrist, with the gripper's weight and the sensor's
+    bias removed.
+
+    .. note:: Differs from the driver's own ``compensated`` topic.
+    """
+
+
+class HSRBService(StrEnum):
+    """
+    Services that act on the parts of the HSRB.
+    """
+
+    RETARE_WRENCH = "/wrist_wrench/retare"
+    """
+    Tares the wrist sensor's compensation, so what it reads afterwards is contact alone.
+    """
+
+
+class HSRBFrame(StrEnum):
+    """
+    Frames of the HSRB that something outside the kinematic chain has to name.
+    """
+
+    BASE_FOOTPRINT = "base_footprint"
+    """
+    The frame on the floor below the base, whose z axis points up.
+    """
+
+    WRIST_FORCE_TORQUE_SENSOR = "wrist_ft_sensor_frame"
+    """
+    The frame the wrist's force/torque sensor measures in.
     """
 
 
@@ -290,9 +335,52 @@ class HSRBHandCamera(RobotCamera[FieldOfViewCameraModel]):
 
 
 @dataclass(eq=False, kw_only=True)
-class HSRBArm(Arm[HSRBGripper], HasSensors[HSRBHandCamera], ServoedRobotPart):
+class HSRBWristForceTorqueSensor(ForceTorqueSensor):
     """
-    The arm of the HSR B, ending in its hand, which carries the hand camera.
+    The Minebea six-axis force/torque sensor between the HSRB's wrist and its gripper.
+    """
+
+    @classproperty
+    def frame_name(cls) -> str:
+        return HSRBFrame.WRIST_FORCE_TORQUE_SENSOR
+
+    @classproperty
+    def topic_name(cls) -> str:
+        """
+        The compensated wrench, see :attr:`ForceTorqueSensor.topic_name`.
+        """
+        return HSRBTopic.LOAD_COMPENSATED_WRENCH
+
+    @classproperty
+    def compensation(cls) -> WrenchCompensation:
+        """
+        The gripper hanging past the sensor, identified from a full-orientation sweep.
+
+        .. note:: The offsets drift across power cycles, so a re-tare in free space
+            corrects them per session, while the mass and first moment stay put.
+        """
+        return WrenchCompensation(
+            uncompensated_topic_name=HSRBTopic.RAW_WRENCH,
+            gravity_frame=HSRBFrame.BASE_FOOTPRINT,
+            retare_service=HSRBService.RETARE_WRENCH,
+            load=ForceTorqueSensorLoad(
+                mass=0.5776,
+                first_moment=np.array([0.0010, 0.0011, -0.0292]),
+                force_offset=np.array([-9.290, 12.430, -57.135]),
+                torque_offset=np.array([-0.0585, -0.0315, 0.1374]),
+            ),
+        )
+
+
+@dataclass(eq=False, kw_only=True)
+class HSRBArm(
+    Arm[HSRBGripper],
+    HasSensors[HSRBHandCamera, HSRBWristForceTorqueSensor],
+    ServoedRobotPart,
+):
+    """
+    The HSRB's arm, from the arm lift to the palm, with the hand camera and the wrist's
+    force/torque sensor.
     """
 
     @property
@@ -680,7 +768,7 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
 
     @classmethod
     def _get_root_body_name(cls) -> str:
-        return "base_footprint"
+        return HSRBFrame.BASE_FOOTPRINT
 
     def _setup_collision_rules(self):
         srdf_path = os.path.join(

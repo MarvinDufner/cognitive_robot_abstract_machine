@@ -163,6 +163,10 @@ class MotionStatechartNode(GiskardTickedNode):
         return super().artifacts
 
     def apply_artifacts(self, *, artifacts: NodeArtifacts) -> None:
+        """
+        Link the constraints to this node before applying them, extending
+        :meth:`~cramph.ticked_node.TickedNode.apply_artifacts`.
+        """
         motion_artifacts = MotionNodeArtifacts.from_node_artifacts(artifacts=artifacts)
         motion_artifacts.constraints.link_to_motion_statechart_node(node=self)
         super().apply_artifacts(artifacts=motion_artifacts)
@@ -234,6 +238,25 @@ class MotionStatechartNode(GiskardTickedNode):
         :return: The error signal produced during build, if any.
         """
         return self.artifacts.error
+
+    def express_direction_in_frame(
+        self, *, direction: Vector3Dimensional, frame: KinematicStructureEntity
+    ) -> Vector3Dimensional:
+        """
+        :param direction: A direction in the frame it names, or in ``frame`` where it
+            names none.
+        :param frame: The frame to express it in.
+        :return: ``direction``, of unit length, in ``frame``, as the world stands now.
+        """
+        if direction.reference_frame is not None:
+            direction = self.context.world.transform(
+                spatial_object=direction, target_frame=frame
+            )
+        frame_V_direction = direction.to_np()[:3].flatten()
+        return Vector3Dimensional(
+            *(frame_V_direction / np.linalg.norm(frame_V_direction)),
+            reference_frame=frame,
+        )
 
 
 def velocity_convergence_expression(

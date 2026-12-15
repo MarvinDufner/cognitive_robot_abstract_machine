@@ -41,6 +41,7 @@ from cramph.statechart import (
 )
 from giskardpy.motion_statechart.monitors.progress_monitors import StillProgressing
 from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList, JointState
+from krrood.symbolic_math.symbolic_math import FloatVariable
 from semantic_digital_twin.robots.robot_parts import MobileBase
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.robot_parts import EndEffector
@@ -1329,11 +1330,11 @@ class TestCartesianTasks:
             atol=cart_goal.position_threshold,
         )
 
-    def test_grasp_frame_orientation(self, *, _hsr_world_setup: World):
+    def test_grasp_frame_orientation(self, *, hsr_world_copy: World) -> None:
         """
         Test combined position and orientation control in parallel.
         """
-        with _hsr_world_setup.modify_world():
+        with hsr_world_copy.modify_world():
             box = Body(
                 name=PrefixedName(name="muh"),
                 collision=ShapeCollection(
@@ -1341,27 +1342,27 @@ class TestCartesianTasks:
                 ),
             )
             connection = FixedConnection(
-                parent=_hsr_world_setup.root,
+                parent=hsr_world_copy.root,
                 child=box,
                 parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                     x=2, z=0.5
                 ),
             )
-            _hsr_world_setup.add_connection(connection=connection)
+            hsr_world_copy.add_connection(connection=connection)
 
-        hsr = _hsr_world_setup.get_semantic_annotations_by_type(
+        hsr = hsr_world_copy.get_semantic_annotations_by_type(
             semantic_annotation_type=HSRB
         )[0]
-        hand = _hsr_world_setup.get_semantic_annotations_by_type(
+        hand = hsr_world_copy.get_semantic_annotations_by_type(
             semantic_annotation_type=EndEffector
         )[0]
         executor = StatechartExecutor(
-            context=StatechartContext(world=_hsr_world_setup),
+            context=StatechartContext(world=hsr_world_copy),
             extensions=[MotionControl()],
         )
         motion_statechart = Statechart(context=executor.context)
         orientation_goal = hand.tool_R_grasp.inverse()
-        orientation_goal.reference_frame = _hsr_world_setup.get_body_by_name(
+        orientation_goal.reference_frame = hsr_world_copy.get_body_by_name(
             name="base_footprint"
         )
         motion_statechart.add_node(
@@ -1370,15 +1371,15 @@ class TestCartesianTasks:
                     nodes=[
                         CartesianOrientation(
                             kinematic_chain=KinematicChain(
-                                root=_hsr_world_setup.root, tip=hand.tool_frame
+                                root=hsr_world_copy.root, tip=hand.tool_frame
                             ),
                             goal_orientation=orientation_goal,
                         ),
                         CartesianPosition(
                             kinematic_chain=KinematicChain(
-                                root=_hsr_world_setup.root, tip=hand.tool_frame
+                                root=hsr_world_copy.root, tip=hand.tool_frame
                             ),
-                            goal_point=_hsr_world_setup.bodies[
+                            goal_point=hsr_world_copy.bodies[
                                 -1
                             ].global_transform.position,
                         ),
@@ -2826,6 +2827,147 @@ class TestDebugExpressions:
             "pose/orientation/goal",
             "pose/orientation/current",
         }
+
+
+# %% tracking survives later float variables
+
+
+def test_the_trajectory_still_tracks_when_a_later_node_registers_a_variable(
+    *, cylinder_bot_world: World
+) -> None:
+    """
+    A float variable registered after the trajectory was compiled does not freeze its
+    tracking: it still reaches the end of the trajectory.
+    """
+    tip = cylinder_bot_world.get_kinematic_structure_entity_by_name(name="bot")
+    executor = StatechartExecutor(
+        context=StatechartContext(world=cylinder_bot_world),
+        extensions=[MotionControl()],
+    )
+    motion_statechart = Statechart(context=executor.context)
+    motion_statechart.add_node(
+        node=(
+            trajectory := CartesianPositionTrajectory(
+                kinematic_chain=KinematicChain(
+                    root=cylinder_bot_world.root, tip=tip
+                ),
+                goal_points=[
+                    Point3Dimensional(
+                        x=0.1 * step, reference_frame=cylinder_bot_world.root
+                    )
+                    for step in range(10)
+                ],
+                maximum_skip_ahead=2,
+            )
+        )
+    )
+    motion_statechart.add_node(node=EndMotion.when_true(node=trajectory))
+    executor.compile(statechart=motion_statechart)
+
+    # As a node built after this one would.
+    executor.context.float_variable_data.register_expression(
+        expression=FloatVariable("registered_after_the_trajectory")
+    )
+    for _ in range(200):
+        executor.tick()
+
+    assert trajectory.current_index == len(trajectory.goal_points) - 1
+
+
+# %% a tip held off the trajectory
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class TrajectoryHeldOffAlongItself(CartesianPositionTrajectory):
+    """
+    A trajectory that holds its tip a fixed offset off the trajectory.
+    """
+
+    offset: np.ndarray
+    """
+    How far the tip is held off the trajectory, in the goal reference frame, in m.
+    """
+
+    @property
+    def tracked_point(self) -> Point3Dimensional:
+        """
+        The target point moved by :attr:`offset`, see
+        :attr:`CartesianPositionTrajectory.tracked_point`.
+        """
+        return self.goal_reference_frame_P_current_target_point + Vector3Dimensional(
+            *self.offset, reference_frame=self.goal_reference_frame
+        )
+
+    @property
+    def offset_from_trajectory(self) -> np.ndarray:
+        """
+        :attr:`offset`, see :attr:`CartesianPositionTrajectory.offset_from_trajectory`.
+        """
+        return self.offset
+
+
+def test_a_tip_held_off_the_trajectory_is_tracked_like_one_on_it(
+    *, cylinder_bot_world: World
+) -> None:
+    """
+    A tip held ahead along the trajectory is pulled towards the same target, offset, as
+    a tip standing on the trajectory where the offset is taken out.
+    """
+    tip = cylinder_bot_world.get_kinematic_structure_entity_by_name(name="bot")
+    root = cylinder_bot_world.root
+    offset = np.array([0.15, 0.0, 0.0])
+    where_the_tip_is = cylinder_bot_world.compute_forward_kinematics_np(
+        root=root, tip=tip
+    )[:3, 3]
+    executor = StatechartExecutor(
+        context=StatechartContext(world=cylinder_bot_world),
+        extensions=[MotionControl()],
+    )
+    motion_statechart = Statechart(context=executor.context)
+
+    def straight_line(start: np.ndarray) -> list[Point3Dimensional]:
+        """
+        :return: Ten points a decimetre apart along x, from ``start``.
+        """
+        return [
+            Point3Dimensional(
+                *(start + [0.1 * step, 0.0, 0.0]), reference_frame=root
+            )
+            for step in range(10)
+        ]
+
+    motion_statechart.add_node(
+        node=(
+            held_off := TrajectoryHeldOffAlongItself(
+                kinematic_chain=KinematicChain(root=root, tip=tip),
+                goal_points=straight_line(where_the_tip_is - offset),
+                maximum_skip_ahead=3,
+                offset=offset,
+            )
+        )
+    )
+    motion_statechart.add_node(
+        node=(
+            on_it := CartesianPositionTrajectory(
+                kinematic_chain=KinematicChain(root=root, tip=tip),
+                goal_points=straight_line(where_the_tip_is),
+                maximum_skip_ahead=3,
+            )
+        )
+    )
+    motion_statechart.add_node(node=EndMotion.when_true(node=on_it))
+    executor.compile(statechart=motion_statechart)
+
+    held_off.on_tick()
+    on_it.on_tick()
+
+    assert held_off.current_index == on_it.current_index
+    np.testing.assert_allclose(
+        held_off.goal_reference_frame_P_current_target_point.evaluate()[:3].flatten()
+        + offset,
+        on_it.goal_reference_frame_P_current_target_point.evaluate()[:3].flatten(),
+        atol=1e-12,
+    )
 
 
 # %% two links a distance apart along an axis

@@ -36,6 +36,7 @@ from semantic_digital_twin.robots.robot_part_mixins import (
 )
 from semantic_digital_twin.robots.robot_parts import (
     AbstractRobot,
+    ForceTorqueSensor,
     MountingTable,
     RobotCamera,
     EndEffector,
@@ -402,10 +403,86 @@ class TracyRightGripper(
         )
 
 
-@dataclass(eq=False, kw_only=True)
-class TracyLeftArm(UR10eArm[TracyLeftGripper]):
+class TracyWrenchTopic(StrEnum):
     """
-    Tracy's left UR10e arm, ending in its left gripper.
+    The topics each arm's force/torque reading travels on.
+    """
+
+    LEFT = "/left_arm/force_torque_sensor_broadcaster/wrench/filtered"
+    """
+    The left arm's contact wrench after :class:`~giskardpy.ros2_tools.force_torque_filter_node.ForceTorqueFilterNode`,
+    which has to run on the driver's topic without this ``/filtered`` suffix. The control
+    program tares the sensor as it starts, so the driver's wrench already has the
+    gripper's weight taken off it.
+    """
+
+    RIGHT = "/right_arm/force_torque_sensor_broadcaster/wrench"
+    """
+    The right arm's contact wrench, as for :attr:`LEFT`.
+    """
+
+
+class TracyFrame(StrEnum):
+    """
+    Frames of Tracy that something outside the kinematic chain has to name.
+    """
+
+    BENCH = "table"
+    """The bench the arms are bolted to, which is also the root of Tracy's own tree."""
+
+    LEFT_FORCE_TORQUE_SENSOR = "left_tool0"
+    """The left arm's flange, which is the frame its driver stamps readings with."""
+
+    RIGHT_FORCE_TORQUE_SENSOR = "right_tool0"
+    """The right arm's flange, which is the frame its driver stamps readings with."""
+
+
+@dataclass(eq=False, kw_only=True)
+class TracyLeftForceTorqueSensor(ForceTorqueSensor):
+    """
+    The force/torque sensor in the left wrist, rooted at the flange, which is the frame
+    its driver stamps readings with, and not at the wrist's own ``ft_frame``, half a
+    turn apart from it.
+
+    .. note:: Declares no :attr:`compensation`, because the driver already publishes the
+        contact wrench rather than what the gripper's weight adds to it.
+    """
+
+    @classproperty
+    def frame_name(cls) -> str:
+        return TracyFrame.LEFT_FORCE_TORQUE_SENSOR
+
+    @classproperty
+    def topic_name(cls) -> str:
+        """
+        The left arm's wrench, see :attr:`ForceTorqueSensor.topic_name`.
+        """
+        return TracyWrenchTopic.LEFT
+
+
+@dataclass(eq=False, kw_only=True)
+class TracyRightForceTorqueSensor(ForceTorqueSensor):
+    """
+    The force/torque sensor in the right wrist, rooted and read as for
+    :class:`TracyLeftForceTorqueSensor`.
+    """
+
+    @classproperty
+    def frame_name(cls) -> str:
+        return TracyFrame.RIGHT_FORCE_TORQUE_SENSOR
+
+    @classproperty
+    def topic_name(cls) -> str:
+        """
+        The right arm's wrench, see :attr:`ForceTorqueSensor.topic_name`.
+        """
+        return TracyWrenchTopic.RIGHT
+
+
+@dataclass(eq=False, kw_only=True)
+class TracyLeftArm(UR10eArm[TracyLeftGripper], HasSensors[TracyLeftForceTorqueSensor]):
+    """
+    Tracy's left UR10e arm, from the bench to its wrist, with the sensor in its wrist.
     """
 
     @classproperty
@@ -433,7 +510,7 @@ class TracyLeftArm(UR10eArm[TracyLeftGripper]):
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                branch_root=robot_root, name="table"
+                branch_root=robot_root, name=TracyFrame.BENCH
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
                 branch_root=robot_root, name="left_wrist_3_link"
@@ -442,9 +519,11 @@ class TracyLeftArm(UR10eArm[TracyLeftGripper]):
 
 
 @dataclass(eq=False, kw_only=True)
-class TracyRightArm(UR10eArm[TracyRightGripper]):
+class TracyRightArm(
+    UR10eArm[TracyRightGripper], HasSensors[TracyRightForceTorqueSensor]
+):
     """
-    Tracy's right UR10e arm, ending in its right gripper.
+    Tracy's right UR10e arm, from the bench to its wrist, with the sensor in its wrist.
     """
 
     @classproperty
@@ -472,7 +551,7 @@ class TracyRightArm(UR10eArm[TracyRightGripper]):
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                branch_root=robot_root, name="table"
+                branch_root=robot_root, name=TracyFrame.BENCH
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
                 branch_root=robot_root, name="right_wrist_3_link"
@@ -552,7 +631,7 @@ class Tracy(
 
     @classmethod
     def _get_root_body_name(cls) -> str:
-        return "table"
+        return TracyFrame.BENCH
 
     def _setup_collision_rules(self):
         srdf_path = os.path.join(

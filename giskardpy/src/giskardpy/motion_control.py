@@ -18,6 +18,7 @@ from giskardpy.motion_statechart.graph_node import MotionStatechartNode
 from giskardpy.qp.constraint_collection import ConstraintCollection
 from giskardpy.qp.qp_controller import QPController
 from giskardpy.qp.qp_controller_config import QPControllerConfig
+from semantic_digital_twin.input_synchronization import WorldStateInputs
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.world_state_trajectory_plotter import (
     WorldStateTrajectoryPlotter,
@@ -67,6 +68,9 @@ class MotionControl(TickingExecutorExtension):
     """
 
     def extend_context(self, *, context: StatechartContext) -> None:
+        """
+        Add the controller configuration and its tick duration to the context.
+        """
         context.add_extension(
             extension=MotionControlContext(
                 qp_controller_config=self.qp_controller_config
@@ -94,6 +98,9 @@ class MotionControl(TickingExecutorExtension):
         )
 
     def after_compile(self, *, executor: StatechartExecutor) -> None:
+        """
+        Compile the controller against the executor's world and collision state.
+        """
         self._holding_still = False
         world = executor.context.world
         self._compiled_world_state_data = world.state._data
@@ -101,6 +108,9 @@ class MotionControl(TickingExecutorExtension):
         world.collision_manager.update_collision_matrix()
 
     def before_tick(self, *, executor: StatechartExecutor) -> None:
+        """
+        Validate the compiled state and update collisions before each control cycle.
+        """
         self._holding_still = False
         self._raise_if_world_state_array_was_replaced(world=executor.context.world)
         if executor.context.require_extension(
@@ -139,6 +149,9 @@ class MotionControl(TickingExecutorExtension):
         return np.full_like(life_cycle_state, LifeCycleValue.NOT_STARTED)
 
     def after_run(self, *, executor: StatechartExecutor) -> None:
+        """
+        Clear the world's commanded derivatives after the run.
+        """
         self.set_velocity_acceleration_jerk_to_zero(world=executor.context.world)
 
     @staticmethod
@@ -218,6 +231,28 @@ class MotionControl(TickingExecutorExtension):
                 name_prefix=node.unique_name, other=node.constraint_collection
             )
         return combined_constraint_collection
+
+
+# %% inputs
+
+
+@dataclass
+class WorldStateInputSynchronization(TickingExecutorExtension):
+    """
+    Writes a loop's inputs into the world state before every tick.
+    """
+
+    inputs: WorldStateInputs
+    """
+    The inputs written before each tick.
+    """
+
+    def before_tick(self, executor: StatechartExecutor) -> None:
+        """
+        Writes :attr:`inputs`, see
+        :meth:`~cramph.executor.ExecutorExtension.before_tick`.
+        """
+        self.inputs.synchronize()
 
 
 # %% recordings

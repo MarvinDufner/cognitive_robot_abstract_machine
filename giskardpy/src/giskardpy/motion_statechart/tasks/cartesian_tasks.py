@@ -15,6 +15,10 @@ import krrood.symbolic_math.symbolic_math as sm
 from cramph.composites import Parallel
 from cramph.data_types import ObservationStateValue
 from giskardpy.ticked_node import GiskardTickedNode
+from giskardpy.motion_statechart.error_signals import (
+    joint_position_and_velocity_variables,
+    time_derivative_from_joint_motion,
+)
 from cramph.node import StatechartNode
 from cramph.world_access import WorldAccess
 from giskardpy.motion_statechart.forward_kinematics_binding import (
@@ -327,22 +331,13 @@ class CartesianPositionTrajectory(
             depends on how far along the trajectory the tip already is.
         """
         artifacts = MotionNodeArtifacts()
-        root_P_goal = (
-            self.root_T_goal_reference_frame
-            @ self.goal_reference_frame_P_current_target_point
-        )
-
-        # Get current tip position in root frame
+        root_P_goal = self.root_T_goal_reference_frame @ self.tracked_point
         root_P_current = self.context.world.compose_forward_kinematics_expression(
             root=self.kinematic_chain.root, tip=self.kinematic_chain.tip
         ).position
 
-        # Add constraints to move tip towards goal
-        artifacts.geometry.add_point_goal_constraints(
-            frame_P_goal=root_P_goal,
-            frame_P_current=root_P_current,
-            cruise_velocity=self.cruise_velocity,
-            quadratic_weight=self.weight,
+        self.add_tracking_constraints(
+            artifacts=artifacts, root_P_goal=root_P_goal, root_P_current=root_P_current
         )
 
         self.add_goal_and_current_debug_expressions(
@@ -352,6 +347,44 @@ class CartesianPositionTrajectory(
         self.compile_current_point_on_tick()
         artifacts.error = self.remaining_distance
         return artifacts
+
+    def add_tracking_constraints(
+        self,
+        *,
+        artifacts: MotionNodeArtifacts,
+        root_P_goal: Point3Dimensional,
+        root_P_current: Point3Dimensional,
+    ) -> None:
+        """
+        Add the constraints that pull the tip towards the point it tracks, on every
+        axis.
+
+        :param artifacts: The artifacts the constraints are added to.
+        :param root_P_goal: The point the tip tracks, in the root frame.
+        :param root_P_current: The tip, in the root frame.
+        """
+        artifacts.geometry.add_point_goal_constraints(
+            frame_P_goal=root_P_goal,
+            frame_P_current=root_P_current,
+            cruise_velocity=self.cruise_velocity,
+            quadratic_weight=self.weight,
+        )
+
+    @property
+    def tracked_point(self) -> Point3Dimensional:
+        """
+        The point the tip is pulled towards, in the goal reference frame.
+        """
+        return self.goal_reference_frame_P_current_target_point
+
+    @property
+    def offset_from_trajectory(self) -> np.ndarray:
+        """
+        :return: How far :attr:`tracked_point` holds the tip off the trajectory, in the
+            goal reference frame, in m, which is nothing while the tip follows the
+            trajectory rigidly.
+        """
+        return np.zeros(3)
 
     def _init_remaining_distance(
         self, *, float_variable_data: FloatVariableData
@@ -425,7 +458,9 @@ class CartesianPositionTrajectory(
             argument_index=1,
         )
 
-    def _update_trajectory_index(self, *, goal_reference_frame_P_tip_np: np.ndarray):
+    def _update_trajectory_index(
+        self, *, goal_reference_frame_P_tip_np: np.ndarray
+    ) -> None:
         """
         Search for the closest point in the trajectory to the current position, without
         going backwards.
@@ -489,8 +524,10 @@ class CartesianPositionTrajectory(
 
         The observation follows from that distance, so it is one control cycle behind.
         """
+        # Where the tip would be without the offset it is deliberately held off by.
         goal_reference_frame_P_tip_np = (
             self._compiled_goal_reference_frame_P_tip.evaluate()
+            - self.offset_from_trajectory
         )
         self._update_trajectory_index(
             goal_reference_frame_P_tip_np=goal_reference_frame_P_tip_np
@@ -809,6 +846,9 @@ class HoldLink(Task, HasKinematicChainParameter, ABC):
         self._pose_to_keep.bind(world=self.context.world)
 
     def on_start(self) -> None:
+        """
+        Refresh the held pose whenever the task starts.
+        """
         self._pose_to_keep.bind(world=self.context.world)
 
     def _hold_orientation(
@@ -1043,3 +1083,125 @@ class CartesianPoseStraight(CartesianPose):
                 goal_binding_policy=self.goal_binding_policy,
             ),
         ]
+
+
+# %% limiting Cartesian velocity
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class CartesianPositionVelocityLimit(Task, HasKinematicChainParameter):
+    """
+    Cap the translational speed of the tip of :attr:`kinematic_chain` relative to its
+    root, and observe whether the current speed is within that cap.
+    """
+
+    max_linear_velocity: float = 0.1
+    """
+    Maximum allowed linear speed of the tip, in m/s.
+    """
+
+    weight: float = DefaultWeights.WEIGHT_ABOVE_COLLISION_AVOIDANCE
+    """
+    Priority of the cap relative to other tasks.
+    """
+
+    def build_artifacts(self) -> MotionNodeArtifacts:
+        """
+        :return: The velocity cap and whether the current tip speed satisfies it.
+        """
+        artifacts = MotionNodeArtifacts()
+        root_P_tip = self.context.world.compose_forward_kinematics_expression(
+            root=self.kinematic_chain.root, tip=self.kinematic_chain.tip
+        ).position
+        artifacts.geometry.add_translational_velocity_limit(
+            frame_P_current=root_P_tip,
+            max_velocity=self.max_linear_velocity,
+            quadratic_weight=self.weight,
+        )
+        position_variables, velocity_variables = joint_position_and_velocity_variables(
+            expression=root_P_tip
+        )
+        root_P_tip_dot = root_P_tip.total_derivative(
+            variables=position_variables, variables_dot=velocity_variables
+        )
+        artifacts.observation = root_P_tip_dot.norm() <= self.max_linear_velocity
+        return artifacts
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class CartesianRotationVelocityLimit(Task, HasKinematicChainParameter):
+    """
+    Cap the rotational speed of the tip of :attr:`kinematic_chain` relative to its root,
+    and observe whether the current speed is within that cap.
+    """
+
+    max_angular_velocity: float = 0.4
+    """
+    Maximum allowed angular speed of the tip, in rad/s.
+    """
+
+    weight: float = DefaultWeights.WEIGHT_ABOVE_COLLISION_AVOIDANCE
+    """
+    Priority of the cap relative to other tasks.
+    """
+
+    def build_artifacts(self) -> MotionNodeArtifacts:
+        """
+        :return: The velocity cap and whether the current tip speed satisfies it.
+        """
+        artifacts = MotionNodeArtifacts()
+        root_R_tip = self.context.world.compose_forward_kinematics_expression(
+            root=self.kinematic_chain.root, tip=self.kinematic_chain.tip
+        ).rotation_matrix
+        artifacts.geometry.add_rotational_velocity_limit(
+            frame_R_current=root_R_tip,
+            max_velocity=self.max_angular_velocity,
+            quadratic_weight=self.weight,
+        )
+        angle_dot = time_derivative_from_joint_motion(
+            expression=root_R_tip.axis_angle.angle
+        )
+        artifacts.observation = sm.abs(angle_dot) <= self.max_angular_velocity
+        return artifacts
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class CartesianVelocityLimit(Parallel, HasKinematicChainParameter):
+    """
+    Run :class:`CartesianPositionVelocityLimit` and
+    :class:`CartesianRotationVelocityLimit` together on one kinematic chain.
+    """
+
+    max_linear_velocity: float = 0.1
+    """
+    Maximum allowed linear speed of the tip, in m/s.
+    """
+
+    max_angular_velocity: float = 0.4
+    """
+    Maximum allowed angular speed of the tip, in rad/s.
+    """
+
+    weight: float = DefaultWeights.WEIGHT_ABOVE_COLLISION_AVOIDANCE
+    """
+    Priority of both caps relative to other tasks.
+    """
+
+    def expand(self) -> None:
+        """
+        Add the translational and rotational caps as children.
+        """
+        limits = [
+            CartesianPositionVelocityLimit(
+                kinematic_chain=self.kinematic_chain,
+                max_linear_velocity=self.max_linear_velocity,
+                weight=self.weight,
+            ),
+            CartesianRotationVelocityLimit(
+                kinematic_chain=self.kinematic_chain,
+                max_angular_velocity=self.max_angular_velocity,
+                weight=self.weight,
+            ),
+        ]
+        for position, limit in enumerate(limits):
+            self._insert_at(position=position, node=limit)
