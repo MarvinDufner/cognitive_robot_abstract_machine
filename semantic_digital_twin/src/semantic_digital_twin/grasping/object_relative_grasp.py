@@ -10,23 +10,23 @@ from dataclasses import dataclass, field, fields
 
 from typing_extensions import TYPE_CHECKING, Self
 
-from krrood.entity_query_language.backends import ProbabilisticBackend
+from krrood.parametrization.probabilistic_backend import ProbabilisticBackend
 from krrood.entity_query_language.factories import a
 from krrood.entity_query_language.query.match import Match
 from krrood.parametrization.model_registries import (
     ModelRegistry,
     UniformPriorRegistry,
 )
-from krrood_spatial_math.spatial_types import Twist, Vector3
+from krrood_spatial_math.spatial_types import Displacement, Vector3Dimensional
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 
 if TYPE_CHECKING:
-    from semantic_digital_twin.semantic_annotations.mixins import HasGraspCandidates
+    from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 
 # %% the result of trying a grasp
 
 
-@dataclass
+@dataclass(kw_only=True)
 class GraspResult:
     """
     What happened to an object when a robot tried to pick it up by a grasp.
@@ -42,13 +42,13 @@ class GraspResult:
     Whether the robot went through every step of the pick-up within its time limit.
     """
 
-    object_displacement: Twist
+    object_displacement: Displacement
     """
-    How the object moved from where it rested to where it was held at the end, along
-    the world's axes.
+    How the object moved from where it rested to where it was held at the end, along the
+    world's axes.
     """
 
-    slip: Twist
+    slip: Displacement
     """
     How the object moved relative to the grasp while it was lifted and held, along the
     grasp's axes.
@@ -72,25 +72,25 @@ class GraspResult:
         return a(cls)(
             object_raised=True,
             motion_completed=True,
-            object_displacement=_any_twist(),
-            slip=_any_twist(),
+            object_displacement=_any_displacement(),
+            slip=_any_displacement(),
         )
 
 
-def _any_twist() -> Match[Twist]:
+def _any_displacement() -> Match[Displacement]:
     """
-    :return: A pattern of a twist with every component left free.
+    :return: A pattern of a displacement with every component left free.
     """
-    return a(Twist)(
-        translation=a(Vector3)(x=..., y=..., z=...),
-        rotation_vector=a(Vector3)(x=..., y=..., z=...),
+    return a(Displacement)(
+        translation=a(Vector3Dimensional)(x=..., y=..., z=...),
+        rotation_vector=a(Vector3Dimensional)(x=..., y=..., z=...),
     )
 
 
 # %% grasps relative to an object
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ObjectRelativeGrasp(ABC):
     """
     A grasp of an object, described by parameters relative to the object independently
@@ -103,7 +103,7 @@ class ObjectRelativeGrasp(ABC):
     """
 
     @classmethod
-    def any_pattern(cls, result: Match[GraspResult] | None = None) -> Match[Self]:
+    def any_pattern(cls, *, result: Match[GraspResult] | None = None) -> Match[Self]:
         """
         :param result: The result the grasp is asked to have had; any result when
             ``None``.
@@ -123,14 +123,14 @@ class ObjectRelativeGrasp(ABC):
         )
 
     @abstractmethod
-    def reaches_surface_of(self, graspable: HasGraspCandidates) -> bool:
+    def reaches_surface_of(self, *, graspable: IsGraspable) -> bool:
         """
         :param graspable: The object to take hold of.
         :return: Whether the place this grasp names reaches the surface of the object.
         """
 
     @abstractmethod
-    def grasp_candidate(self, graspable: HasGraspCandidates) -> GraspCandidate:
+    def grasp_candidate(self, *, graspable: IsGraspable) -> GraspCandidate:
         """
         :param graspable: The object to take hold of.
         :return: This grasp as ``root_T_grasp`` on the object's root body, approaching
@@ -156,7 +156,9 @@ def draw_grasps(
     if number_of_grasps == 0:
         return []
     return list(
-        statement.limit(number_of_grasps).evaluate(
-            backend=ProbabilisticBackend(model_registry or UniformPriorRegistry())
+        statement.limit(n=number_of_grasps).evaluate(
+            backend=ProbabilisticBackend(
+                model_registry=model_registry or UniformPriorRegistry()
+            )
         )
     )

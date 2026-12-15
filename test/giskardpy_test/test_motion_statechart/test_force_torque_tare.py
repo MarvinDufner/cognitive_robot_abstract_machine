@@ -13,10 +13,10 @@ from rclpy.node import Node
 from std_srvs.srv import Trigger
 
 from cramph.context import StatechartContext
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 from cramph.executor import StatechartExecutor
 from cramph.statechart import Statechart
-from giskardpy.middleware.ros2.exceptions import ServiceUnavailableError
+from semantic_digital_twin.adapters.ros.exceptions import ServiceUnavailableError
 from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.ros2_nodes.exceptions import (
     RetareFailedError,
@@ -50,15 +50,15 @@ def retare_chart(
     world = tool_frame._world
     executor = StatechartExecutor(
         context=StatechartContext(world=world),
-        extensions=[MotionControl(), RosNodeAccess(ros_node)],
+        extensions=[MotionControl(), RosNodeAccess(ros_node=ros_node)],
     )
     chart = Statechart(context=executor.context)
     chart.add_node(
-        retare := RetareForceTorqueSensor(
+        node=(retare := RetareForceTorqueSensor(
             tip_link=tool_frame, service_wait_timeout=service_wait_timeout
-        )
+        ))
     )
-    chart.add_node(EndMotion.when_true(retare))
+    chart.add_node(node=EndMotion.when_true(node=retare))
     executor.compile(statechart=chart)
     return executor
 
@@ -114,8 +114,8 @@ def test_the_chart_goes_on_once_the_sensor_is_tared(
 
     tick_until_end(executor, timedelta(seconds=5))
 
-    [retare] = executor.statechart.get_nodes_by_type(RetareForceTorqueSensor)
-    assert retare.last_observation_state == ObservationStateValues.TRUE
+    [retare] = executor.statechart.get_nodes_by_type(node_type=RetareForceTorqueSensor)
+    assert retare.last_observation_state == ObservationStateValue.TRUE
 
 
 def test_a_change_of_the_world_structure_connects_no_second_client(
@@ -134,9 +134,9 @@ def test_a_change_of_the_world_structure_connects_no_second_client(
 
     with world.modify_world():
         world.add_connection(
-            FixedConnection(
+            connection=FixedConnection(
                 parent=hsr_tool_frame,
-                child=Body(name=PrefixedName("grasped", prefix="test")),
+                child=Body(name=PrefixedName(name="grasped", prefix="test")),
             )
         )
     executor.tick()
@@ -192,9 +192,9 @@ def test_a_sensor_nothing_compensates_cannot_be_tared(
     world = hsr_tool_frame._world
     with world.modify_world():
         world.add_semantic_annotations(
-            [
+            semantic_annotations=[
                 SensorWithoutHardware(
-                    name=PrefixedName("at_the_tool", prefix="test"),
+                    name=PrefixedName(name="at_the_tool", prefix="test"),
                     root=hsr_tool_frame,
                     _world=world,
                 )

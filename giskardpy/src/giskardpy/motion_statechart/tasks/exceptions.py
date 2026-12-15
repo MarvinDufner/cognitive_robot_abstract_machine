@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from giskardpy.motion_statechart.graph_node import MotionStatechartNode
     from giskardpy.motion_statechart.tasks.admittance_tasks import AdmittanceParameter
-    from krrood_spatial_math.spatial_types import Vector3
+    from krrood_spatial_math.spatial_types import Vector3Dimensional
     from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 
 
@@ -32,7 +32,7 @@ class NonPositiveVirtualMassError(NodeInitializationError):
     axis, which no integration step can keep stable.
     """
 
-    mass: Vector3
+    mass: Vector3Dimensional
     """
     The rejected virtual mass.
     """
@@ -81,7 +81,7 @@ class NegativeAdmittanceParameterError(NodeInitializationError):
     The rejected parameter.
     """
 
-    value: Vector3
+    value: Vector3Dimensional
     """
     The value it was given.
     """
@@ -130,7 +130,7 @@ class ZeroDirectionError(NodeInitializationError):
     Raised when a node is given a direction of zero length, which points nowhere.
     """
 
-    direction: Vector3
+    direction: Vector3Dimensional
     """
     The rejected direction.
     """

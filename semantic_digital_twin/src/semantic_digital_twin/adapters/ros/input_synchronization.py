@@ -1,3 +1,7 @@
+"""
+Synchronizers that set a world's joint positions and base pose from ROS topics.
+"""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -27,7 +31,9 @@ from semantic_digital_twin.robots.input_source import (
     JointPositionSource,
     WrenchSource,
 )
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.world_description.connections import (
     ActiveConnection1DOF,
@@ -39,7 +45,7 @@ from semantic_digital_twin.world_description.connections import (
 # %% base classes
 
 
-@dataclass
+@dataclass(kw_only=True)
 class TopicInputSynchronizer(
     LatestMessageSubscriber[MessageType], InputSynchronizer, ABC
 ):
@@ -51,7 +57,7 @@ class TopicInputSynchronizer(
         message = self.take_message()
         if message is None:
             return False
-        self.apply_message(message)
+        self.apply_message(message=message)
         return True
 
     def take_message(self) -> MessageType | None:
@@ -61,7 +67,7 @@ class TopicInputSynchronizer(
         return self.latest_message
 
     @abstractmethod
-    def apply_message(self, message: MessageType) -> None:
+    def apply_message(self, *, message: MessageType) -> None:
         """
         Write the message into the world state.
         """
@@ -85,22 +91,28 @@ class ReadsEachMessageOnce:
 # %% joint states
 
 
-@dataclass
+@dataclass(kw_only=True)
 class JointStateInputSynchronizer(TopicInputSynchronizer[JointState], ABC):
     """
     Writes the positions of a joint state message into the world state.
+
+    A message reports the position of each joint, with the joint's multiplier and offset
+    applied, so a mimic joint reported next to the joint it mimics leaves both where the
+    message put them.
     """
 
-    def apply_message(self, message: JointState) -> None:
+    def apply_message(self, *, message: JointState) -> None:
         for joint_name, position in zip(message.name, message.position):
             connection: ActiveConnection1DOF = self.world.get_connection_by_name(
-                joint_name
+                name=joint_name
             )
-            if not self.writes(connection):
+            if not self.writes(connection=connection):
                 continue
-            self.world.state[connection.raw_dof.id].position = position
+            self.world.state[connection.raw_dof.id].position = (
+                position - connection.offset
+            ) / connection.multiplier
 
-    def writes(self, connection: ActiveConnection1DOF) -> bool:
+    def writes(self, *, connection: ActiveConnection1DOF) -> bool:
         """
         Whether the position this synchronizer received for a connection is its to
         write.
@@ -119,7 +131,7 @@ class JointStateInputSynchronizer(TopicInputSynchronizer[JointState], ABC):
         """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class PendingJointStateSynchronizer(ReadsEachMessageOnce, JointStateInputSynchronizer):
     """
     Writes every joint state message exactly once, leaving nothing pending.
@@ -129,7 +141,7 @@ class PendingJointStateSynchronizer(ReadsEachMessageOnce, JointStateInputSynchro
     """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class LatestJointStateSynchronizer(JointStateInputSynchronizer):
     """
     Writes the most recent joint state message in every cycle, however old it is.
@@ -143,7 +155,7 @@ class LatestJointStateSynchronizer(JointStateInputSynchronizer):
         return self.latest_message
 
 
-@dataclass
+@dataclass(kw_only=True)
 class SubscribedJointPositionSource(
     JointStateInputSynchronizer, JointPositionSource, ABC
 ):
@@ -160,11 +172,14 @@ class SubscribedJointPositionSource(
     The connections of the part this source is attached to.
     """
 
-    def writes(self, connection: ActiveConnection1DOF) -> bool:
+    def writes(self, *, connection: ActiveConnection1DOF) -> bool:
+        """
+        :return: Whether ``connection`` is one of :attr:`connections`.
+        """
         return connection in self.connections
 
 
-@dataclass
+@dataclass(kw_only=True)
 class PendingJointPositionSource(
     SubscribedJointPositionSource, PendingJointStateSynchronizer
 ):
@@ -181,7 +196,7 @@ class PendingJointPositionSource(
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class LatestJointPositionSource(
     SubscribedJointPositionSource, LatestJointStateSynchronizer
 ):
@@ -194,7 +209,7 @@ class LatestJointPositionSource(
 # %% base pose
 
 
-@dataclass
+@dataclass(kw_only=True)
 class OdometrySynchronizer(TopicInputSynchronizer[Odometry]):
     """
     Writes the pose of an odometry message into a drive connection.
@@ -205,23 +220,25 @@ class OdometrySynchronizer(TopicInputSynchronizer[Odometry]):
     The drive connection whose origin follows the odometry.
     """
 
-    def apply_message(self, message: Odometry) -> None:
+    def apply_message(self, *, message: Odometry) -> None:
         pose = message.pose.pose
-        self.connection.origin = HomogeneousTransformationMatrix.from_xyz_quaternion(
-            pos_x=pose.position.x,
-            pos_y=pose.position.y,
-            pos_z=pose.position.z,
-            quat_w=pose.orientation.w,
-            quat_x=pose.orientation.x,
-            quat_y=pose.orientation.y,
-            quat_z=pose.orientation.z,
+        self.connection.origin = (
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_quaternion(
+                pos_x=pose.position.x,
+                pos_y=pose.position.y,
+                pos_z=pose.position.z,
+                quat_w=pose.orientation.w,
+                quat_x=pose.orientation.x,
+                quat_y=pose.orientation.y,
+                quat_z=pose.orientation.z,
+            )
         )
 
 
 # %% force torque
 
 
-@dataclass
+@dataclass(kw_only=True)
 class WrenchSynchronizer(ReadsEachMessageOnce, TopicInputSynchronizer[WrenchStamped]):
     """
     Writes each measured wrench once into a force/torque sensor annotation.
@@ -232,9 +249,11 @@ class WrenchSynchronizer(ReadsEachMessageOnce, TopicInputSynchronizer[WrenchStam
     The sensor whose live reading follows the topic.
     """
 
-    def apply_message(self, message: WrenchStamped) -> None:
+    def apply_message(self, *, message: WrenchStamped) -> None:
         self.sensor.write_wrench(
-            WrenchStampedToSemDTConverter.convert(message, self.world)
+            wrench=WrenchStampedToSemDTConverter.convert(
+                data=message, world=self.world
+            )
         )
 
     def apply(self) -> bool:
@@ -246,21 +265,21 @@ class WrenchSynchronizer(ReadsEachMessageOnce, TopicInputSynchronizer[WrenchStam
         return False
 
 
-@dataclass
+@dataclass(kw_only=True)
 class SubscribedWrenchSource(WrenchSynchronizer, WrenchSource):
     """
     The wrench a real sensor publishes on a ROS 2 topic.
     """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class SubscribedBasePoseSource(OdometrySynchronizer, BasePoseSource):
     """
     The pose a real mobile base reports as odometry on a ROS 2 topic.
     """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class TfFrameSynchronizer(InputSynchronizer, HasROS2Node):
     """
     Writes tf transforms into 6 degree of freedom connections.
@@ -282,7 +301,7 @@ class TfFrameSynchronizer(InputSynchronizer, HasROS2Node):
         self.tf_wrapper = TFWrapper(node=self.node)
 
     def track(
-        self, connection: Connection6DoF, tf_parent_frame: str, tf_child_frame: str
+        self, *, connection: Connection6DoF, tf_parent_frame: str, tf_child_frame: str
     ) -> None:
         """
         Make the origin of ``connection`` follow the transform between the two frames.
@@ -307,17 +326,19 @@ class TfFrameSynchronizer(InputSynchronizer, HasROS2Node):
             tf_child_frame,
         ) in self.connection_to_frames.items():
             parent_T_child = self.tf_wrapper.lookup_pose(
-                tf_parent_frame, tf_child_frame
+                target_frame=tf_parent_frame, source_frame=tf_child_frame
             ).pose
-            connection.origin = HomogeneousTransformationMatrix.from_xyz_quaternion(
-                pos_x=parent_T_child.position.x,
-                pos_y=parent_T_child.position.y,
-                pos_z=parent_T_child.position.z,
-                quat_w=parent_T_child.orientation.w,
-                quat_x=parent_T_child.orientation.x,
-                quat_y=parent_T_child.orientation.y,
-                quat_z=parent_T_child.orientation.z,
-                reference_frame=connection.parent,
-                child_frame=connection.child,
+            connection.origin = (
+                HomogeneousTransformationMatrix3Dimensional.from_xyz_quaternion(
+                    pos_x=parent_T_child.position.x,
+                    pos_y=parent_T_child.position.y,
+                    pos_z=parent_T_child.position.z,
+                    quat_w=parent_T_child.orientation.w,
+                    quat_x=parent_T_child.orientation.x,
+                    quat_y=parent_T_child.orientation.y,
+                    quat_z=parent_T_child.orientation.z,
+                    reference_frame=connection.parent,
+                    child_frame=connection.child,
+                )
             )
         return bool(self.connection_to_frames)

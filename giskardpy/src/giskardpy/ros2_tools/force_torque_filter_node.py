@@ -28,7 +28,7 @@ from scipy.signal import butter, sosfilt, sosfilt_zi
 from std_msgs.msg import String
 from typing_extensions import get_type_hints
 
-from giskardpy.data_types.exceptions import SetupException
+from giskardpy.exceptions import SetupException
 from giskardpy.ros2_tools.exceptions import (
     CutoffAboveNyquistError,
     NonPositiveFilterSettingError,
@@ -36,7 +36,8 @@ from giskardpy.ros2_tools.exceptions import (
     SmoothingFactorOutOfRangeError,
     UnknownParameterChoiceError,
 )
-from krrood.ormatic.utils import classproperty
+from krrood.patterns.called_positionally import called_positionally
+from krrood.patterns.classproperty import classproperty
 
 # %% filter modes
 
@@ -100,7 +101,7 @@ class OffsetRemoval(StrEnum):
 # %% configuration
 
 
-@dataclass
+@dataclass(kw_only=True)
 class FilterConfig:
     """
     Config file for the force torque filter node.
@@ -263,23 +264,23 @@ class FilterConfig:
         """
         The topic the filtered wrench is published on.
         """
-        return self._topic_with_suffix(self.topic_filtered_out_suffix)
+        return self._topic_with_suffix(suffix=self.topic_filtered_out_suffix)
 
     @property
     def topic_derivative_out(self) -> str:
         """
         The topic the derivative of the filtered wrench is published on.
         """
-        return self._topic_with_suffix(self.topic_derivative_out_suffix)
+        return self._topic_with_suffix(suffix=self.topic_derivative_out_suffix)
 
     @property
     def topic_active_filter_out(self) -> str:
         """
         The topic naming the filter in use.
         """
-        return self._topic_with_suffix(self.topic_active_filter_out_suffix)
+        return self._topic_with_suffix(suffix=self.topic_active_filter_out_suffix)
 
-    def _topic_with_suffix(self, suffix: str) -> str:
+    def _topic_with_suffix(self, *, suffix: str) -> str:
         """
         :param suffix: A topic suffix.
         :return: :attr:`topic_in` with the suffix appended as a further level.
@@ -311,7 +312,7 @@ class FilterConfig:
                     spike_tolerance=self.spike_tolerance,
                 )
 
-    def declare_parameters(self, node: Node) -> None:
+    def declare_parameters(self, *, node: Node) -> None:
         """
         Declare every field as a parameter of the node, defaulting to this
         configuration's value, so it can be overridden as the node starts.
@@ -324,7 +325,7 @@ class FilterConfig:
             )
 
     @classmethod
-    def parameter_error(cls, parameters: list[Parameter]) -> SetupException | None:
+    def parameter_error(cls, *, parameters: list[Parameter]) -> SetupException | None:
         """
         :param parameters: Parameters naming fields of this configuration.
         :return: Why one of them names a choice its field does not offer, or ``None``.
@@ -342,7 +343,7 @@ class FilterConfig:
         return None
 
     @classmethod
-    def field_values(cls, parameters: list[Parameter]) -> dict[str, object]:
+    def field_values(cls, *, parameters: list[Parameter]) -> dict[str, object]:
         """
         :param parameters: Parameters naming fields of this configuration, free of a
             :meth:`parameter_error`.
@@ -358,31 +359,31 @@ class FilterConfig:
 # %% filters
 
 
-@dataclass
+@dataclass(kw_only=True)
 class WrenchFilter(ABC):
     """
     Filters a stream of readings, one reading at a time.
     """
 
     @abstractmethod
-    def step(self, reading: np.ndarray) -> np.ndarray:
+    def step(self, *, reading: np.ndarray) -> np.ndarray:
         """
         :param reading: The newest reading, one value per axis.
         :return: The filtered reading.
         """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class PassThroughFilter(WrenchFilter):
     """
     Hands every reading on unchanged.
     """
 
-    def step(self, reading: np.ndarray) -> np.ndarray:
+    def step(self, *, reading: np.ndarray) -> np.ndarray:
         return reading
 
 
-@dataclass
+@dataclass(kw_only=True)
 class SlidingWindowFilter(WrenchFilter, ABC):
     """
     Filters each reading from the window of the latest readings, which starts out
@@ -402,12 +403,14 @@ class SlidingWindowFilter(WrenchFilter, ABC):
     def __post_init__(self) -> None:
         self._window = deque(maxlen=self.window_length)
 
-    def step(self, reading: np.ndarray) -> np.ndarray:
+    def step(self, *, reading: np.ndarray) -> np.ndarray:
         self._window.append(reading)
-        return self.filtered_reading(np.stack(self._window), reading)
+        return self.filtered_reading(
+            window=np.stack(self._window), reading=reading
+        )
 
     @abstractmethod
-    def filtered_reading(self, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
+    def filtered_reading(self, *, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
         """
         :param window: The latest readings, one row each, oldest first and ending with
             ``reading``.
@@ -416,27 +419,27 @@ class SlidingWindowFilter(WrenchFilter, ABC):
         """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MedianFilter(SlidingWindowFilter):
     """
     The median of the window, per axis.
     """
 
-    def filtered_reading(self, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
+    def filtered_reading(self, *, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
         return np.median(window, axis=0)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MovingAverageFilter(SlidingWindowFilter):
     """
     The mean of the window, per axis.
     """
 
-    def filtered_reading(self, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
+    def filtered_reading(self, *, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
         return window.mean(axis=0)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class SpikeGate(SlidingWindowFilter):
     """
     The reading itself, except on an axis lying more than :attr:`spike_tolerance` off
@@ -448,12 +451,12 @@ class SpikeGate(SlidingWindowFilter):
     How far an axis may lie off the window's median, in the readings' unit.
     """
 
-    def filtered_reading(self, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
+    def filtered_reading(self, *, window: np.ndarray, reading: np.ndarray) -> np.ndarray:
         median = np.median(window, axis=0)
         return np.where(np.abs(reading - median) > self.spike_tolerance, median, reading)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ExponentialFilter(WrenchFilter):
     """
     An exponentially weighted average of the readings, starting at the first reading.
@@ -469,7 +472,7 @@ class ExponentialFilter(WrenchFilter):
     The average so far, or ``None`` before the first reading.
     """
 
-    def step(self, reading: np.ndarray) -> np.ndarray:
+    def step(self, *, reading: np.ndarray) -> np.ndarray:
         if self._average is None:
             self._average = reading
         self._average = (
@@ -479,7 +482,7 @@ class ExponentialFilter(WrenchFilter):
         return self._average
 
 
-@dataclass
+@dataclass(kw_only=True)
 class LowPassButterworthFilter(WrenchFilter):
     """
     Stateful Butterworth low-pass filter in second-order sections, starting settled at
@@ -520,7 +523,7 @@ class LowPassButterworthFilter(WrenchFilter):
             output="sos",
         )
 
-    def step(self, reading: np.ndarray) -> np.ndarray:
+    def step(self, *, reading: np.ndarray) -> np.ndarray:
         reading = np.atleast_1d(np.asarray(reading, dtype=float))
         if self.filter_state is None:
             # Settled at the first reading, so the output does not ramp up from zero.
@@ -539,7 +542,7 @@ class LowPassButterworthFilter(WrenchFilter):
 # %% offset and derivative
 
 
-@dataclass
+@dataclass(kw_only=True)
 class OffsetEstimator:
     """
     Estimates and removes a constant or slowly varying offset via EWMA.
@@ -560,7 +563,7 @@ class OffsetEstimator:
     Indicates whether the estimator has received its first sample.
     """
 
-    def update(self, x: float) -> float:
+    def update(self, *, x: float) -> float:
         """
         Update offset with new sample and return the offset estimate.
 
@@ -577,7 +580,7 @@ class OffsetEstimator:
         return self.current_value
 
 
-@dataclass
+@dataclass(kw_only=True)
 class DerivativeEstimator:
     """
     First derivative via sample-to-sample difference using provided dt.
@@ -588,7 +591,7 @@ class DerivativeEstimator:
     Previous sample value used to compute the discrete derivative.
     """
 
-    def step(self, x: float, dt: float) -> float:
+    def step(self, *, x: float, dt: float) -> float:
         """
         Compute the first derivative using the previous sample and time step.
 
@@ -610,7 +613,7 @@ class DerivativeEstimator:
 # %% processing one wrench
 
 
-@dataclass
+@dataclass(kw_only=True)
 class WrenchProcessor:
     """
     Removes the offset where configured, filters the wrench and differentiates the
@@ -651,17 +654,19 @@ class WrenchProcessor:
         self.offset = (
             []
             if self.config.offset_mode == OffsetRemoval.NONE
-            else [OffsetEstimator(self.config.offset_alpha) for _ in range(6)]
+            else [
+                OffsetEstimator(alpha=self.config.offset_alpha) for _ in range(6)
+            ]
         )
         self.differentiators = [DerivativeEstimator() for _ in range(6)]
         self.derivative_smoothing = LowPassButterworthFilter(
-            self.config.cutoff_diff_hz,
-            self.config.expected_rate_hz,
-            self.config.order_diff,
+            cutoff_hz=self.config.cutoff_diff_hz,
+            sampling_frequency=self.config.expected_rate_hz,
+            order=self.config.order_diff,
         )
 
     @staticmethod
-    def _axes_from_wrench(w: Wrench) -> np.ndarray:
+    def _axes_from_wrench(*, w: Wrench) -> np.ndarray:
         """
         :param w: Input wrench message.
         :return: Force (x, y, z) followed by torque (x, y, z).
@@ -672,7 +677,7 @@ class WrenchProcessor:
         )
 
     @staticmethod
-    def _wrench_from_axes(a: np.ndarray) -> Wrench:
+    def _wrench_from_axes(*, a: np.ndarray) -> Wrench:
         """
         :param a: Force (x, y, z) followed by torque (x, y, z).
         :return: Wrench message with forces and torques set.
@@ -682,34 +687,36 @@ class WrenchProcessor:
             torque=Vector3(x=float(a[3]), y=float(a[4]), z=float(a[5])),
         )
 
-    def process(self, w: Wrench, dt: float) -> tuple[Wrench, Wrench]:
+    def process(self, *, w: Wrench, dt: float) -> tuple[Wrench, Wrench]:
         """
         :param w: Input wrench to process.
         :param dt: Time step in seconds since the previous wrench.
         :return: The filtered wrench and its smoothed derivative.
         """
-        axes = self._axes_from_wrench(w)
+        axes = self._axes_from_wrench(w=w)
         if self.offset:
             axes = axes - np.array(
-                [estimator.update(x) for estimator, x in zip(self.offset, axes)]
+                [estimator.update(x=x) for estimator, x in zip(self.offset, axes)]
             )
-        filtered = self.wrench_filter.step(axes)
+        filtered = self.wrench_filter.step(reading=axes)
         derivative = np.array(
             [
-                differentiator.step(x, dt)
+                differentiator.step(x=x, dt=dt)
                 for differentiator, x in zip(self.differentiators, filtered)
             ]
         )
         return (
-            self._wrench_from_axes(filtered),
-            self._wrench_from_axes(self.derivative_smoothing.step(derivative)),
+            self._wrench_from_axes(a=filtered),
+            self._wrench_from_axes(
+                a=self.derivative_smoothing.step(reading=derivative)
+            ),
         )
 
 
 # %% ros node
 
 
-@dataclass(eq=False)
+@dataclass(kw_only=True, eq=False)
 class ForceTorqueFilterNode(Node):
     """
     ROS 2 node: subscribes to a raw WrenchStamped and publishes the filtered wrench, its
@@ -769,16 +776,16 @@ class ForceTorqueFilterNode(Node):
             run.
         """
         super().__init__("force_torque_filter")
-        self.config.declare_parameters(self)
+        self.config.declare_parameters(node=self)
         parameters = [
             self.get_parameter(configured.name)
             for configured in dataclasses.fields(FilterConfig)
         ]
-        error = FilterConfig.parameter_error(parameters)
+        error = FilterConfig.parameter_error(parameters=parameters)
         if error is not None:
             raise error
-        self.config = FilterConfig(**FilterConfig.field_values(parameters))
-        self.processor = WrenchProcessor(self.config)
+        self.config = FilterConfig(**FilterConfig.field_values(parameters=parameters))
+        self.processor = WrenchProcessor(config=self.config)
 
         qos = QoSProfile(
             reliability=(
@@ -835,20 +842,21 @@ class ForceTorqueFilterNode(Node):
         error = (
             ParameterFixedAtStartError(parameter=fixed[0])
             if fixed
-            else FilterConfig.parameter_error(parameters)
+            else FilterConfig.parameter_error(parameters=parameters)
         )
         if error is None:
             changed = dataclasses.replace(
-                self.config, **FilterConfig.field_values(parameters)
+                self.config, **FilterConfig.field_values(parameters=parameters)
             )
             error = changed.configuration_error()
         if error is not None:
             return SetParametersResult(successful=False, reason=error.error_message())
         self.config = changed
-        self.processor = WrenchProcessor(self.config)
+        self.processor = WrenchProcessor(config=self.config)
         self._publish_active_filter()
         return SetParametersResult(successful=True)
 
+    @called_positionally
     def _on_msg(self, msg: WrenchStamped) -> None:
         """
         Filter one reading and publish it, unless the node is still warming up.
@@ -865,7 +873,7 @@ class ForceTorqueFilterNode(Node):
         self.sample_count += 1
         dt_use = dt if dt > 0.0 else 1.0 / self.config.expected_rate_hz
 
-        filt_wrench, diff_wrench = self.processor.process(msg.wrench, dt_use)
+        filt_wrench, diff_wrench = self.processor.process(w=msg.wrench, dt=dt_use)
 
         if self.sample_count <= self.config.warmup_samples:
             return

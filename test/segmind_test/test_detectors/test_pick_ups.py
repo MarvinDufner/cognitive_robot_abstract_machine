@@ -75,7 +75,7 @@ def test_losing_several_supports_in_one_lift_is_one_pick_up(milk_in_the_apartmen
             ),
             LossOfSupportEvent(
                 tracked_object=milk,
-                with_object=world.get_body_by_name("box_2"),
+                with_object=world.get_body_by_name(name="box_2"),
                 timestamp=lifted_at,
             ),
         ]
@@ -187,7 +187,7 @@ def test_a_grasp_and_a_lift_are_a_pick_up_where_grasps_are_watched_for(
 # %% concluding another kind of interaction
 
 
-@dataclass
+@dataclass(kw_only=True)
 class DetectorOfAPlacingFollowingALossOfSupport(AbstractInteractionDetector):
     """
     Concludes a placing from a loss of support detected close to a support, stating only

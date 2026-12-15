@@ -19,7 +19,7 @@ from experiments.wipe_table_demo.demo import WipeTableDemonstration
 from experiments.wipe_table_demo.exceptions import TableOutOfReachError
 from experiments.wipe_table_demo.wavy_demo import WipeWavyTableDemonstration
 from experiments.wiping_demonstration import WipingDemonstration
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Pose
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix3Dimensional, Pose3Dimensional
 from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     DiningTable,
@@ -72,7 +72,7 @@ def table_footprint(
     """
     return (
         demonstration.wiped_surface(world)
-        .collision.as_bounding_box_collection_in_frame(world.root)
+        .collision.bounding_box_collection_in_frame(world.root)
         .bounding_box()
     )
 
@@ -86,8 +86,8 @@ def test_the_scene_holds_one_table_and_the_sponge() -> None:
     """
     demonstration, world = populated_demonstration()
 
-    assert len(world.get_semantic_annotations_by_type(DiningTable)) == 1
-    assert world.get_body_by_name(demonstration.sponge_name).has_collision()
+    assert len(world.get_semantic_annotations_by_type(semantic_annotation_type=DiningTable)) == 1
+    assert world.get_body_by_name(name=demonstration.sponge_name).has_collision()
 
 
 def test_the_robot_is_localized_rather_than_driven_into_place() -> None:
@@ -104,12 +104,12 @@ def test_the_robot_is_localized_rather_than_driven_into_place() -> None:
     assert isinstance(drive, OmniDrive)
     assert isinstance(odom, FixedConnection)
     np.testing.assert_allclose(
-        world.compute_forward_kinematics_np(world.root, drive.parent),
+        world.compute_forward_kinematics_np(root=world.root, tip=drive.parent),
         demonstration.approach_pose.to_np(),
         atol=1e-9,
     )
     np.testing.assert_allclose(
-        world.compute_forward_kinematics_np(drive.parent, robot.root),
+        world.compute_forward_kinematics_np(root=drive.parent, tip=robot.root),
         np.eye(4),
         atol=1e-9,
     )
@@ -170,7 +170,7 @@ def test_the_base_stands_clear_of_the_table_edge() -> None:
     """
     demonstration, world = populated_demonstration()
     surface = demonstration.wiped_surface(world)
-    extent = surface.collision.as_bounding_box_collection_in_frame(
+    extent = surface.collision.bounding_box_collection_in_frame(
         surface
     ).bounding_box()
     expected = (
@@ -179,7 +179,7 @@ def test_the_base_stands_clear_of_the_table_edge() -> None:
     )
 
     for pose in demonstration.standing_poses(world):
-        table_P_base = world.transform(pose.position, surface).to_np().flatten()
+        table_P_base = world.transform(spatial_object=pose.position, target_frame=surface).to_np().flatten()
         outside_x = max(table_P_base[0] - extent.max_x, extent.min_x - table_P_base[0])
         outside_y = max(table_P_base[1] - extent.max_y, extent.min_y - table_P_base[1])
         assert max(outside_x, outside_y) == pytest.approx(expected, abs=1e-6)
@@ -211,7 +211,7 @@ def test_every_patch_is_covered_in_lanes_rather_than_in_one_line() -> None:
     demonstration, world = populated_demonstration()
 
     for action in wiping_actions(demonstration, world):
-        patch_T_world = HomogeneousTransformationMatrix.invert_numeric_matrix(
+        patch_T_world = HomogeneousTransformationMatrix3Dimensional.invert_numeric_matrix(
             action.target_pose.to_np()
         )
         points = np.array(
@@ -300,7 +300,7 @@ def test_a_table_the_arm_cannot_reach_from_where_the_base_stands_is_reported(
     with pytest.raises(TableOutOfReachError):
         demonstration.reachable_patch(
             world,
-            Pose.from_xyz_rpy(
+            Pose3Dimensional.from_xyz_rpy(
                 x=float(base[0]),
                 y=float(base[1]),
                 yaw=heading,
@@ -358,7 +358,7 @@ def ridge_boxes(
     :return: The box of every ridge, in the world frame.
     """
     return [
-        body.collision.as_bounding_box_collection_in_frame(world.root).bounding_box()
+        body.collision.bounding_box_collection_in_frame(world.root).bounding_box()
         for body in world.bodies
         if body.name.name.startswith(demonstration.ridge_name_prefix)
     ]
@@ -401,7 +401,7 @@ def test_the_wipe_rides_the_ridges(
     """
     demonstration, world = ridged
     [action] = wiping_actions(demonstration, world)
-    patch_T_world = HomogeneousTransformationMatrix.invert_numeric_matrix(
+    patch_T_world = HomogeneousTransformationMatrix3Dimensional.invert_numeric_matrix(
         action.target_pose.to_np()
     )
     lane_reach = 0.5 * (action.patch_length - action.tool.contact_face_span)

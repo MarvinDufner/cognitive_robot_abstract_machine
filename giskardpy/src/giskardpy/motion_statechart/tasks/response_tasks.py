@@ -13,15 +13,15 @@ from datetime import timedelta
 from functools import cached_property
 
 import numpy as np
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 from cramph.node import SucceedsOnObservingTrue
-from krrood.ormatic.utils import classproperty
+from krrood.patterns.classproperty import classproperty
 from krrood.symbolic_math.symbolic_math import (
     CompiledFunction,
     FloatVariable,
     VariableParameters,
 )
-from krrood_spatial_math.spatial_types import Vector3
+from krrood_spatial_math.spatial_types import Vector3Dimensional
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
 )
@@ -255,7 +255,7 @@ class ResponseMeasurement(SucceedsOnObservingTrue, ControlTimeStepNode, ABC):
     The link whose motion is measured.
     """
 
-    direction: Vector3
+    direction: Vector3Dimensional
     """
     Direction the tip moves along, in the frame it names as that frame stands when the
     measurement is set up, or in :attr:`root_link` where it names none.
@@ -295,11 +295,13 @@ class ResponseMeasurement(SucceedsOnObservingTrue, ControlTimeStepNode, ABC):
     """
 
     @cached_property
-    def root_direction(self) -> Vector3:
+    def root_direction(self) -> Vector3Dimensional:
         """
         :return: :attr:`direction`, of unit length, in :attr:`root_link`.
         """
-        return self.express_direction_in_frame(self.direction, self.root_link)
+        return self.express_direction_in_frame(
+            direction=self.direction, frame=self.root_link
+        )
 
     def set_up(self) -> None:
         """
@@ -311,7 +313,7 @@ class ResponseMeasurement(SucceedsOnObservingTrue, ControlTimeStepNode, ABC):
         if float(self.direction.norm()) == 0:
             raise ZeroDirectionError(node=self, direction=self.direction)
         self._requested_velocity = FloatVariable(name=f"{self.name}/requested_velocity")
-        self.context.float_variable_data.register_expression(self._requested_velocity)
+        self.context.float_variable_data.register_expression(expression=self._requested_velocity)
 
     def build_artifacts(self) -> MotionNodeArtifacts:
         """
@@ -319,18 +321,18 @@ class ResponseMeasurement(SucceedsOnObservingTrue, ControlTimeStepNode, ABC):
         """
         artifacts = MotionNodeArtifacts()
         root_P_tip = self.context.world.compose_forward_kinematics_expression(
-            self.root_link, self.tip_link
+            root=self.root_link, tip=self.tip_link
         ).position
         artifacts.constraints.add_velocity_eq_constraint(
             velocity_goal=self._requested_velocity,
             quadratic_weight=self.weight,
-            task_expression=self.root_direction.dot(root_P_tip.vector3),
+            task_expression=self.root_direction.dot(other=root_P_tip.vector3),
             velocity_scale=VelocityScale.TRANSLATION,
             name="requested velocity",
         )
         return artifacts
 
-    def on_tick(self) -> ObservationStateValues | None:
+    def on_tick(self) -> ObservationStateValue | None:
         """
         Record how the tip responds and ask for the next velocity, until
         :attr:`duration` has passed; then work out the response.
@@ -338,12 +340,12 @@ class ResponseMeasurement(SucceedsOnObservingTrue, ControlTimeStepNode, ABC):
         state = self.context.world.state
         self.record(state)
         if len(self._requested) * self.control_time_step >= self.duration:
-            self.context.float_variable_data.set_value(self._requested_velocity, 0.0)
+            self.context.float_variable_data.set_value(expression=self._requested_velocity, value=0.0)
             self.conclude()
-            return ObservationStateValues.TRUE
+            return ObservationStateValue.TRUE
         velocity = self.next_velocity()
         self._requested.append(velocity)
-        self.context.float_variable_data.set_value(self._requested_velocity, velocity)
+        self.context.float_variable_data.set_value(expression=self._requested_velocity, value=velocity)
         return None
 
     def on_reset(self) -> None:
@@ -420,9 +422,9 @@ class MotionResponseMeasurement(ResponseMeasurement):
         """
         super().set_up()
         root_P_tip = self.context.world.compose_forward_kinematics_expression(
-            self.root_link, self.tip_link
+            root=self.root_link, tip=self.tip_link
         ).position
-        self._compiled_position = self.root_direction.dot(root_P_tip.vector3).compile(
+        self._compiled_position = self.root_direction.dot(other=root_P_tip.vector3).compile(
             parameters=VariableParameters.from_lists(
                 self.context.world.state.position_float_variables
             ),

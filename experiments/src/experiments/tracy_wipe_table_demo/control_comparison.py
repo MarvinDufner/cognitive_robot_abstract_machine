@@ -18,7 +18,7 @@ from coraplex.plans.executors import PlanExecutor
 from experiments.tracy_wipe_table_demo.demo import TracyWipeTableDemonstration
 from experiments.wiping_demonstration import ContactControl
 from giskardpy.motion_statechart.tasks.admittance_tasks import NormalForce
-from krrood_spatial_math.spatial_types import Vector3
+from krrood_spatial_math.spatial_types import Vector3Dimensional
 from semantic_digital_twin.robots.tracy import Tracy
 from semantic_digital_twin.world import World
 
@@ -60,7 +60,7 @@ class TracyWipeMisjudgedBench(TracyWipeTableDemonstration):
         default_factory=lambda: NormalForce(
             # The October offset wipe held 8 N on the real bench; 15 N doubled the
             # friction the grip had to hold and let the sponge slide into it.
-            force=Vector3(z=8.0),
+            force=Vector3Dimensional(z=8.0),
             # At 300 every 30-50 N stick-slip spike on the real bench lifted the tool
             # at up to 14 cm/s and dropped the force to -10 N.
             damping=500.0,

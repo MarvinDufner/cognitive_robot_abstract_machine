@@ -1,3 +1,7 @@
+"""
+Tests of the shelf schema: building shelves from their dimensions and storing them.
+"""
+
 from __future__ import annotations
 
 import math
@@ -8,7 +12,6 @@ from pathlib import Path
 import pytest
 from sqlalchemy.orm import Session
 
-from experiments.orm.ormatic_interface import Base, RelationalCircuitExperimentShelfDAO
 from experiments.shelf_generation_experiments.shelf_schema import (
     RelationalCircuitExperimentObject2D,
     RelationalCircuitExperimentShelf,
@@ -18,7 +21,7 @@ from experiments.shelf_generation_experiments.utils import MeshCandidate, Object
 from krrood.ormatic.data_access_objects.helper import to_dao
 from krrood.ormatic.utils import create_engine
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
-from krrood_spatial_math.spatial_types import Pose2D
+from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import Scale
 from semantic_digital_twin.world_description.world_entity import Body
@@ -86,7 +89,7 @@ def _make_layer(relative_height: float = 0.0) -> RelationalCircuitExperimentShel
             RelationalCircuitExperimentObject2D(
                 object_type=ObjectType.BOOK,
                 scale=Scale(x=0.05, y=0.1, z=0.2),
-                pose=Pose2D.from_xy_yaw(x=0.0, y=0.0, yaw=0.0),
+                pose=Pose2Dimensional.from_xy_yaw(x=0.0, y=0.0, yaw=0.0),
                 source_id="chair_src",
             )
         ],
@@ -126,7 +129,7 @@ def _slab_footprints(
     """
     Every spawned slab's x/y extents, rounded so float noise does not split them.
     """
-    shelf.spawn(World.create_with_root_body())
+    shelf.spawn(world=World.create_with_root_body())
     return {
         (
             round(float(layer.annotation.root.collision.shapes[0].scale.x), 6),
@@ -143,7 +146,7 @@ def _slab_heights(shelf: RelationalCircuitExperimentShelf) -> list[float]:
     Slabs are reparented onto the corpus so the shelf moves as one unit, which puts
     their origins in the corpus frame, centred half a shelf up.
     """
-    shelf.spawn(World.create_with_root_body())
+    shelf.spawn(world=World.create_with_root_body())
     return sorted(
         float(layer.annotation.root.parent_connection.origin.position.to_np()[2].item())
         + shelf.scale.z / 2
@@ -170,9 +173,9 @@ def test_shelf_mounts_at_the_origin_of_the_parent_it_is_given(
     world = World()
     parent = Body(name=PrefixedName(name="room_parent"))
     with world.modify_world():
-        world.add_body(parent)
+        world.add_body(body=parent)
 
-    shelf.spawn(world, parent=parent)
+    shelf.spawn(world=world, parent=parent)
 
     [corpus_body] = [body for body in world.bodies if body.name.name == "shelf_corpus"]
     assert corpus_body.parent_connection.parent is parent
@@ -223,6 +226,11 @@ def test_theme_dominant_type_survives_a_database_round_trip() -> None:
     The theme is what a sampled shelf is conditioned on, so a stored shelf that lost it
     would come back as a shelf of no particular theme.
     """
+    from experiments.orm.ormatic_interface import (
+        Base,
+        RelationalCircuitExperimentShelfDAO,
+    )
+
     shelf = _make_shelf()
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(bind=engine)
@@ -254,7 +262,7 @@ def test_every_slab_spawns_at_the_given_thickness() -> None:
     shelf = _make_shelf(relative_heights=(0.2, 0.5, 0.8))
     slab_thickness = 0.05
 
-    shelf.spawn(World.create_with_root_body(), slab_thickness=slab_thickness)
+    shelf.spawn(world=World.create_with_root_body(), slab_thickness=slab_thickness)
 
     assert [
         float(layer.annotation.root.collision.shapes[0].scale.z)
@@ -300,15 +308,12 @@ def test_slabs_are_evenly_spaced_whatever_heights_were_drawn() -> None:
 
 def test_each_slab_is_placed_at_its_own_layers_height_rank() -> None:
     """
-    ``_layer_heights`` computes the evenly-spaced grid by walking ``layers`` sorted by
-    ``relative_height``, but a shelf's ``layers`` are drawn from an exchangeable relational circuit
-    template and come back in no particular order.
-
-    A slab must land at the height rank of the layer it was built for, not at whichever
-    grid slot the sorted pass happened to produce it in.
+    A shelf's ``layers`` come from an exchangeable relational circuit template in no
+    particular order, so each slab lands at the height rank of the layer it was built
+    for, not at the grid slot sorting by ``relative_height`` happens to give it.
     """
     shelf = _make_shelf(relative_heights=(0.9, 0.1, 0.5))
-    shelf.spawn(World.create_with_root_body())
+    shelf.spawn(world=World.create_with_root_body())
 
     spawned_heights = [
         float(layer.annotation.root.parent_connection.origin.position.to_np()[2].item())
@@ -398,7 +403,7 @@ def test_an_object_on_the_shelfs_top_is_not_rejected_for_lack_of_headroom(
         )
     ]
 
-    shelf.spawn(World.create_with_root_body())
+    shelf.spawn(world=World.create_with_root_body())
 
     assert sum(len(_object_bodies(layer)) for layer in shelf.layers) == 1
 
@@ -417,7 +422,7 @@ def test_object_mesh_is_matched_to_its_sampled_size_not_just_its_type(
     shelf = _make_shelf(relative_heights=(1.0,), scale=Scale(x=0.4, y=0.8, z=1.0))
     shelf.source_ids = [oversized, close_match]
 
-    shelf.spawn(World.create_with_root_body())
+    shelf.spawn(world=World.create_with_root_body())
 
     assert sum(len(_object_bodies(layer)) for layer in shelf.layers) == 1
     assert shelf.layers[0].objects[0].source_id == "close_match"

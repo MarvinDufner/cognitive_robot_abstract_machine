@@ -129,8 +129,8 @@ class RecordedTransforms:
             parent=transform.header.frame_id, child=transform.child_frame_id
         )
         rotation = UnstampedQuaternionToSemDTConverter.convert(
-            transform.transform.rotation
-        ).rotation_matrix.to_np()[:3, :3]
+            data=transform.transform.rotation
+        ).to_coordinate_change().to_np()[:3, :3]
         if topic == TransformTopic.STATIC:
             self.static[key] = rotation
             return
@@ -267,7 +267,7 @@ class CompensationCheck:
                 wrenches.append(
                     StampedWrench(
                         time=Time.from_msg(message.header.stamp).nanoseconds * 1e-9,
-                        wrench=WrenchStampedToSemDTConverter.convert(message),
+                        wrench=WrenchStampedToSemDTConverter.convert(data=message),
                     )
                 )
             elif topic in tuple(TransformTopic):

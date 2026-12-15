@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from cramph.context import StatechartContext
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 from cramph.executor import StatechartExecutor
 from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
@@ -33,12 +33,13 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
     Press,
 )
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPosition
-from krrood_spatial_math.spatial_types import Point3, Vector3
+from krrood_spatial_math.spatial_types import Point3Dimensional, Vector3Dimensional
 from semantic_digital_twin.datastructures.wrench import Wrench
 from semantic_digital_twin.robots.hsrb import HSRBArm
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.world_entity import Body
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 
 # %% a hand touching a springy surface
 
@@ -101,7 +102,7 @@ class TouchedSurface:
         Where the hand is, in the world frame.
         """
         return self.world.compute_forward_kinematics_np(
-            self.world.root, self.tool_frame
+            root=self.world.root, tip=self.tool_frame
         )[:3, 3]
 
     @property
@@ -127,17 +128,17 @@ class TouchedSurface:
         :return: The force the surface pushed back with, tick by tick.
         """
         control_time_step = self.executor.context.require_extension(
-            MotionControlContext
+            extension_type=MotionControlContext
         ).qp_controller_config.control_time_step
         forces = []
         for _ in range(round(timedelta(seconds=seconds) / control_time_step)):
             forces.append(self.contact_force)
             reported_force = forces[max(0, len(forces) - 1 - self.sensor_delay_ticks)]
             sensor_R_world = self.world.compute_forward_kinematics_np(
-                self.sensor.root, self.world.root
+                root=self.sensor.root, tip=self.world.root
             )[:3, :3]
             self.sensor.write_wrench(
-                Wrench(
+                wrench=Wrench(
                     force=sensor_R_world @ np.array([0.0, 0.0, reported_force]),
                     torque=np.zeros(3),
                 )
@@ -173,13 +174,13 @@ def touch_surface(
         guard = ContactForceWindow(
             root_link=world.root,
             tip_link=tool_frame,
-            normal=Vector3(z=1.0, reference_frame=world.root),
+            normal=Vector3Dimensional(z=1.0, reference_frame=world.root),
             window=window,
         )
-        chart.add_node(guard)
-    chart.add_nodes(beside)
+        chart.add_node(node=guard)
+    chart.add_nodes(nodes=beside)
     executor.compile(statechart=chart)
-    start_height = world.compute_forward_kinematics_np(world.root, tool_frame)[2, 3]
+    start_height = world.compute_forward_kinematics_np(root=world.root, tip=tool_frame)[2, 3]
     return TouchedSurface(
         tool_frame=tool_frame,
         executor=executor,
@@ -195,11 +196,10 @@ def vertical_goal(tool_frame: Body, height_change: float) -> CartesianPosition:
     :return: A task moving the hand straight up or down by ``height_change``.
     """
     world = tool_frame._world
-    start = world.compute_forward_kinematics_np(world.root, tool_frame)[:3, 3]
+    start = world.compute_forward_kinematics_np(root=world.root, tip=tool_frame)[:3, 3]
     return CartesianPosition(
-        root_link=world.root,
-        tip_link=tool_frame,
-        goal_point=Point3(
+        kinematic_chain=KinematicChain(root=world.root, tip=tool_frame),
+        goal_point=Point3Dimensional(
             *(start + [0.0, 0.0, height_change]), reference_frame=world.root
         ),
     )
@@ -274,7 +274,7 @@ def test_a_normal_in_the_hands_frame_of_any_length_caps_as_the_worlds_up_does(
     """
     world = hsr_tool_frame._world
     window = ForceWindow(maximum_force=10.0)
-    hand_R_world = world.compute_forward_kinematics_np(hsr_tool_frame, world.root)[
+    hand_R_world = world.compute_forward_kinematics_np(root=hsr_tool_frame, tip=world.root)[
         :3, :3
     ]
     surface = touch_surface(
@@ -284,7 +284,7 @@ def test_a_normal_in_the_hands_frame_of_any_length_caps_as_the_worlds_up_does(
             ContactForceWindow(
                 root_link=world.root,
                 tip_link=hsr_tool_frame,
-                normal=Vector3(
+                normal=Vector3Dimensional(
                     *(hand_R_world @ np.array([0.0, 0.0, 5.0])),
                     reference_frame=hsr_tool_frame,
                 ),
@@ -299,15 +299,15 @@ def test_a_normal_in_the_hands_frame_of_any_length_caps_as_the_worlds_up_does(
     assert 0.0 < surface.contact_force <= window.maximum_force
 
 
-def stroke_along_the_surface(tool_frame: Body) -> list[Point3]:
+def stroke_along_the_surface(tool_frame: Body) -> list[Point3Dimensional]:
     """
     :param tool_frame: The hand that wipes.
     :return: A straight 12 cm stroke forward from the hand, at its height.
     """
     world = tool_frame._world
-    start = world.compute_forward_kinematics_np(world.root, tool_frame)[:3, 3]
+    start = world.compute_forward_kinematics_np(root=world.root, tip=tool_frame)[:3, 3]
     return [
-        Point3(*(start + [0.03 * index, 0.0, 0.0]), reference_frame=world.root)
+        Point3Dimensional(*(start + [0.03 * index, 0.0, 0.0]), reference_frame=world.root)
         for index in range(5)
     ]
 
@@ -320,7 +320,7 @@ def test_a_cap_holds_a_press_that_asks_for_more_at_the_cap(
     A press asking for 30 N along a stroke on the surface presses with the cap's force
     once capped, and with its own force otherwise, the control run.
     """
-    press = Press(force=Vector3(z=30.0))
+    press = Press(force=Vector3Dimensional(z=30.0))
     window = ForceWindow(maximum_force=15.0)
     world = hsr_tool_frame._world
     surface = touch_surface(
@@ -328,8 +328,7 @@ def test_a_cap_holds_a_press_that_asks_for_more_at_the_cap(
         depth_below_hand=0.005,
         beside=[
             AdmittanceCartesianTrajectory(
-                root_link=world.root,
-                tip_link=hsr_tool_frame,
+                kinematic_chain=KinematicChain(root=world.root, tip=hsr_tool_frame),
                 goal_points=stroke_along_the_surface(hsr_tool_frame),
                 maximum_skip_ahead=2,
                 press=press,
@@ -421,7 +420,7 @@ def test_a_window_the_force_lies_within_leaves_a_motion_alone(
     """
     unguarded_frame = (
         deepcopy(hsr_world_copy)
-        .get_semantic_annotations_by_type(HSRBArm)[0]
+        .get_semantic_annotations_by_type(semantic_annotation_type=HSRBArm)[0]
         .end_effector.tool_frame
     )
     guarded = touch_surface(
@@ -441,7 +440,7 @@ def test_a_window_the_force_lies_within_leaves_a_motion_alone(
     unguarded.touch(seconds=1.0)
 
     np.testing.assert_allclose(guarded.tip_position, unguarded.tip_position, atol=1e-4)
-    assert guarded.guard.observation_state == ObservationStateValues.TRUE
+    assert guarded.guard.observation_state == ObservationStateValue.TRUE
 
 
 def sideways_goal(tool_frame: Body) -> CartesianPosition:
@@ -450,11 +449,10 @@ def sideways_goal(tool_frame: Body) -> CartesianPosition:
     :return: A task moving the hand 10 cm sideways, along the world's y axis.
     """
     world = tool_frame._world
-    start = world.compute_forward_kinematics_np(world.root, tool_frame)[:3, 3]
+    start = world.compute_forward_kinematics_np(root=world.root, tip=tool_frame)[:3, 3]
     return CartesianPosition(
-        root_link=world.root,
-        tip_link=tool_frame,
-        goal_point=Point3(*(start + [0.0, 0.1, 0.0]), reference_frame=world.root),
+        kinematic_chain=KinematicChain(root=world.root, tip=tool_frame),
+        goal_point=Point3Dimensional(*(start + [0.0, 0.1, 0.0]), reference_frame=world.root),
     )
 
 
@@ -471,7 +469,7 @@ def test_a_force_beyond_the_window_is_observed_as_false(hsr_tool_frame: Body) ->
 
     surface.touch(seconds=0.1)
 
-    assert surface.guard.observation_state == ObservationStateValues.FALSE
+    assert surface.guard.observation_state == ObservationStateValue.FALSE
 
 
 # %% a sensor that falls silent
@@ -488,7 +486,7 @@ def test_a_window_stops_when_its_sensor_falls_silent(hsr_tool_frame: Body) -> No
         window=ForceWindow(maximum_force=10.0),
     )
     control_time_step = surface.executor.context.require_extension(
-        MotionControlContext
+        extension_type=MotionControlContext
     ).qp_controller_config.control_time_step
 
     with pytest.raises(SilentForceTorqueSensorError):
@@ -507,7 +505,7 @@ def test_a_reset_window_counts_its_silence_afresh(hsr_tool_frame: Body) -> None:
         window=ForceWindow(maximum_force=10.0),
     )
     control_time_step = surface.executor.context.require_extension(
-        MotionControlContext
+        extension_type=MotionControlContext
     ).qp_controller_config.control_time_step
     silent_ticks_allowed = int(surface.guard.maximum_silence / control_time_step)
     # Compiling the chart already ticked it once.
@@ -518,7 +516,7 @@ def test_a_reset_window_counts_its_silence_afresh(hsr_tool_frame: Body) -> None:
 
     for _ in range(silent_ticks_allowed):
         surface.executor.tick()
-    assert surface.guard.observation_state == ObservationStateValues.TRUE
+    assert surface.guard.observation_state == ObservationStateValue.TRUE
 
 
 # %% windows that cannot be kept
@@ -538,7 +536,7 @@ def test_a_normal_of_no_length_is_rejected(hsr_tool_frame: Body) -> None:
                 ContactForceWindow(
                     root_link=world.root,
                     tip_link=hsr_tool_frame,
-                    normal=Vector3(reference_frame=world.root),
+                    normal=Vector3Dimensional(reference_frame=world.root),
                     window=ForceWindow(maximum_force=10.0),
                 )
             ],

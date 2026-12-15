@@ -38,7 +38,7 @@ from giskardpy.motion_statechart.tasks.response_tasks import (
     ContactResponse,
     MotionResponse,
 )
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.robots.tracy import Tracy
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Sponge
@@ -105,7 +105,7 @@ class ToolResponseMeasurement(WipingDemonstration, ABC):
         world = context.world
         patch = self.first_patch(world)
         arm = self.wiping_arm(world)
-        sponge = world.get_semantic_annotations_by_type(Sponge)[0]
+        sponge = world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge)[0]
         self._motion_measurement = MeasureMotionResponseAction(
             arm=arm, tool=sponge, surface_pose=patch.centre
         )
@@ -117,7 +117,7 @@ class ToolResponseMeasurement(WipingDemonstration, ABC):
         )
         # The tool frame's z axis points out of the gripper, into the surface.
         lift = MoveManipulatorAction(
-            target_pose=Pose.from_xyz_rpy(
+            target_pose=Pose3Dimensional.from_xyz_rpy(
                 z=-self.clearance, reference_frame=arm.end_effector.tool_frame
             ),
             end_effector=arm.end_effector,
@@ -176,7 +176,7 @@ class TracyToolResponseMeasurement(
         self, context: StatechartContext, patch: WipedPatch
     ) -> list[StatechartNode]:
         return [
-            ParkArmsAction(arms=context.require_extension(RobotAccess).robot.all_arms),
+            ParkArmsAction(arms=context.require_extension(extension_type=RobotAccess).robot.all_arms),
             *self.build_approach(context, patch.centre),
         ]
 

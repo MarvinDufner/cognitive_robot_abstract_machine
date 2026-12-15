@@ -13,16 +13,16 @@ from rclpy.task import Future
 from std_srvs.srv import Trigger
 
 from cramph.context import ContextExtension
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 from cramph.node import SucceedsOnObservingTrue
-from giskardpy.middleware.ros2.exceptions import ServiceUnavailableError
+from semantic_digital_twin.adapters.ros.exceptions import ServiceUnavailableError
 from giskardpy.motion_statechart.ros2_nodes.exceptions import (
     RetareFailedError,
     SensorWithoutRetareError,
 )
 from giskardpy.motion_statechart.graph_node import MotionStatechartNode
 from giskardpy.motion_statechart.ros_context import RosContextExtension
-from krrood.ormatic.utils import classproperty
+from krrood.patterns.classproperty import classproperty
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.world_description.world_entity import Body
 
@@ -83,7 +83,7 @@ class RetareForceTorqueSensor(SucceedsOnObservingTrue, MotionStatechartNode):
         compensation = self._sensor.compensation
         if compensation is None:
             raise SensorWithoutRetareError(node=self, sensor=self._sensor)
-        ros_node = self.context.require_extension(RosContextExtension).ros_node
+        ros_node = self.context.require_extension(extension_type=RosContextExtension).ros_node
         self._client = ros_node.create_client(Trigger, compensation.retare_service)
         if not self._client.wait_for_service(
             timeout_sec=self.service_wait_timeout.total_seconds()
@@ -96,23 +96,23 @@ class RetareForceTorqueSensor(SucceedsOnObservingTrue, MotionStatechartNode):
         """
         self._answer = self._client.call_async(Trigger.Request())
 
-    def on_tick(self) -> ObservationStateValues:
+    def on_tick(self) -> ObservationStateValue:
         """
         Observe ``True`` once the service tared the sensor.
 
         :raises RetareFailedError: If the service could not tare it.
         """
         if not self._answer.done():
-            return ObservationStateValues.FALSE
+            return ObservationStateValue.FALSE
         response = self._answer.result()
         if not response.success:
             raise RetareFailedError(sensor=self._sensor, reason=response.message)
-        return ObservationStateValues.TRUE
+        return ObservationStateValue.TRUE
 
     def cleanup(self) -> None:
         """
         Disconnect from the re-tare service.
         """
-        self.context.require_extension(RosContextExtension).ros_node.destroy_client(
+        self.context.require_extension(extension_type=RosContextExtension).ros_node.destroy_client(
             self._client
         )

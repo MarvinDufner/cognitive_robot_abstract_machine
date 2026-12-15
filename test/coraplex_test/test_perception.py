@@ -9,6 +9,7 @@ applying a detection moves the annotated body.
 
 from __future__ import annotations
 
+from krrood.patterns.called_positionally import called_positionally
 import inspect
 import json
 import threading
@@ -47,7 +48,7 @@ from coraplex.robot_plans.actions.core.misc import DetectAction
 from coraplex.robot_plans.actions.core.pick_up import PickUpAction
 from cramph.composites import TryInOrder
 from cramph.context import StatechartContext
-from cramph.data_types import LifeCycleValues, ObservationStateValues
+from cramph.data_types import LifeCycleValue, ObservationStateValue
 from cramph.exceptions import NodesMissingContextExtensionsError
 from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
@@ -62,12 +63,16 @@ from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
     WorldEntityWithIDKwargsTracker,
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Bowl, Milk
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Point3Dimensional,
+)
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.world import World
 from .conftest import motion_nodes_in_physics_of, motion_nodes_of
 from ..plan_running import robot_executor, statechart_of
 from ..plan_running import run_plan
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 
 PERCEIVED_MILK_POSITION = (2.6, 2.2, 1.05)
 """
@@ -80,7 +85,7 @@ move fails the assertions.
 # %% a body described by more than one annotation
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class SpecializedMilk(Milk):
     """
     A milk annotation narrower than :class:`Milk` itself.
@@ -107,7 +112,7 @@ def test_each_kind_of_perception_source_answers_through_its_own_interface(
     The plan does not change between sim and real; the kind of source alone decides
     where detections come from.
     """
-    source = PerceptionInterface.for_source(source_kind, ros_node=None)
+    source = PerceptionInterface.from_source(source=source_kind, ros_node=None)
 
     assert type(source) is expected_source
 
@@ -123,16 +128,18 @@ def test_detection_moves_the_annotated_body_to_the_perceived_pose(
     the source saw it, not where it was spawned.
     """
     world, view, extensions = pr2_apartment_context
-    milk_body = world.get_body_by_name("milk.stl")
-    perceived_pose = Pose.from_xyz_rpy(
+    milk_body = world.get_body_by_name(name="milk.stl")
+    perceived_pose = Pose3Dimensional.from_xyz_rpy(
         *PERCEIVED_MILK_POSITION, reference_frame=world.root
     )
 
     annotations = Detection(semantic_annotation=Milk, pose=perceived_pose).apply_to(
-        world
+        world=world
     )
 
-    assert annotations == world.get_semantic_annotations_by_type(Milk)
+    assert annotations == world.get_semantic_annotations_by_type(
+        semantic_annotation_type=Milk
+    )
     np.testing.assert_allclose(
         milk_body.global_pose.position.to_np().flatten()[:3],
         PERCEIVED_MILK_POSITION,
@@ -152,8 +159,8 @@ def test_detection_of_an_object_the_world_does_not_hold_is_rejected(
     with pytest.raises(PerceivedObjectNotInWorld):
         Detection(
             semantic_annotation=Bowl,
-            pose=Pose(reference_frame=world.root),
-        ).apply_to(world)
+            pose=Pose3Dimensional(reference_frame=world.root),
+        ).apply_to(world=world)
 
 
 def test_detection_matching_several_bodies_is_rejected(pr2_apartment_context):
@@ -163,12 +170,14 @@ def test_detection_matching_several_bodies_is_rejected(pr2_apartment_context):
     """
     world, view, extensions = pr2_apartment_context
     with world.modify_world():
-        world.add_semantic_annotation(Milk(root=world.get_body_by_name("spoon.stl")))
+        world.add_semantic_annotation(
+            semantic_annotation=Milk(root=world.get_body_by_name(name="spoon.stl"))
+        )
 
     with pytest.raises(AmbiguousDetection):
         Detection(
-            semantic_annotation=Milk, pose=Pose(reference_frame=world.root)
-        ).apply_to(world)
+            semantic_annotation=Milk, pose=Pose3Dimensional(reference_frame=world.root)
+        ).apply_to(world=world)
 
 
 def test_several_annotations_on_one_body_are_not_ambiguous(pr2_apartment_context):
@@ -177,15 +186,15 @@ def test_several_annotations_on_one_body_are_not_ambiguous(pr2_apartment_context
     to both rather than being rejected.
     """
     world, view, extensions = pr2_apartment_context
-    milk_body = world.get_body_by_name("milk.stl")
+    milk_body = world.get_body_by_name(name="milk.stl")
     with world.modify_world():
-        world.add_semantic_annotation(Milk(root=milk_body))
-    perceived_pose = Pose.from_xyz_rpy(
+        world.add_semantic_annotation(semantic_annotation=Milk(root=milk_body))
+    perceived_pose = Pose3Dimensional.from_xyz_rpy(
         *PERCEIVED_MILK_POSITION, reference_frame=world.root
     )
 
     annotations = Detection(semantic_annotation=Milk, pose=perceived_pose).apply_to(
-        world
+        world=world
     )
 
     assert len(annotations) == 2
@@ -206,12 +215,12 @@ def test_an_upside_down_detection_is_flipped_without_moving_the_body(
     That correction is a rotation, so the body still ends up at the reported position.
     """
     world, view, extensions = pr2_apartment_context
-    milk_body = world.get_body_by_name("milk.stl")
-    upside_down_pose = Pose.from_xyz_rpy(
+    milk_body = world.get_body_by_name(name="milk.stl")
+    upside_down_pose = Pose3Dimensional.from_xyz_rpy(
         *PERCEIVED_MILK_POSITION, roll=np.pi, reference_frame=world.root
     )
 
-    Detection(semantic_annotation=Milk, pose=upside_down_pose).apply_to(world)
+    Detection(semantic_annotation=Milk, pose=upside_down_pose).apply_to(world=world)
 
     np.testing.assert_allclose(
         milk_body.global_pose.position.to_np().flatten()[:3],
@@ -232,13 +241,13 @@ def test_untrusted_orientation_still_moves_the_body_to_the_perceived_position(
     the orientation is left alone.
     """
     world, view, extensions = pr2_apartment_context
-    milk_body = world.get_body_by_name("milk.stl")
-    perceived_pose = Pose.from_xyz_rpy(
+    milk_body = world.get_body_by_name(name="milk.stl")
+    perceived_pose = Pose3Dimensional.from_xyz_rpy(
         *PERCEIVED_MILK_POSITION, yaw=np.pi / 2, reference_frame=world.root
     )
 
     Detection(semantic_annotation=Milk, pose=perceived_pose).apply_to(
-        world, trust_orientation=False
+        world=world, trust_orientation=False
     )
 
     np.testing.assert_allclose(
@@ -256,16 +265,16 @@ def test_untrusted_orientation_keeps_the_bodys_existing_orientation(
     whatever rotation it already had before the detection was applied.
     """
     world, view, extensions = pr2_apartment_context
-    milk_body = world.get_body_by_name("milk.stl")
+    milk_body = world.get_body_by_name(name="milk.stl")
     orientation_before_detection = (
         milk_body.parent_connection.origin.rotation_matrix.to_np()
     )
-    perceived_pose = Pose.from_xyz_rpy(
+    perceived_pose = Pose3Dimensional.from_xyz_rpy(
         *PERCEIVED_MILK_POSITION, yaw=np.pi / 2, reference_frame=world.root
     )
 
     Detection(semantic_annotation=Milk, pose=perceived_pose).apply_to(
-        world, trust_orientation=False
+        world=world, trust_orientation=False
     )
 
     np.testing.assert_allclose(
@@ -297,13 +306,17 @@ def test_world_perception_reports_the_pose_the_world_holds(
     body's current pose rather than any stored or spawned value.
     """
     world, view, extensions = pr2_apartment_context
-    milk_body = world.get_body_by_name("milk.stl")
-    milk_body.parent_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-        *PERCEIVED_MILK_POSITION, reference_frame=world.root
+    milk_body = world.get_body_by_name(name="milk.stl")
+    milk_body.parent_connection.origin = (
+        HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            *PERCEIVED_MILK_POSITION, reference_frame=world.root
+        )
     )
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
 
-    detection = WorldPerception().detect(query)
+    detection = WorldPerception().detect(query=query)
 
     assert detection.semantic_annotation is Milk
     np.testing.assert_allclose(
@@ -321,14 +334,18 @@ def test_a_body_carrying_several_annotations_is_reported_once(
     that object once rather than with a candidate per annotation.
     """
     world, view, extensions = pr2_apartment_context
-    milk_body = world.get_body_by_name("milk.stl")
+    milk_body = world.get_body_by_name(name="milk.stl")
     with world.modify_world():
-        world.add_semantic_annotation(SpecializedMilk(root=milk_body))
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+        world.add_semantic_annotation(
+            semantic_annotation=SpecializedMilk(root=milk_body)
+        )
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
 
     assert query.from_world() == [milk_body]
 
-    detection = WorldPerception().detect(query)
+    detection = WorldPerception().detect(query=query)
 
     assert detection.semantic_annotation is Milk
 
@@ -341,12 +358,14 @@ def test_world_perception_follows_the_robots_head(
     a body has to take it out of the answer.
     """
     world, view, extensions = pr2_apartment_context
-    milk_body = world.get_body_by_name("milk.stl")
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    milk_body = world.get_body_by_name(name="milk.stl")
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
 
     assert query.from_world() == [milk_body]
 
-    head_pan = world.get_degree_of_freedom_by_name("head_pan_joint")
+    head_pan = world.get_degree_of_freedom_by_name(name="head_pan_joint")
     world.state[head_pan.id].position = np.pi
     world.notify_state_change()
 
@@ -360,12 +379,14 @@ def test_world_perception_reports_nothing_outside_the_queried_region(
     The region is part of the question, so a body outside it is not an answer.
     """
     world, view, extensions = pr2_apartment_context
-    query = PerceptionQuery(Milk, empty_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=empty_region, robot=view, world=world
+    )
 
-    assert WorldPerception().detect(query) is None
+    assert WorldPerception().detect(query=query) is None
 
 
-@dataclass
+@dataclass(kw_only=True)
 class PerceptionReportingCandidates(PerceptionInterface):
     """
     A source that sees the same candidates whatever it is asked.
@@ -376,7 +397,7 @@ class PerceptionReportingCandidates(PerceptionInterface):
     What the source reports for every query.
     """
 
-    def look_for(self, query: PerceptionQuery) -> list[Detection]:
+    def look_for(self, *, query: PerceptionQuery) -> list[Detection]:
         return self.candidates
 
 
@@ -388,15 +409,17 @@ def test_ambiguity_is_reported_with_the_number_of_candidates(
     number the failure carries, whatever else the world holds.
     """
     world, view, extensions = pr2_apartment_context
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
     candidates = [
         Detection(semantic_annotation=Milk, pose=world.root.global_pose),
         Detection(semantic_annotation=Milk, pose=world.root.global_pose),
     ]
 
     with pytest.raises(UnidentifiedDetections) as raised:
-        PerceptionReportingCandidates(candidates).detect(
-            query, accept_first_if_multiple=False
+        PerceptionReportingCandidates(candidates=candidates).detect(
+            query=query, accept_first_if_multiple=False
         )
 
     assert raised.value.candidate_count == len(candidates)
@@ -410,7 +433,9 @@ def test_accepting_the_first_candidate_answers_with_one_detection(
     instead of the ambiguity failure.
     """
     world, view, extensions = pr2_apartment_context
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
     first = Detection(semantic_annotation=Milk, pose=world.root.global_pose)
     candidates = [
         first,
@@ -418,8 +443,8 @@ def test_accepting_the_first_candidate_answers_with_one_detection(
     ]
 
     assert (
-        PerceptionReportingCandidates(candidates).detect(
-            query, accept_first_if_multiple=True
+        PerceptionReportingCandidates(candidates=candidates).detect(
+            query=query, accept_first_if_multiple=True
         )
         is first
     )
@@ -437,15 +462,17 @@ def test_detection_corrects_a_grasp_planned_before_it(pr2_apartment_context):
     Without this, a wrong prior in the world silently aims the reach at empty space.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(semantic_annotation_type=Milk)[0]
     milk_body = milk.root
     wrong_prior = (1.0, 1.0, 1.0)
-    milk_body.parent_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-        *wrong_prior, reference_frame=world.root
+    milk_body.parent_connection.origin = (
+        HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            *wrong_prior, reference_frame=world.root
+        )
     )
 
     plan = PickUpAction(
-        grasp=milk.grasp_candidates()[0],
+        grasp_candidate=milk.grasp_candidates()[0],
         arm=view.right_arm,
     )
     targets = [
@@ -465,7 +492,9 @@ def test_detection_corrects_a_grasp_planned_before_it(pr2_apartment_context):
         """
         distances = []
         for target in targets:
-            root_T_tool = world.transform(target, world.root).to_np()
+            root_T_tool = world.transform(
+                spatial_object=target, target_frame=world.root
+            ).to_np()
             fingers = root_T_tool[:3, :3] @ tool_P_grasp + root_T_tool[:3, 3]
             distances.append(float(np.linalg.norm(fingers - np.array(position))))
         return distances
@@ -476,8 +505,10 @@ def test_detection_corrects_a_grasp_planned_before_it(pr2_apartment_context):
 
     Detection(
         semantic_annotation=Milk,
-        pose=Pose.from_xyz_rpy(*PERCEIVED_MILK_POSITION, reference_frame=world.root),
-    ).apply_to(world)
+        pose=Pose3Dimensional.from_xyz_rpy(
+            *PERCEIVED_MILK_POSITION, reference_frame=world.root
+        ),
+    ).apply_to(world=world)
 
     assert min(distances_to(PERCEIVED_MILK_POSITION)) < 1e-9
 
@@ -485,7 +516,7 @@ def test_detection_corrects_a_grasp_planned_before_it(pr2_apartment_context):
 # %% reading detections off the robokudo action
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ReportedObject:
     """
     One object a stand-in perception pipeline claims to have seen.
@@ -529,6 +560,7 @@ class RecordedQueryServer:
         )
         self.thread.start()
 
+    @called_positionally
     def execute_callback(self, goal_handle):
         from geometry_msgs.msg import PoseStamped
         from robokudo_msgs.action import Query
@@ -568,7 +600,7 @@ def robokudo_query_server(rclpy_node):
     server = RecordedQueryServer(
         node_name="robokudo_stand_in",
         action_name="robokudo/query",
-        reports=[ReportedObject("Milk", PERCEIVED_MILK_POSITION)],
+        reports=[ReportedObject(class_label="Milk", position=PERCEIVED_MILK_POSITION)],
     )
     yield server
     server.stop()
@@ -604,9 +636,11 @@ def test_robokudo_detection_is_named_and_placed_by_the_pipeline(
     everything downstream treats its detection the same as a simulated one.
     """
     world, view, extensions = pr2_apartment_context
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
 
-    detection = RoboKudoPerception(ros_node=rclpy_node).detect(query)
+    detection = RoboKudoPerception(ros_node=rclpy_node).detect(query=query)
 
     assert robokudo_query_server.received_types == ["milk"]
     assert detection.semantic_annotation is Milk
@@ -625,12 +659,16 @@ def test_robokudo_detection_moves_the_body_in_the_world(
     holding, which is what the grasp is later planned against.
     """
     world, view, extensions = pr2_apartment_context
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
 
-    RoboKudoPerception(ros_node=rclpy_node).detect(query).apply_to(world)
+    RoboKudoPerception(ros_node=rclpy_node).detect(query=query).apply_to(world=world)
 
     np.testing.assert_allclose(
-        world.get_body_by_name("milk.stl").global_pose.position.to_np().flatten()[:3],
+        world.get_body_by_name(name="milk.stl")
+        .global_pose.position.to_np()
+        .flatten()[:3],
         PERCEIVED_MILK_POSITION,
         atol=1e-9,
     )
@@ -647,10 +685,14 @@ def test_untyped_detection_is_identified_from_the_query(
     it is, so the annotation comes from what was asked for.
     """
     world, view, extensions = pr2_apartment_context
-    query_server_reporting([ReportedObject("", PERCEIVED_MILK_POSITION)])
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query_server_reporting(
+        [ReportedObject(class_label="", position=PERCEIVED_MILK_POSITION)]
+    )
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
 
-    detection = RoboKudoPerception(ros_node=rclpy_node).detect(query)
+    detection = RoboKudoPerception(ros_node=rclpy_node).detect(query=query)
 
     assert detection.semantic_annotation is Milk
     np.testing.assert_allclose(
@@ -669,9 +711,11 @@ def test_pipeline_reporting_nothing_answers_without_a_detection(
     """
     world, view, extensions = pr2_apartment_context
     query_server_reporting([])
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
 
-    assert RoboKudoPerception(ros_node=rclpy_node).detect(query) is None
+    assert RoboKudoPerception(ros_node=rclpy_node).detect(query=query) is None
 
 
 def test_several_untyped_candidates_are_not_guessed_between(
@@ -684,14 +728,16 @@ def test_several_untyped_candidates_are_not_guessed_between(
     world, view, extensions = pr2_apartment_context
     query_server_reporting(
         [
-            ReportedObject("", PERCEIVED_MILK_POSITION),
-            ReportedObject("", (1.0, 1.0, 1.0)),
+            ReportedObject(class_label="", position=PERCEIVED_MILK_POSITION),
+            ReportedObject(class_label="", position=(1.0, 1.0, 1.0)),
         ]
     )
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
 
     with pytest.raises(UnidentifiedDetections):
-        RoboKudoPerception(ros_node=rclpy_node).detect(query)
+        RoboKudoPerception(ros_node=rclpy_node).detect(query=query)
 
 
 def test_a_caller_that_accepts_any_candidate_gets_one_of_them(
@@ -704,14 +750,16 @@ def test_a_caller_that_accepts_any_candidate_gets_one_of_them(
     world, view, extensions = pr2_apartment_context
     query_server_reporting(
         [
-            ReportedObject("", PERCEIVED_MILK_POSITION),
-            ReportedObject("", (1.0, 1.0, 1.0)),
+            ReportedObject(class_label="", position=PERCEIVED_MILK_POSITION),
+            ReportedObject(class_label="", position=(1.0, 1.0, 1.0)),
         ]
     )
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
 
     detection = RoboKudoPerception(ros_node=rclpy_node).detect(
-        query, accept_first_if_multiple=True
+        query=query, accept_first_if_multiple=True
     )
 
     assert detection.semantic_annotation is Milk
@@ -732,13 +780,15 @@ def test_labelled_candidates_are_narrowed_to_the_requested_type(
     world, view, extensions = pr2_apartment_context
     query_server_reporting(
         [
-            ReportedObject("Milk", PERCEIVED_MILK_POSITION),
-            ReportedObject("Spoon", (1.0, 1.0, 1.0)),
+            ReportedObject(class_label="Milk", position=PERCEIVED_MILK_POSITION),
+            ReportedObject(class_label="Spoon", position=(1.0, 1.0, 1.0)),
         ]
     )
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
 
-    detection = RoboKudoPerception(ros_node=rclpy_node).detect(query)
+    detection = RoboKudoPerception(ros_node=rclpy_node).detect(query=query)
 
     assert detection.semantic_annotation is Milk
 
@@ -758,10 +808,10 @@ def build_perception_task(
     :return: The statechart holding the task, in the context it was built with.
     """
     context = StatechartContext(world=world)
-    MotionControl().extend_context(context)
-    context.add_extension(RosContextExtension(ros_node))
+    MotionControl().extend_context(context=context)
+    context.add_extension(extension=RosContextExtension(ros_node=ros_node))
     statechart = Statechart(context=context)
-    statechart.add_node(task)
+    statechart.add_node(node=task)
     task.build()
     return statechart
 
@@ -773,7 +823,7 @@ def run_perception_task(task: PerceptionTask) -> None:
     :param task: The built task to run.
     """
     task.on_start()
-    assert task.on_tick() == ObservationStateValues.TRUE
+    assert task.on_tick() == ObservationStateValue.TRUE
 
 
 def test_perception_task_is_a_plain_statechart_node(
@@ -784,7 +834,9 @@ def test_perception_task_is_a_plain_statechart_node(
     motion control to be built.
     """
     world, view, extensions = pr2_apartment_context
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
 
     task = PerceptionTask(query=query, answered_by=PerceptionSource.WORLD_MODEL)
 
@@ -795,10 +847,16 @@ def test_perception_task_needs_ros_access(
     pr2_apartment_context, whole_scene_region
 ) -> None:
     world, view, extensions = pr2_apartment_context
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
     statechart = Statechart(context=StatechartContext(world=world))
     statechart.add_node(
-        task := PerceptionTask(query=query, answered_by=PerceptionSource.WORLD_MODEL)
+        node=(
+            task := PerceptionTask(
+                query=query, answered_by=PerceptionSource.WORLD_MODEL
+            )
+        )
     )
 
     with pytest.raises(NodesMissingContextExtensionsError) as raised:
@@ -815,14 +873,18 @@ def test_perception_task_moves_the_detected_body(
     charts: the body ends up where the pipeline saw it.
     """
     world, view, extensions = pr2_apartment_context
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
     task = PerceptionTask(query=query, answered_by=PerceptionSource.ROBOKUDO)
 
     build_perception_task(task, world, rclpy_node)
     run_perception_task(task)
 
     np.testing.assert_allclose(
-        world.get_body_by_name("milk.stl").global_pose.position.to_np().flatten()[:3],
+        world.get_body_by_name(name="milk.stl")
+        .global_pose.position.to_np()
+        .flatten()[:3],
         PERCEIVED_MILK_POSITION,
         atol=1e-9,
     )
@@ -836,19 +898,21 @@ def test_a_source_that_sees_nothing_leaves_the_task_observing_false(
     failed observation rather than as a raise that unwinds it.
     """
     world, view, extensions = pr2_apartment_context
-    milk_body = world.get_body_by_name("milk.stl")
+    milk_body = world.get_body_by_name(name="milk.stl")
     spawned_pose = milk_body.global_pose.to_np()
-    query = PerceptionQuery(Milk, empty_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=empty_region, robot=view, world=world
+    )
     task = PerceptionTask(query=query, answered_by=PerceptionSource.WORLD_MODEL)
     build_perception_task(task, world, rclpy_node)
 
     task.on_start()
 
-    assert task.on_tick() == ObservationStateValues.FALSE
+    assert task.on_tick() == ObservationStateValue.FALSE
     np.testing.assert_allclose(milk_body.global_pose.to_np(), spawned_pose, atol=1e-9)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class UnanswerablePerception(PerceptionInterface):
     """
     Source that cannot answer, standing in for any reason a query fails.
@@ -862,7 +926,7 @@ class UnanswerablePerception(PerceptionInterface):
     What answering the query raises.
     """
 
-    def look_for(self, query: PerceptionQuery) -> list[Detection]:
+    def look_for(self, *, query: PerceptionQuery) -> list[Detection]:
         raise self.failure
 
 
@@ -877,11 +941,13 @@ def test_perception_task_reports_a_failed_query_as_itself(
     :class:`~cramph.node.CancelStatechart` aborts a chart.
     """
     world, view, extensions = pr2_apartment_context
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
     task = PerceptionTask(query=query, answered_by=PerceptionSource.WORLD_MODEL)
     build_perception_task(task, world, rclpy_node)
     task.perception_source = UnanswerablePerception(
-        PerceptionSourceUnavailable(ROBOKUDO_QUERY_ACTION_NAME)
+        failure=PerceptionSourceUnavailable(action_name=ROBOKUDO_QUERY_ACTION_NAME)
     )
 
     with pytest.raises(PerceptionSourceUnavailable):
@@ -896,12 +962,14 @@ def test_perception_task_answers_its_query_only_once(
     what it already found instead of asking the pipeline a second time.
     """
     world, view, extensions = pr2_apartment_context
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
     task = PerceptionTask(query=query, answered_by=PerceptionSource.ROBOKUDO)
     build_perception_task(task, world, rclpy_node)
 
     run_perception_task(task)
-    assert task.on_tick() == ObservationStateValues.TRUE
+    assert task.on_tick() == ObservationStateValue.TRUE
 
     assert robokudo_query_server.received_types == ["milk"]
 
@@ -913,7 +981,7 @@ def receiving_world_kwargs(world: World) -> dict:
     :param world: The world the arriving chart is resolved against.
     :return: The tracker and world keyword arguments.
     """
-    tracker = WorldEntityWithIDKwargsTracker.from_world(world)
+    tracker = WorldEntityWithIDKwargsTracker.from_world(world=world)
     return {"world": world, **tracker.create_kwargs()}
 
 
@@ -931,7 +999,9 @@ def test_perception_task_survives_a_json_round_trip(
     """
     world, view, extensions = pr2_apartment_context
     receiving_world = deepcopy(world)
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
     task = PerceptionTask(query=query, answered_by=PerceptionSource.ROBOKUDO)
 
     restored = from_json(to_json(task), **receiving_world_kwargs(receiving_world))
@@ -940,7 +1010,7 @@ def test_perception_task_survives_a_json_round_trip(
     assert restored.query.semantic_annotation is Milk
     assert restored.query.world is receiving_world
     assert restored.query.robot is receiving_world.get_world_entity_with_id_by_id(
-        view.id
+        entity_id=view.id
     )
     assert restored.query.region.origin.reference_frame is receiving_world.root
 
@@ -991,7 +1061,7 @@ def test_detect_action_asks_robokudo_on_the_real_robot(pr2_apartment_context) ->
     plan = DetectAction(technique=DetectionTechnique.TYPES, object_sem_annotation=Milk)
     executor = robot_executor(extensions)
 
-    executor.prepare(statechart_of(executor, plan))
+    executor.prepare(statechart=statechart_of(executor, plan))
 
     [task] = [node for node in plan.descendants if isinstance(node, PerceptionTask)]
     assert task.answered_by is PerceptionSource.ROBOKUDO
@@ -1009,15 +1079,19 @@ def test_perception_task_survives_a_chart_round_trip(
     """
     world, view, extensions = pr2_apartment_context
     receiving_world = deepcopy(world)
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
     chart = Statechart(context=StatechartContext(world=world))
     chart.add_node(
-        task := PerceptionTask(query=query, answered_by=PerceptionSource.ROBOKUDO)
+        node=(
+            task := PerceptionTask(query=query, answered_by=PerceptionSource.ROBOKUDO)
+        )
     )
-    chart.add_node(EndMotion.when_true(task))
+    chart.add_node(node=EndMotion.when_true(node=task))
 
     restored_chart = Statechart.from_json(
-        json.loads(json.dumps(chart.to_json())),
+        data=json.loads(json.dumps(chart.to_json())),
         context=StatechartContext(world=receiving_world),
         **receiving_world_kwargs(receiving_world),
     )
@@ -1030,7 +1104,7 @@ def test_perception_task_survives_a_chart_round_trip(
     assert restored_tasks[0].query.world is receiving_world
     assert restored_tasks[
         0
-    ].query.robot is receiving_world.get_world_entity_with_id_by_id(view.id)
+    ].query.robot is receiving_world.get_world_entity_with_id_by_id(entity_id=view.id)
 
 
 def test_detection_in_a_chart_corrects_a_reach_planned_before_it(
@@ -1042,17 +1116,20 @@ def test_detection_in_a_chart_corrects_a_reach_planned_before_it(
     put it rather than to the pose the plan was expanded against.
     """
     world, view, extensions = pr2_apartment_context
-    milk_body = world.get_body_by_name("milk.stl")
-    query = PerceptionQuery(Milk, whole_scene_region, view, world)
+    milk_body = world.get_body_by_name(name="milk.stl")
+    query = PerceptionQuery(
+        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+    )
     detection = PerceptionTask(query=query, answered_by=PerceptionSource.ROBOKUDO)
     reach = CartesianPosition(
-        root_link=world.root,
-        tip_link=view.right_arm.end_effector.tool_frame,
-        goal_point=Point3(reference_frame=milk_body),
+        kinematic_chain=KinematicChain(
+            root=world.root, tip=view.right_arm.end_effector.tool_frame
+        ),
+        goal_point=Point3Dimensional(reference_frame=milk_body),
         name="MoveTCP",
     )
     statechart = build_perception_task(detection, world, rclpy_node)
-    statechart.add_node(reach)
+    statechart.add_node(node=reach)
     reach.build()
 
     run_perception_task(detection)
@@ -1089,8 +1166,8 @@ def test_a_detection_that_sees_nothing_lets_the_next_alternative_run(
 
     run_plan(plan, extensions)
 
-    assert not_seen.life_cycle_state == LifeCycleValues.FAILED
-    assert seen.life_cycle_state == LifeCycleValues.SUCCEEDED
+    assert not_seen.life_cycle_state == LifeCycleValue.FAILED
+    assert seen.life_cycle_state == LifeCycleValue.SUCCEEDED
 
 
 def test_a_detection_looks_only_inside_the_box_it_is_given(
@@ -1110,7 +1187,7 @@ def test_a_detection_looks_only_inside_the_box_it_is_given(
     with pytest.raises(MotionDidNotFinish):
         run_plan(detection, extensions)
 
-    assert detection.life_cycle_state == LifeCycleValues.FAILED
+    assert detection.life_cycle_state == LifeCycleValue.FAILED
 
 
 def test_a_detection_without_a_box_looks_as_far_to_every_side_of_the_robot(
@@ -1135,7 +1212,7 @@ def test_a_detection_without_a_box_looks_as_far_to_every_side_of_the_robot(
 
     for x, y in [(distance, 0), (-distance, 0), (0, distance), (0, -distance)]:
         assert task.query.region.contains(
-            Point3(x, y, distance, reference_frame=view.root)
+            point=Point3Dimensional(x, y, distance, reference_frame=view.root)
         )
 
 

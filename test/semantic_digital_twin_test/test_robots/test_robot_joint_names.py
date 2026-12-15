@@ -55,7 +55,7 @@ def robot_world(request: pytest.FixtureRequest) -> World:
     module's tests of that robot and released once they have run.
     """
     robot_type: type[AbstractRobot] = request.param
-    return URDFParser.from_file(robot_type.get_ros_file_path()).create_world()
+    return URDFParser.from_file(file_path=robot_type.get_ros_file_path()).create_world()
 
 
 # %% joint-name enums against the parsed description
@@ -66,6 +66,7 @@ def robot_world(request: pytest.FixtureRequest) -> World:
     ROBOTS_WITH_JOINT_ENUM,
     ids=ROBOT_IDENTIFIERS,
     indirect=["robot_world"],
+    scope="module",
 )
 def test_joint_enum_members_name_connections_of_the_robot(
     robot_world: World, joint_enum: type[JointName]
@@ -83,6 +84,7 @@ def test_joint_enum_members_name_connections_of_the_robot(
     ROBOTS_WITH_JOINT_ENUM,
     ids=ROBOT_IDENTIFIERS,
     indirect=["robot_world"],
+    scope="module",
 )
 def test_joint_enum_members_name_actuated_connections(
     robot_world: World, joint_enum: type[JointName]

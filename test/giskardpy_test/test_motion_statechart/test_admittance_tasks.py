@@ -29,11 +29,12 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
     Press,
     AdmittanceParameter,
 )
-from krrood_spatial_math.spatial_types import Point3, Vector3
+from krrood_spatial_math.spatial_types import Point3Dimensional, Vector3Dimensional
 from semantic_digital_twin.datastructures.wrench import Wrench
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.world_entity import Body
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 
 # %% an admittance on the HSR's hand
 
@@ -64,7 +65,7 @@ class AdmittanceUnderTest:
         """
         The sensor the task reads.
         """
-        return ForceTorqueSensor.measuring_sensor(self.task.tip_link)
+        return ForceTorqueSensor.measuring_sensor(self.task.kinematic_chain.tip)
 
     @property
     def goal_R_sensor(self) -> np.ndarray:
@@ -73,7 +74,7 @@ class AdmittanceUnderTest:
         """
         world = self.context.world
         return world.compute_forward_kinematics_np(
-            self.task.goal_reference_frame, self.sensor.root
+            root=self.task.goal_reference_frame, tip=self.sensor.root
         )[:3, :3]
 
     @property
@@ -82,7 +83,7 @@ class AdmittanceUnderTest:
         How long one tick of the loop lasts, in s.
         """
         return self.context.require_extension(
-            MotionControlContext
+            extension_type=MotionControlContext
         ).qp_controller_config.control_time_step.total_seconds()
 
     @property
@@ -104,7 +105,7 @@ class AdmittanceUnderTest:
         """
         offsets = []
         for _ in range(self.settling_ticks if ticks is None else ticks):
-            self.sensor.write_wrench(Wrench(force=sensor_force, torque=np.zeros(3)))
+            self.sensor.write_wrench(wrench=Wrench(force=sensor_force, torque=np.zeros(3)))
             self.task.on_tick()
             offsets.append(self.task._offset.copy())
         return np.array(offsets)
@@ -124,7 +125,7 @@ class AdmittanceUnderTest:
         for _ in range(int(seconds / self.control_time_step)):
             forces.append(push_back(max(0.0, -self.task.offset_from_trajectory[2])))
             self.sensor.write_wrench(
-                Wrench(
+                wrench=Wrench(
                     force=self.goal_R_sensor.T @ np.array([0.0, 0.0, forces[-1]]),
                     torque=np.zeros(3),
                 )
@@ -133,14 +134,14 @@ class AdmittanceUnderTest:
         return np.array(forces)
 
 
-def stroke(world: World, waypoints: int) -> list[Point3]:
+def stroke(world: World, waypoints: int) -> list[Point3Dimensional]:
     """
     :param world: The world the stroke runs in.
     :param waypoints: How many points the stroke has.
     :return: A straight stroke in front of the HSR.
     """
     return [
-        Point3(x=0.45 + 0.03 * index, y=0.0, z=0.60, reference_frame=world.root)
+        Point3Dimensional(x=0.45 + 0.03 * index, y=0.0, z=0.60, reference_frame=world.root)
         for index in range(waypoints)
     ]
 
@@ -148,7 +149,7 @@ def stroke(world: World, waypoints: int) -> list[Point3]:
 def build_admittance(
     tool_frame: Body,
     waypoints: int = 5,
-    goal_points: list[Point3] | None = None,
+    goal_points: list[Point3Dimensional] | None = None,
     **press_arguments: Any,
 ) -> AdmittanceUnderTest:
     """
@@ -166,16 +167,15 @@ def build_admittance(
     )
     chart = Statechart(context=executor.context)
     chart.add_node(
-        task := AdmittanceCartesianTrajectory(
+        node=(task := AdmittanceCartesianTrajectory(
             name="admittance",
-            root_link=world.root,
-            tip_link=tool_frame,
+            kinematic_chain=KinematicChain(root=world.root, tip=tool_frame),
             goal_points=goal_points if goal_points else stroke(world, waypoints),
             maximum_skip_ahead=2,
             press=Press(**press_arguments),
-        )
+        ))
     )
-    chart.add_node(EndMotion.when_true(task))
+    chart.add_node(node=EndMotion.when_true(node=task))
     executor.compile(statechart=chart)
     return AdmittanceUnderTest(task=task, context=executor.context)
 
@@ -213,11 +213,11 @@ def test_the_compiled_step_matches_the_dynamics_it_stands_for(
     Random states and readings, covering a tool that touches and one that does not, are
     stepped as the virtual dynamics prescribe.
     """
-    mass = Vector3(x=1.5, y=2.0, z=0.8)
-    damping = Vector3(x=20.0, y=35.0, z=100.0)
-    stiffness = Vector3(x=0.0, y=5.0, z=2000.0)
-    pressed_force = Vector3(x=0.0, y=1.0, z=8.0)
-    maximum_offset = Vector3(x=0.03, y=0.05, z=0.01)
+    mass = Vector3Dimensional(x=1.5, y=2.0, z=0.8)
+    damping = Vector3Dimensional(x=20.0, y=35.0, z=100.0)
+    stiffness = Vector3Dimensional(x=0.0, y=5.0, z=2000.0)
+    pressed_force = Vector3Dimensional(x=0.0, y=1.0, z=8.0)
+    maximum_offset = Vector3Dimensional(x=0.03, y=0.05, z=0.01)
     contact_settling_time = 0.4
     admittance = build_admittance(
         hsr_tool_frame,
@@ -313,7 +313,7 @@ def test_a_mass_that_cannot_be_integrated_is_rejected(hsr_tool_frame: Body) -> N
     A mass of zero on any axis is rejected.
     """
     with pytest.raises(NonPositiveVirtualMassError):
-        build_admittance(hsr_tool_frame, mass=Vector3(x=1.0, y=1.0, z=0.0))
+        build_admittance(hsr_tool_frame, mass=Vector3Dimensional(x=1.0, y=1.0, z=0.0))
 
 
 @pytest.mark.parametrize("parameter", list(AdmittanceParameter))
@@ -324,7 +324,7 @@ def test_a_negative_press_parameter_is_rejected(
     A damping, stiffness or maximum offset below zero on any axis is rejected.
     """
     with pytest.raises(NegativeAdmittanceParameterError):
-        build_admittance(hsr_tool_frame, **{parameter: Vector3(x=0.0, y=-1.0, z=0.0)})
+        build_admittance(hsr_tool_frame, **{parameter: Vector3Dimensional(x=0.0, y=-1.0, z=0.0)})
 
 
 # %% stability and contact seeking
@@ -338,8 +338,8 @@ def test_pure_damping_settles_at_the_terminal_velocity(hsr_tool_frame: Body) -> 
     pressing_force = np.array([0.0, 0.0, -10.0])
     admittance = build_admittance(
         hsr_tool_frame,
-        mass=Vector3(x=1.0, y=1.0, z=1.0),
-        damping=Vector3(x=damping, y=damping, z=damping),
+        mass=Vector3Dimensional(x=1.0, y=1.0, z=1.0),
+        damping=Vector3Dimensional(x=damping, y=damping, z=damping),
     )
 
     admittance.press(pressing_force)
@@ -358,10 +358,10 @@ def test_a_stiff_axis_settles_without_bouncing(hsr_tool_frame: Body) -> None:
     stiffness = 2000.0
     admittance = build_admittance(
         hsr_tool_frame,
-        mass=Vector3(x=1.0, y=1.0, z=1.0),
-        damping=Vector3(x=100.0, y=100.0, z=100.0),
-        stiffness=Vector3(x=stiffness, y=stiffness, z=stiffness),
-        force=Vector3(z=8.0),
+        mass=Vector3Dimensional(x=1.0, y=1.0, z=1.0),
+        damping=Vector3Dimensional(x=100.0, y=100.0, z=100.0),
+        stiffness=Vector3Dimensional(x=stiffness, y=stiffness, z=stiffness),
+        force=Vector3Dimensional(z=8.0),
     )
 
     offsets = admittance.press(np.zeros(3))
@@ -377,7 +377,7 @@ def test_the_tool_seeks_the_surface_when_it_feels_nothing(
     Out of contact the whole desired force is an error, so the offset moves the tool
     down along the goal frame's z axis only.
     """
-    admittance = build_admittance(hsr_tool_frame, force=Vector3(z=8.0))
+    admittance = build_admittance(hsr_tool_frame, force=Vector3Dimensional(z=8.0))
 
     offsets = admittance.press(np.zeros(3), ticks=20)
 
@@ -392,12 +392,12 @@ def test_a_force_in_another_frame_is_pressed_as_in_the_goal_frame(
     """
     A force given in the sensor frame presses as the same force given in the goal frame.
     """
-    in_the_goal_frame = build_admittance(hsr_tool_frame, force=Vector3(z=8.0))
+    in_the_goal_frame = build_admittance(hsr_tool_frame, force=Vector3Dimensional(z=8.0))
     sensor = in_the_goal_frame.sensor
     sensor_V_force = in_the_goal_frame.goal_R_sensor.T @ np.array([0.0, 0.0, 8.0])
     in_the_sensor_frame = build_admittance(
         hsr_tool_frame,
-        force=Vector3(*sensor_V_force, reference_frame=sensor.root),
+        force=Vector3Dimensional(*sensor_V_force, reference_frame=sensor.root),
     )
 
     goal_offsets = in_the_goal_frame.press(np.zeros(3), ticks=20)
@@ -441,8 +441,8 @@ def test_the_offset_stops_at_its_allowed_travel(hsr_tool_frame: Body) -> None:
     travel = 0.02
     admittance = build_admittance(
         hsr_tool_frame,
-        force=Vector3(z=8.0),
-        maximum_offset=Vector3(x=travel, y=travel, z=travel),
+        force=Vector3Dimensional(z=8.0),
+        maximum_offset=Vector3Dimensional(x=travel, y=travel, z=travel),
     )
 
     offsets = admittance.press(np.zeros(3))
@@ -459,12 +459,12 @@ def test_the_offset_the_press_holds_is_not_distance_left_to_travel(
     """
     travel = 0.02
     world = hsr_tool_frame._world
-    where_the_tool_is = world.compute_forward_kinematics_np(world.root, hsr_tool_frame)[
+    where_the_tool_is = world.compute_forward_kinematics_np(root=world.root, tip=hsr_tool_frame)[
         :3, 3
     ]
     # Where the trajectory ran before a press yielding its full travel pushed the tool
     # off it, so the tool now stands exactly where that press would hold it.
-    waypoint = Point3(
+    waypoint = Point3Dimensional(
         where_the_tool_is[0],
         where_the_tool_is[1],
         where_the_tool_is[2] + travel,
@@ -473,15 +473,15 @@ def test_the_offset_the_press_holds_is_not_distance_left_to_travel(
     admittance = build_admittance(
         hsr_tool_frame,
         goal_points=[waypoint, waypoint],
-        force=Vector3(z=8.0),
-        maximum_offset=Vector3(x=travel, y=travel, z=travel),
+        force=Vector3Dimensional(z=8.0),
+        maximum_offset=Vector3Dimensional(x=travel, y=travel, z=travel),
     )
 
     admittance.press(np.zeros(3))
 
     np.testing.assert_allclose(admittance.task._offset, [0.0, 0.0, -travel], atol=1e-9)
     assert admittance.context.float_variable_data.get_value(
-        admittance.task.remaining_distance
+        variable=admittance.task.remaining_distance
     ) == pytest.approx(0.0, abs=1e-6)
 
 
@@ -496,8 +496,8 @@ def test_an_offset_at_its_allowed_travel_yields_again_on_contact(
     pressed_force = 8.0
     admittance = build_admittance(
         hsr_tool_frame,
-        force=Vector3(z=pressed_force),
-        maximum_offset=Vector3(x=travel, y=travel, z=travel),
+        force=Vector3Dimensional(z=pressed_force),
+        maximum_offset=Vector3Dimensional(x=travel, y=travel, z=travel),
     )
     admittance.press(np.zeros(3))
 
@@ -535,10 +535,10 @@ def test_a_tool_softer_than_the_travel_still_reaches_the_force(
 
     admittance = build_admittance(
         hsr_tool_frame,
-        maximum_offset=Vector3(x=0.0, y=0.0, z=travel),
-        force=Vector3(z=15.0),
-        mass=Vector3(x=2.0, y=2.0, z=2.0),
-        damping=Vector3(x=300.0, y=300.0, z=300.0),
+        maximum_offset=Vector3Dimensional(x=0.0, y=0.0, z=travel),
+        force=Vector3Dimensional(z=15.0),
+        mass=Vector3Dimensional(x=2.0, y=2.0, z=2.0),
+        damping=Vector3Dimensional(x=300.0, y=300.0, z=300.0),
         lead_time=0.03,
     )
 
@@ -555,7 +555,7 @@ def test_out_of_contact_the_tool_seeks_only_its_travel_beyond_the_contact(
     Once the surface falls away, the press goes no further than its travel allows from
     where it has found contact.
     """
-    admittance = build_admittance(hsr_tool_frame, force=Vector3(z=8.0))
+    admittance = build_admittance(hsr_tool_frame, force=Vector3Dimensional(z=8.0))
     admittance.press_against_a_surface(
         push_back=lambda depth: 2000.0 * depth, seconds=10.0
     )
@@ -577,7 +577,7 @@ def test_a_bounce_hardly_moves_where_the_press_has_found_contact(
     A few readings of a hard spike move where the press has found contact by no more
     than their share of the settling time.
     """
-    admittance = build_admittance(hsr_tool_frame, force=Vector3(z=15.0))
+    admittance = build_admittance(hsr_tool_frame, force=Vector3Dimensional(z=15.0))
 
     bounce = admittance.press(
         admittance.goal_R_sensor.T @ np.array([0.0, 0.0, 120.0]), ticks=3
@@ -606,7 +606,7 @@ def test_a_push_the_sensor_cannot_tell_from_noise_moves_no_contact(
     """
     A push below the sensor's contact threshold does not count as contact.
     """
-    admittance = build_admittance(hsr_tool_frame, force=Vector3(z=8.0))
+    admittance = build_admittance(hsr_tool_frame, force=Vector3Dimensional(z=8.0))
 
     admittance.press(
         admittance.goal_R_sensor.T
@@ -626,7 +626,7 @@ def test_a_tool_that_never_reaches_the_force_goes_no_further_than_twice_the_trav
     A surface that gives way pushes back without ever balancing the press, which then
     stops at twice its travel.
     """
-    admittance = build_admittance(hsr_tool_frame, force=Vector3(z=15.0))
+    admittance = build_admittance(hsr_tool_frame, force=Vector3Dimensional(z=15.0))
 
     admittance.press(admittance.goal_R_sensor.T @ np.array([0.0, 0.0, 5.0]), ticks=4000)
 
@@ -641,7 +641,7 @@ def test_where_the_press_has_found_contact_is_forgotten_on_reset(
     """
     A restarted press yields from the trajectory as planned.
     """
-    admittance = build_admittance(hsr_tool_frame, force=Vector3(z=15.0))
+    admittance = build_admittance(hsr_tool_frame, force=Vector3Dimensional(z=15.0))
     admittance.press(admittance.goal_R_sensor.T @ np.array([0.0, 0.0, 5.0]))
 
     admittance.task.on_reset()
@@ -661,9 +661,9 @@ def test_the_tracked_point_is_handed_on_ahead_of_the_offset(
     lead_time = 0.2
     admittance = build_admittance(
         hsr_tool_frame,
-        force=Vector3(z=10.0),
-        damping=Vector3(x=100.0, y=100.0, z=100.0),
-        maximum_offset=Vector3(x=0.5, y=0.5, z=0.5),
+        force=Vector3Dimensional(z=10.0),
+        damping=Vector3Dimensional(x=100.0, y=100.0, z=100.0),
+        maximum_offset=Vector3Dimensional(x=0.5, y=0.5, z=0.5),
         lead_time=lead_time,
     )
 

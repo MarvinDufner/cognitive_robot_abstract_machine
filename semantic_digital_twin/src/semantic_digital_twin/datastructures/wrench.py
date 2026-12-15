@@ -28,7 +28,7 @@ class Wrench:
     The torque, in N m, about the axes of the frame it acts at.
     """
 
-    def rotated(self, target_R_frame: npt.NDArray[np.float64]) -> Wrench:
+    def rotated(self, *, target_R_frame: npt.NDArray[np.float64]) -> Wrench:
         """
         The same wrench read in another frame that shares the point it acts at.
 

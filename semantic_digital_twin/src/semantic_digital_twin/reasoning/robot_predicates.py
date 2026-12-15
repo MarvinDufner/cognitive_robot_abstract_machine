@@ -1,3 +1,7 @@
+"""
+Predicates about a robot: what it holds, sees and collides with.
+"""
+
 # %% Imports
 from __future__ import annotations
 
@@ -10,9 +14,7 @@ import trimesh.sample
 from krrood.entity_query_language.factories import (
     entity,
     variable,
-    contains,
     an,
-    the,
 )
 from krrood.entity_query_language.predicate import (
     RenderedFields,
@@ -49,8 +51,7 @@ from semantic_digital_twin.robots.robot_parts import (
 from semantic_digital_twin.semantic_annotations.mixins import TKinematicStructureEntity
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Floor
 from semantic_digital_twin.spatial_computations.raytracer import RayTracer
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.world_description.connections import FixedConnection
 from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
 from semantic_digital_twin.world_description.world_entity import (
@@ -82,14 +83,16 @@ def robot_in_collision(
     with world.modify_world():
         world.collision_manager.clear_temporary_rules()
         world.collision_manager.add_temporary_rule(
-            AvoidExternalCollisions(
+            rule=AvoidExternalCollisions(
                 buffer_zone_distance=threshold,
                 robot=robot,
             )
         )
-        world.collision_manager.add_temporary_rule(AllowSelfCollisions(robot=robot))
         world.collision_manager.add_temporary_rule(
-            AllowCollisionBetweenGroups(
+            rule=AllowSelfCollisions(robot=robot)
+        )
+        world.collision_manager.add_temporary_rule(
+            rule=AllowCollisionBetweenGroups(
                 body_group_a=robot.bodies, body_group_b=ignore_collision_with
             )
         )
@@ -122,40 +125,6 @@ def robot_holds_body(robot: AbstractRobot, body: Body) -> bool:
 
 
 @symbolic_function
-def blocking(
-    pose: HomogeneousTransformationMatrix,
-    root: Body,
-    tip: Body,
-) -> list[ClosestPoints]:
-    """
-    Get the bodies that are blocking the robot from reaching a given position.
-
-    The blocking are all bodies that are in collision with the robot when reaching for
-    the pose.
-
-    :param pose: The pose to reach
-    :param root: The root of the kinematic chain.
-    :param tip: The threshold between the end effector and the position.
-    :return: A list of bodies the robot is in collision with when reaching for the
-        specified object or None if the pose or object is not reachable.
-    """
-    result = root._world.compute_inverse_kinematics(
-        root=root, tip=tip, target=pose, max_iterations=1000
-    )
-    with root._world.modify_world():
-        for dof, state in result.items():
-            root._world.state[dof.id].position = state
-
-    r = variable(AbstractRobot, root._world.semantic_annotations)
-    robot = the(
-        entity(r).where(
-            contains(r.bodies, tip),
-        )
-    )
-    return robot_in_collision(robot.first(), [])
-
-
-@symbolic_function
 def bodies_in_gripper(gripper: HasTwoFingers, sample_size: int = 100) -> list[Body]:
     """
     Gets all bodies which are between the finger of the gripper.
@@ -178,7 +147,9 @@ def bodies_in_gripper(gripper: HasTwoFingers, sample_size: int = 100) -> list[Bo
     finger_points = trimesh.sample.sample_surface(finger_mesh, sample_size)[0]
     thumb_points = trimesh.sample.sample_surface(thumb_mesh, sample_size)[0]
 
-    ray_intersections = gripper._world.ray_tracer.ray_test(finger_points, thumb_points)
+    ray_intersections = gripper._world.ray_tracer.ray_test(
+        origin_points=finger_points, target_points=thumb_points
+    )
     return list(
         set(ray_intersections.bodies)
         - set(gripper.finger.bodies)
@@ -234,15 +205,21 @@ def is_gripper_holding_something(gripper: EndEffector) -> bool:
 
 
 @symbolic_function
-def is_pose_free_for_robot(robot: AbstractRobot, pose: Pose) -> bool:
+def is_pose_free_for_robot(robot: AbstractRobot, pose: Pose3Dimensional) -> bool:
+    """
+    :return: Whether the robot's base, placed at ``pose``, collides with no body other
+        than the robot's own and the floor.
+    """
     return not PlaceIsOccupied(
-        robot.mobile_base.bounding_box,
-        pose,
-        robot._world,
-        robot.bodies_with_collision
+        box=robot.mobile_base.bounding_box,
+        pose=pose,
+        world=robot._world,
+        allowed_bodies=robot.bodies_with_collision
         + [
             kse
-            for annotation in robot._world.get_semantic_annotations_by_type(Floor)
+            for annotation in robot._world.get_semantic_annotations_by_type(
+                semantic_annotation_type=Floor
+            )
             for kse in annotation.kinematic_structure_entities
         ],
     )()
@@ -257,11 +234,11 @@ def get_visible_bodies(camera: Camera) -> list[KinematicStructureEntity]:
     :param camera: The camera for which the visible objects should be returned
     :return: A list of bodies/regions that are visible from the camera
     """
-    rt = RayTracer(camera._world)
+    rt = RayTracer(world=camera._world)
     rt.update_scene()
 
     seg = rt.create_segmentation_mask(
-        camera.world_T_forward_view,
+        camera_pose=camera.world_T_forward_view,
         resolution=camera.resolution,
         min_distance=0.2,
         field_of_view=camera.field_of_view,
@@ -273,7 +250,7 @@ def get_visible_bodies(camera: Camera) -> list[KinematicStructureEntity]:
     return bodies
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class VisibleTo(Triple[TKinematicStructureEntity, TCamera]):
     """
     Whether a camera can see something.
@@ -298,18 +275,20 @@ class VisibleTo(Triple[TKinematicStructureEntity, TCamera]):
         return self.camera
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         Reads as *"the entity is visible to the camera"*.
 
         :param fields: The rendered fragment for each field, keyed by field name.
         """
         return clause(
-            Noun(fields["entity"]),
+            Noun(content=fields["entity"]),
             Copula(),
-            Adjective("visible"),
+            Adjective(word="visible"),
             Prepositions.TO,
-            Noun(fields["camera"]),
+            Noun(content=fields["camera"]),
         )
 
     def __call__(self) -> bool:
@@ -333,8 +312,8 @@ def occluding_bodies(camera: Camera, body: Body) -> list[Body]:
 
     # create a world only containing the target body
     world_without_occlusion = deepcopy(body._world)
-    root = Body(name=PrefixedName("root"))
-    copied_body = Body.from_json(body.to_json())
+    root = Body(name=PrefixedName(name="root"))
+    copied_body = Body.from_json(data=body.to_json())
     root_T_body = body.global_transform
     root_T_body.reference_frame = root
     root_to_copied_body = FixedConnection(
@@ -344,15 +323,15 @@ def occluding_bodies(camera: Camera, body: Body) -> list[Body]:
     )
     with world_without_occlusion.modify_world():
         world_without_occlusion.clear()
-        world_without_occlusion.add_body(root)
-        world_without_occlusion.add_connection(root_to_copied_body)
+        world_without_occlusion.add_body(body=root)
+        world_without_occlusion.add_connection(connection=root_to_copied_body)
 
     # get segmentation mask without occlusion
-    ray_tracer_without_occlusion = RayTracer(world_without_occlusion)
+    ray_tracer_without_occlusion = RayTracer(world=world_without_occlusion)
     ray_tracer_without_occlusion.update_scene()
     segmentation_mask_without_occlusion = (
         ray_tracer_without_occlusion.create_segmentation_mask(
-            camera_pose,
+            camera_pose=camera_pose,
             resolution=camera.resolution,
             min_distance=0.1,
             field_of_view=camera.field_of_view,
@@ -360,11 +339,11 @@ def occluding_bodies(camera: Camera, body: Body) -> list[Body]:
     )
 
     # get segmentation mask with occlusion
-    ray_tracer_with_occlusion = RayTracer(camera._world)
+    ray_tracer_with_occlusion = RayTracer(world=camera._world)
     ray_tracer_with_occlusion.update_scene()
     segmentation_mask_with_occlusion = (
         ray_tracer_with_occlusion.create_segmentation_mask(
-            camera_pose,
+            camera_pose=camera_pose,
             resolution=camera.resolution,
             min_distance=0.1,
             field_of_view=camera.field_of_view,

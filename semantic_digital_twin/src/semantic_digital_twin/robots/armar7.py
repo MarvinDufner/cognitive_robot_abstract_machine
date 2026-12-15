@@ -1,10 +1,14 @@
+"""
+The ARMAR-7 robot: its joints and robot parts.
+"""
+
 from __future__ import annotations
 
 # %% Imports
 from dataclasses import dataclass
 from typing_extensions import Self
 
-from krrood.ormatic.utils import classproperty
+from krrood.patterns.classproperty import classproperty
 from semantic_digital_twin.datastructures.definitions import (
     JointName,
     GripperState,
@@ -32,7 +36,10 @@ from semantic_digital_twin.robots.robot_parts import (
     MobileBase,
     EndEffector,
 )
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Vector3
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Vector3Dimensional,
+)
 from semantic_digital_twin.world_description.connections import OmniDrive
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
@@ -85,8 +92,12 @@ class Armar7Joint(JointName):
     RIGHT_HAND_THUMB_FLEXION = "RightHandThumbFlexion"
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7LeftThumb(Finger):
+    """
+    The thumb of the ARMAR-7's left hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -95,20 +106,24 @@ class Armar7LeftThumb(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand L Palm_link"
+                branch_root=robot_root, name="Hand L Palm_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Thumb L Tip_link"
+                branch_root=robot_root, name="Thumb L Tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7LeftRingFinger(Finger):
+    """
+    The ring finger of the ARMAR-7's left hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -117,20 +132,24 @@ class Armar7LeftRingFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand L Palm_link"
+                branch_root=robot_root, name="Hand L Palm_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Ring L Tip_link"
+                branch_root=robot_root, name="Ring L Tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7LeftPinkyFinger(Finger):
+    """
+    The little finger of the ARMAR-7's left hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -139,20 +158,24 @@ class Armar7LeftPinkyFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand L Palm_link"
+                branch_root=robot_root, name="Hand L Palm_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Pinky L Tip_link"
+                branch_root=robot_root, name="Pinky L Tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7LeftMiddleFinger(Finger):
+    """
+    The middle finger of the ARMAR-7's left hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -161,20 +184,24 @@ class Armar7LeftMiddleFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand L Palm_link"
+                branch_root=robot_root, name="Hand L Palm_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Middle L Tip_link"
+                branch_root=robot_root, name="Middle L Tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7LeftIndexFinger(Finger):
+    """
+    The index finger of the ARMAR-7's left hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -183,20 +210,24 @@ class Armar7LeftIndexFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand L Palm_link"
+                branch_root=robot_root, name="Hand L Palm_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Index L Tip_link"
+                branch_root=robot_root, name="Index L Tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7RightThumb(Finger):
+    """
+    The thumb of the ARMAR-7's right hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -205,20 +236,24 @@ class Armar7RightThumb(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand R Palm_link"
+                branch_root=robot_root, name="Hand R Palm_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Thumb R Tip_link"
+                branch_root=robot_root, name="Thumb R Tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7RightRingFinger(Finger):
+    """
+    The ring finger of the ARMAR-7's right hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -227,20 +262,24 @@ class Armar7RightRingFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand R Palm_link"
+                branch_root=robot_root, name="Hand R Palm_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Ring R Tip_link"
+                branch_root=robot_root, name="Ring R Tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7RightPinkyFinger(Finger):
+    """
+    The little finger of the ARMAR-7's right hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -249,20 +288,24 @@ class Armar7RightPinkyFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand R Palm_link"
+                branch_root=robot_root, name="Hand R Palm_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Pinky R Tip_link"
+                branch_root=robot_root, name="Pinky R Tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7RightMiddleFinger(Finger):
+    """
+    The middle finger of the ARMAR-7's right hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -271,20 +314,24 @@ class Armar7RightMiddleFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand R Palm_link"
+                branch_root=robot_root, name="Hand R Palm_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Middle R Tip_link"
+                branch_root=robot_root, name="Middle R Tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7RightIndexFinger(Finger):
+    """
+    The index finger of the ARMAR-7's right hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -293,19 +340,19 @@ class Armar7RightIndexFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand R Palm_link"
+                branch_root=robot_root, name="Hand R Palm_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Index R Tip_link"
+                branch_root=robot_root, name="Index R Tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7LeftGripper(
     EndEffector,
     HasFingers[
@@ -316,6 +363,10 @@ class Armar7LeftGripper(
         Armar7LeftIndexFinger,
     ],
 ):
+    """
+    The left hand of the ARMAR-7, with five fingers.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
@@ -323,13 +374,13 @@ class Armar7LeftGripper(
         gripper_joints = self.active_connections
 
         gripper_open = JointState.from_mapping(
-            name=PrefixedName(f"{self.name.name}_open", prefix=self.name.name),
+            name=PrefixedName(name=f"{self.name.name}_open", prefix=self.name.name),
             mapping=dict(zip(gripper_joints, [0.0] * len(gripper_joints))),
             state_type=GripperState.OPEN,
         )
 
         gripper_close = JointState.from_mapping(
-            name=PrefixedName(f"{self.name.name}_close", prefix=self.name.name),
+            name=PrefixedName(name=f"{self.name.name}_close", prefix=self.name.name),
             mapping=dict(zip(gripper_joints, [1.57] * len(gripper_joints))),
             state_type=GripperState.CLOSE,
         )
@@ -337,28 +388,28 @@ class Armar7LeftGripper(
         return [gripper_open, gripper_close]
 
     @property
-    def approach_axis(self) -> Vector3:
-        return Vector3.Z(reference_frame=self.tool_frame)
+    def approach_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.Z(reference_frame=self.tool_frame)
 
     @property
-    def closing_axis(self) -> Vector3:
-        return Vector3.NEGATIVE_X(reference_frame=self.tool_frame)
+    def closing_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.NEGATIVE_X(reference_frame=self.tool_frame)
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "ArmL8_Wrist_Hemisphere_B_link"
+                branch_root=robot_root, name="ArmL8_Wrist_Hemisphere_B_link"
             ),
             tool_frame=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand L TCP_link"
+                branch_root=robot_root, name="Hand L TCP_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7RightGripper(
     EndEffector,
     HasFingers[
@@ -369,6 +420,10 @@ class Armar7RightGripper(
         Armar7RightIndexFinger,
     ],
 ):
+    """
+    The right hand of the ARMAR-7, with five fingers.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
@@ -376,13 +431,13 @@ class Armar7RightGripper(
         gripper_joints = self.active_connections
 
         gripper_open = JointState.from_mapping(
-            name=PrefixedName(f"{self.name.name}_open", prefix=self.name.name),
+            name=PrefixedName(name=f"{self.name.name}_open", prefix=self.name.name),
             mapping=dict(zip(gripper_joints, [0.0] * len(gripper_joints))),
             state_type=GripperState.OPEN,
         )
 
         gripper_close = JointState.from_mapping(
-            name=PrefixedName(f"{self.name.name}_close", prefix=self.name.name),
+            name=PrefixedName(name=f"{self.name.name}_close", prefix=self.name.name),
             mapping=dict(zip(gripper_joints, [1.57] * len(gripper_joints))),
             state_type=GripperState.CLOSE,
         )
@@ -390,36 +445,40 @@ class Armar7RightGripper(
         return [gripper_open, gripper_close]
 
     @property
-    def approach_axis(self) -> Vector3:
-        return Vector3.Z(reference_frame=self.tool_frame)
+    def approach_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.Z(reference_frame=self.tool_frame)
 
     @property
-    def closing_axis(self) -> Vector3:
-        return Vector3.NEGATIVE_X(reference_frame=self.tool_frame)
+    def closing_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.NEGATIVE_X(reference_frame=self.tool_frame)
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "ArmR8_Wrist_Hemisphere_B_link"
+                branch_root=robot_root, name="ArmR8_Wrist_Hemisphere_B_link"
             ),
             tool_frame=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Hand R TCP_link"
+                branch_root=robot_root, name="Hand R TCP_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7LeftArm(Arm[Armar7LeftGripper]):
+    """
+    The left arm of the ARMAR-7, ending in its left hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
     def setup_joint_states(self) -> list[JointState]:
         vals = [0.0, 0.0, 0.25, 0.5, 1.0, 1.0, 0.0, 0.0]
         arm_park = JointState.from_mapping(
-            name=PrefixedName("left_arm_park", prefix=self.name.name),
+            name=PrefixedName(name="left_arm_park", prefix=self.name.name),
             mapping=dict(zip(self.active_connections, vals)),
             state_type=StaticJointState.PARK,
         )
@@ -427,27 +486,31 @@ class Armar7LeftArm(Arm[Armar7LeftGripper]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "CenterArms_fixed_link"
+                branch_root=robot_root, name="CenterArms_fixed_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "ArmL8_Wrist_Hemisphere_B_link"
+                branch_root=robot_root, name="ArmL8_Wrist_Hemisphere_B_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7RightArm(Arm[Armar7RightGripper]):
+    """
+    The right arm of the ARMAR-7, ending in its right hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
     def setup_joint_states(self) -> list[JointState]:
         vals = [0.0, 0.0, 0.25, -0.5, 1.0, -1.0, 0.0, 0.0]
         arm_park = JointState.from_mapping(
-            name=PrefixedName("right_arm_park", prefix=self.name.name),
+            name=PrefixedName(name="right_arm_park", prefix=self.name.name),
             mapping=dict(zip(self.active_connections, vals)),
             state_type=StaticJointState.PARK,
         )
@@ -455,30 +518,34 @@ class Armar7RightArm(Arm[Armar7RightGripper]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "CenterArms_fixed_link"
+                branch_root=robot_root, name="CenterArms_fixed_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "ArmR8_Wrist_Hemisphere_B_link"
+                branch_root=robot_root, name="ArmR8_Wrist_Hemisphere_B_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class AzureKinectRGB(RobotCamera[FieldOfViewCameraModel]):
+    """
+    The RGB camera of the ARMAR-7's Azure Kinect.
+    """
+
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=cls.create_optical_body(
-                robot_root._world.get_body_in_branch_by_name(
-                    robot_root, "AzureKinect_RGB_link"
+                mounting_body=robot_root._world.get_body_in_branch_by_name(
+                    branch_root=robot_root, name="AzureKinect_RGB_link"
                 ),
-                HomogeneousTransformationMatrix(),
+                parent_T_optical=HomogeneousTransformationMatrix3Dimensional(),
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(
@@ -497,8 +564,12 @@ class AzureKinectRGB(RobotCamera[FieldOfViewCameraModel]):
         return []
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7Neck(Neck[AzureKinectRGB]):
+    """
+    The neck of the ARMAR-7, carrying its camera.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
@@ -507,39 +578,43 @@ class Armar7Neck(Neck[AzureKinectRGB]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Neck_Root_link"
+                branch_root=robot_root, name="Neck_Root_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Head_Root_link"
+                branch_root=robot_root, name="Head_Root_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7Torso(
     Torso, HasLeftRightArm[Armar7LeftArm, Armar7RightArm], HasNeck[Armar7Neck]
 ):
+    """
+    The torso of the ARMAR-7, carrying its arms and its neck.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
     def setup_joint_states(self) -> list[JointState]:
         torso_joints = self.active_connections
         torso_low = JointState.from_mapping(
-            name=PrefixedName("torso_low", prefix=self.name.name),
+            name=PrefixedName(name="torso_low", prefix=self.name.name),
             mapping=dict(zip(torso_joints, [-0.757037, 1.74533, 2.18166 / 2])),
             state_type=TorsoState.LOW,
         )
         torso_mid = JointState.from_mapping(
-            name=PrefixedName("torso_mid", prefix=self.name.name),
+            name=PrefixedName(name="torso_mid", prefix=self.name.name),
             mapping=dict(zip(torso_joints, [-0.757037 / 2, 1.74533 / 2, 2.18166 / 4])),
             state_type=TorsoState.MID,
         )
         torso_high = JointState.from_mapping(
-            name=PrefixedName("torso_high", prefix=self.name.name),
+            name=PrefixedName(name="torso_high", prefix=self.name.name),
             mapping=dict(zip(torso_joints, [0.0, 0.0, 0.0])),
             state_type=TorsoState.HIGH,
         )
@@ -547,23 +622,27 @@ class Armar7Torso(
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Platform_link"
+                branch_root=robot_root, name="Platform_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "CenterArms_fixed_link"
+                branch_root=robot_root, name="CenterArms_fixed_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7MobileBase(MobileBase[OmniDrive], HasTorso[Armar7Torso]):
+    """
+    The omnidirectional base of the ARMAR-7, driving forward along its y-axis.
+    """
+
     @classproperty
-    def forward_axis(cls) -> Vector3:
-        return Vector3.Y()
+    def forward_axis(cls) -> Vector3Dimensional:
+        return Vector3Dimensional.Y()
 
     def setup_hardware_interfaces(self) -> None:
         pass
@@ -573,16 +652,16 @@ class Armar7MobileBase(MobileBase[OmniDrive], HasTorso[Armar7Torso]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "Dummy_Platform_link"
+                branch_root=robot_root, name="Dummy_Platform_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Armar7(AbstractRobot, HasMobileBase[Armar7MobileBase]):
     """
     The Armar7 robot built by the KIT.

@@ -64,7 +64,7 @@ def test_bringing_the_robot_up_follows_its_force_torque_sensor(
     sensor.
     """
     sensor = hsr_giskard.executor.context.world.get_semantic_annotations_by_type(
-        ForceTorqueSensor
+        semantic_annotation_type=ForceTorqueSensor
     )[0]
 
     followed = wrench_synchronizers(
@@ -81,7 +81,7 @@ def test_the_motion_server_reads_the_wrench_as_well(hsr_giskard: Giskard) -> Non
     sensor as the control loop.
     """
     sensor = hsr_giskard.executor.context.world.get_semantic_annotations_by_type(
-        ForceTorqueSensor
+        semantic_annotation_type=ForceTorqueSensor
     )[0]
 
     followed = wrench_synchronizers(hsr_giskard.motion_server.inputs.synchronizers)

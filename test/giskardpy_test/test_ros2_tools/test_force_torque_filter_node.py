@@ -47,7 +47,7 @@ def filtered_series(wrench_filter: WrenchFilter, readings: np.ndarray) -> np.nda
     :param readings: One reading per row.
     :return: The filtered readings, one per row.
     """
-    return np.array([wrench_filter.step(reading) for reading in readings])
+    return np.array([wrench_filter.step(reading=reading) for reading in readings])
 
 
 def force_along_z(values: list[float]) -> np.ndarray:
@@ -72,7 +72,7 @@ def wrench_message(force_z: float, second: int = 0) -> WrenchStamped:
     return message
 
 
-@dataclass
+@dataclass(kw_only=True)
 class RecordingPublisher:
     """
     Stands in for a publisher, keeping what is published.
@@ -197,7 +197,7 @@ def test_offset_estimator_tracks_constant_offset() -> None:
     estimator = OffsetEstimator(alpha=0.01)
     noise = np.random.default_rng(0).normal(scale=0.1, size=2000)
     for value in 2.5 + noise:
-        last = estimator.update(float(value))
+        last = estimator.update(x=float(value))
 
     assert last == pytest.approx(2.5, abs=0.15)
 
@@ -207,7 +207,9 @@ def test_derivative_of_linear_ramp_is_constant() -> None:
     The derivative of a ramp is its slope.
     """
     differentiator = DerivativeEstimator()
-    derivatives = [differentiator.step(3.0 * i * 0.01, 0.01) for i in range(200)]
+    derivatives = [
+        differentiator.step(x=3.0 * i * 0.01, dt=0.01) for i in range(200)
+    ]
 
     assert np.mean(derivatives[1:]) == pytest.approx(3.0, abs=1e-2)
 
@@ -249,14 +251,16 @@ def test_a_configuration_that_cannot_run_is_refused(
     A processor is never built from a configuration its filter cannot run with.
     """
     with pytest.raises(error):
-        WrenchProcessor(FilterConfig(**settings))
+        WrenchProcessor(config=FilterConfig(**settings))
 
 
 def test_a_mode_the_node_does_not_offer_is_named() -> None:
     """
     A mode parameter naming no filter is reported, not converted.
     """
-    error = FilterConfig.parameter_error([Parameter("mode", value="kalman")])
+    error = FilterConfig.parameter_error(
+        parameters=[Parameter("mode", value="kalman")]
+    )
 
     assert isinstance(error, UnknownParameterChoiceError)
 
@@ -266,7 +270,10 @@ def test_parameters_convert_to_the_types_of_their_fields() -> None:
     A mode given as text becomes its enum member.
     """
     values = FilterConfig.field_values(
-        [Parameter("mode", value="median"), Parameter("window_length", value=5)]
+        parameters=[
+            Parameter("mode", value="median"),
+            Parameter("window_length", value=5),
+        ]
     )
 
     assert values == {"mode": WrenchFilterMode.MEDIAN, "window_length": 5}
@@ -277,9 +284,9 @@ def test_a_held_contact_force_survives_the_default_processing() -> None:
     By default no offset is learned, so a force held against a surface stays in the
     filtered wrench.
     """
-    processor = WrenchProcessor(FilterConfig(mode=WrenchFilterMode.PASS_THROUGH))
+    processor = WrenchProcessor(config=FilterConfig(mode=WrenchFilterMode.PASS_THROUGH))
     for _ in range(2000):
-        filtered, _ = processor.process(wrench_message(8.0).wrench, 0.01)
+        filtered, _ = processor.process(w=wrench_message(8.0).wrench, dt=0.01)
 
     assert FilterConfig().offset_mode == OffsetRemoval.NONE
     assert filtered.force.z == pytest.approx(8.0)
@@ -290,14 +297,14 @@ def test_a_learned_offset_removes_a_held_force() -> None:
     With offset removal, a force held long enough is learned away.
     """
     processor = WrenchProcessor(
-        FilterConfig(
+        config=FilterConfig(
             mode=WrenchFilterMode.PASS_THROUGH,
             offset_mode=OffsetRemoval.EWMA,
             offset_alpha=0.01,
         )
     )
     for _ in range(2000):
-        filtered, _ = processor.process(wrench_message(8.0).wrench, 0.01)
+        filtered, _ = processor.process(w=wrench_message(8.0).wrench, dt=0.01)
 
     assert filtered.force.z == pytest.approx(0.0, abs=1e-6)
 

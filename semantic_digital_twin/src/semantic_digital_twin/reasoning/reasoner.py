@@ -1,3 +1,7 @@
+"""
+Infers concepts about cases with Ripple Down Rules.
+"""
+
 from __future__ import annotations
 
 from collections import UserDict
@@ -13,7 +17,7 @@ from krrood.ripple_down_rules.rdr import GeneralRDR
 class ReasoningResult(UserDict[str, Any]): ...
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CaseReasoner:
     """
     Uses Ripple Down Rules to infer concepts about a case.
@@ -62,5 +66,5 @@ class CaseReasoner:
         :return: The inferred concepts as a dictionary mapping concept name to all
             inferred values of that concept.
         """
-        self.result = self.rdr.classify(self.case, modify_case=True)
+        self.result = self.rdr.classify(case=self.case, modify_case=True)
         return self.result

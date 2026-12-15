@@ -1,3 +1,7 @@
+"""
+The semantic labels of USD prims.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -6,8 +10,8 @@ from dataclasses import dataclass, field
 from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
 
 
-@dataclass(eq=False)
-class UsdSemanticLabels(HasRootBody):
+@dataclass(eq=False, kw_only=True)
+class USDSemanticLabels(HasRootBody):
     """
     The semantic labels a USD prim carries under one ``UsdSemantics.LabelsAPI``
     taxonomy, attached to the Body a USD-reading parser built for that prim. A prim with

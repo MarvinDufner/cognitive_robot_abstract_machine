@@ -14,7 +14,7 @@ from coraplex.plans.executors import (
 )
 from coraplex.robot_plans.actions.core.robot_body import ParkArmsAction
 from cramph.context import StatechartContext
-from cramph.data_types import LifeCycleValues
+from cramph.data_types import LifeCycleValue
 from cramph.node import StatechartNode
 from experiments.hand_guidance_demo.demo import HandGuidanceDemonstration
 from giskardpy.motion_statechart.ros2_nodes.force_torque_tare import (
@@ -72,9 +72,9 @@ def simulated_run_time(demonstration: HandGuidanceDemonstration) -> timedelta:
         statechart = demonstration.build_statechart(executor.context)
         executor.compile(statechart)
         executor.execute()
-        assert executor.statechart.get_nodes_by_type(HandGuidance)
+        assert executor.statechart.get_nodes_by_type(node_type=HandGuidance)
         assert all(
-            plan_node.life_cycle_state == LifeCycleValues.SUCCEEDED
+            plan_node.life_cycle_state == LifeCycleValue.SUCCEEDED
             for plan_node in executor.plan_nodes
         )
         return timedelta(seconds=executor.time)

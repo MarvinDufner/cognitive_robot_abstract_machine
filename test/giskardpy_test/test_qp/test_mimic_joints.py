@@ -1,3 +1,7 @@
+"""
+Tests of motions of joints that mimic other joints, on the HSR's torso.
+"""
+
 from __future__ import annotations
 
 import numpy as np
@@ -10,10 +14,13 @@ from giskardpy.motion_statechart.graph_node import EndMotion, MotionStatechartNo
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList, JointState
 from semantic_digital_twin.robots.hsrb import HSRBJoint
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import ActiveConnection1DOF
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 
 # %% helpers
 
@@ -26,8 +33,8 @@ def run_until_reached(world: World, goal: MotionStatechartNode) -> None:
         context=StatechartContext(world=world), extensions=[MotionControl()]
     )
     motion_statechart = Statechart(context=executor.context)
-    motion_statechart.add_node(goal)
-    motion_statechart.add_node(EndMotion.when_true(goal))
+    motion_statechart.add_node(node=goal)
+    motion_statechart.add_node(node=EndMotion.when_true(node=goal))
     executor.compile(statechart=motion_statechart)
     executor.tick_until_end()
 
@@ -38,8 +45,8 @@ def height_above_base(world: World, link_name: str) -> float:
     """
     return float(
         world.compute_forward_kinematics(
-            world.get_kinematic_structure_entity_by_name("base_footprint"),
-            world.get_kinematic_structure_entity_by_name(link_name),
+            root=world.get_kinematic_structure_entity_by_name(name="base_footprint"),
+            tip=world.get_kinematic_structure_entity_by_name(name=link_name),
         ).to_np()[2, 3]
     )
 
@@ -50,12 +57,14 @@ def height_above_base(world: World, link_name: str) -> float:
 def test_joint_goal_on_a_mimic_joint_moves_the_joint_it_mimics(
     hsr_world_copy: World, default_hsr_pose: dict[str, float]
 ) -> None:
-    JointState.from_str_dict(default_hsr_pose, hsr_world_copy).apply_to(hsr_world_copy)
+    JointState.from_str_dict(mapping=default_hsr_pose, world=hsr_world_copy).apply_to(
+        world=hsr_world_copy
+    )
     torso_lift_joint: ActiveConnection1DOF = hsr_world_copy.get_connection_by_name(
-        HSRBJoint.TORSO_LIFT
+        name=HSRBJoint.TORSO_LIFT
     )
     arm_lift_joint: ActiveConnection1DOF = hsr_world_copy.get_connection_by_name(
-        HSRBJoint.ARM_LIFT
+        name=HSRBJoint.ARM_LIFT
     )
     torso_goal = 0.1
 
@@ -63,8 +72,8 @@ def test_joint_goal_on_a_mimic_joint_moves_the_joint_it_mimics(
         hsr_world_copy,
         JointPositionList(
             goal_state=JointState.from_str_dict(
-                {HSRBJoint.TORSO_LIFT: torso_goal, HSRBJoint.HAND_MOTOR: 1.23},
-                hsr_world_copy,
+                mapping={HSRBJoint.TORSO_LIFT: torso_goal, HSRBJoint.HAND_MOTOR: 1.23},
+                world=hsr_world_copy,
             )
         ),
     )
@@ -75,20 +84,24 @@ def test_joint_goal_on_a_mimic_joint_moves_the_joint_it_mimics(
         decimal=2,
     )
     hand_palm_link = hsr_world_copy.get_kinematic_structure_entity_by_name(
-        "hand_palm_link"
+        name="hand_palm_link"
     )
-    hand_T_finger_expected = HomogeneousTransformationMatrix.from_xyz_quaternion(
-        pos_x=-0.01675,
-        pos_y=-0.0907,
-        pos_z=0.0052,
-        quat_x=-0.0434,
-        quat_w=0.999,
-        reference_frame=hand_palm_link,
+    hand_T_finger_expected = (
+        HomogeneousTransformationMatrix3Dimensional.from_xyz_quaternion(
+            pos_x=-0.01675,
+            pos_y=-0.0907,
+            pos_z=0.0052,
+            quat_x=-0.0434,
+            quat_w=0.999,
+            reference_frame=hand_palm_link,
+        )
     )
     np.testing.assert_almost_equal(
         hsr_world_copy.compute_forward_kinematics(
-            hand_palm_link,
-            hsr_world_copy.get_kinematic_structure_entity_by_name("hand_l_distal_link"),
+            root=hand_palm_link,
+            tip=hsr_world_copy.get_kinematic_structure_entity_by_name(
+                name="hand_l_distal_link"
+            ),
         ).to_np(),
         hand_T_finger_expected.to_np(),
         decimal=2,
@@ -99,10 +112,10 @@ def test_mimic_joint_velocity_limits_are_scaled_by_its_multiplier(
     hsr_world_copy: World,
 ) -> None:
     arm_lift_joint: ActiveConnection1DOF = hsr_world_copy.get_connection_by_name(
-        HSRBJoint.ARM_LIFT
+        name=HSRBJoint.ARM_LIFT
     )
     torso_lift_joint: ActiveConnection1DOF = hsr_world_copy.get_connection_by_name(
-        HSRBJoint.TORSO_LIFT
+        name=HSRBJoint.TORSO_LIFT
     )
 
     assert (
@@ -121,15 +134,21 @@ def test_mimic_joint_velocity_limits_are_scaled_by_its_multiplier(
 def test_lifting_the_gripper_lifts_the_torso_along(
     hsr_world_copy: World, default_hsr_pose: dict[str, float]
 ) -> None:
-    JointState.from_str_dict(default_hsr_pose, hsr_world_copy).apply_to(hsr_world_copy)
+    """
+    Lifting the HSR's gripper drives the arm lift, and the torso, which mimics it, rises
+    by the lift times its multiplier.
+    """
+    JointState.from_str_dict(mapping=default_hsr_pose, world=hsr_world_copy).apply_to(
+        world=hsr_world_copy
+    )
     torso_lift_joint: ActiveConnection1DOF = hsr_world_copy.get_connection_by_name(
-        HSRBJoint.TORSO_LIFT
+        name=HSRBJoint.TORSO_LIFT
     )
     arm_lift_joint: ActiveConnection1DOF = hsr_world_copy.get_connection_by_name(
-        HSRBJoint.ARM_LIFT
+        name=HSRBJoint.ARM_LIFT
     )
     gripper = hsr_world_copy.get_kinematic_structure_entity_by_name(
-        "hand_gripper_tool_frame"
+        name="hand_gripper_tool_frame"
     )
     arm_lift_before = arm_lift_joint.position
     torso_height_before = height_above_base(hsr_world_copy, "torso_lift_link")
@@ -138,11 +157,15 @@ def test_lifting_the_gripper_lifts_the_torso_along(
     run_until_reached(
         hsr_world_copy,
         CartesianPose(
-            root_link=hsr_world_copy.get_kinematic_structure_entity_by_name(
-                "base_footprint"
+            kinematic_chain=KinematicChain(
+                root=hsr_world_copy.get_kinematic_structure_entity_by_name(
+                    name="base_footprint"
+                ),
+                tip=gripper,
             ),
-            tip_link=gripper,
-            goal_pose=Pose.from_xyz_axis_angle(z=gripper_lift, reference_frame=gripper),
+            goal_pose=Pose3Dimensional.from_xyz_axis_angle(
+                z=gripper_lift, reference_frame=gripper
+            ),
         ),
     )
 
@@ -159,14 +182,20 @@ def test_lifting_the_gripper_lifts_the_torso_along(
 def test_lifting_the_head_drives_the_joint_the_torso_mimics(
     hsr_world_copy: World, default_hsr_pose: dict[str, float]
 ) -> None:
-    JointState.from_str_dict(default_hsr_pose, hsr_world_copy).apply_to(hsr_world_copy)
+    """
+    Lifting the HSR's head drives the arm lift, which the torso mimics, by the lift
+    divided by the multiplier.
+    """
+    JointState.from_str_dict(mapping=default_hsr_pose, world=hsr_world_copy).apply_to(
+        world=hsr_world_copy
+    )
     torso_lift_joint: ActiveConnection1DOF = hsr_world_copy.get_connection_by_name(
-        HSRBJoint.TORSO_LIFT
+        name=HSRBJoint.TORSO_LIFT
     )
     arm_lift_joint: ActiveConnection1DOF = hsr_world_copy.get_connection_by_name(
-        HSRBJoint.ARM_LIFT
+        name=HSRBJoint.ARM_LIFT
     )
-    head = hsr_world_copy.get_kinematic_structure_entity_by_name("head_pan_link")
+    head = hsr_world_copy.get_kinematic_structure_entity_by_name(name="head_pan_link")
     arm_lift_before = arm_lift_joint.position
     head_height_before = height_above_base(hsr_world_copy, "head_pan_link")
     head_lift = 0.15
@@ -174,11 +203,15 @@ def test_lifting_the_head_drives_the_joint_the_torso_mimics(
     run_until_reached(
         hsr_world_copy,
         CartesianPose(
-            root_link=hsr_world_copy.get_kinematic_structure_entity_by_name(
-                "base_footprint"
+            kinematic_chain=KinematicChain(
+                root=hsr_world_copy.get_kinematic_structure_entity_by_name(
+                    name="base_footprint"
+                ),
+                tip=head,
             ),
-            tip_link=head,
-            goal_pose=Pose.from_xyz_axis_angle(z=head_lift, reference_frame=head),
+            goal_pose=Pose3Dimensional.from_xyz_axis_angle(
+                z=head_lift, reference_frame=head
+            ),
         ),
     )
 

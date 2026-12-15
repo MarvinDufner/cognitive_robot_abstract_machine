@@ -25,7 +25,7 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
     HybridForceTrajectory,
     NormalForce,
 )
-from krrood_spatial_math.spatial_types import Vector3
+from krrood_spatial_math.spatial_types import Vector3Dimensional
 from semantic_digital_twin.world_description.world_entity import Body
 
 from .test_contact_force_window import (
@@ -33,6 +33,7 @@ from .test_contact_force_window import (
     stroke_along_the_surface,
     touch_surface,
 )
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 
 # %% a stroke over a springy surface
 
@@ -52,8 +53,7 @@ def stroke_over_surface(
     """
     world = tool_frame._world
     trajectory = HybridForceTrajectory(
-        root_link=world.root,
-        tip_link=tool_frame,
+        kinematic_chain=KinematicChain(root=world.root, tip=tool_frame),
         goal_points=stroke_along_the_surface(tool_frame),
         maximum_skip_ahead=2,
         normal_force=normal_force,
@@ -61,7 +61,7 @@ def stroke_over_surface(
     surface = touch_surface(
         tool_frame,
         depth_below_hand=depth_below_hand,
-        beside=[trajectory, EndMotion.when_true(trajectory)],
+        beside=[trajectory, EndMotion.when_true(node=trajectory)],
         window=None,
     )
     return surface, trajectory
@@ -78,7 +78,7 @@ def test_the_force_is_held_wherever_the_surface_lies(
     On a surface 3 cm above the stroke, on it or 3 cm below it, the stroke ends holding
     the force it asks for.
     """
-    normal_force = NormalForce(force=Vector3(z=15.0))
+    normal_force = NormalForce(force=Vector3Dimensional(z=15.0))
     surface, trajectory = stroke_over_surface(
         hsr_tool_frame, depth_below_hand, normal_force
     )
@@ -97,11 +97,11 @@ def test_a_force_given_in_the_hands_frame_is_held_as_in_the_goal_frame(
     force given in the world frame is.
     """
     world = hsr_tool_frame._world
-    hand_R_world = world.compute_forward_kinematics_np(hsr_tool_frame, world.root)[
+    hand_R_world = world.compute_forward_kinematics_np(root=hsr_tool_frame, tip=world.root)[
         :3, :3
     ]
     normal_force = NormalForce(
-        force=Vector3(
+        force=Vector3Dimensional(
             *(hand_R_world @ np.array([0.0, 0.0, 15.0])),
             reference_frame=hsr_tool_frame,
         )
@@ -121,7 +121,7 @@ def test_the_stroke_is_followed_across_the_normal(hsr_tool_frame: Body) -> None:
     On a surface below the stroke, the hand ends where the stroke ends, seen from above.
     """
     surface, trajectory = stroke_over_surface(
-        hsr_tool_frame, 0.03, NormalForce(force=Vector3(z=15.0))
+        hsr_tool_frame, 0.03, NormalForce(force=Vector3Dimensional(z=15.0))
     )
 
     surface.touch(seconds=6.0)
@@ -140,7 +140,7 @@ def test_out_of_contact_the_tool_seeks_the_surface_at_the_force_over_the_damping
     Far above the surface, the hand moves down at the force it asks for over the
     damping.
     """
-    normal_force = NormalForce(force=Vector3(z=15.0), maximum_depth=1.0)
+    normal_force = NormalForce(force=Vector3Dimensional(z=15.0), maximum_depth=1.0)
     surface, _ = stroke_over_surface(hsr_tool_frame, 0.5, normal_force)
     surface.touch(seconds=0.5)
     before = surface.tip_height
@@ -162,7 +162,7 @@ def test_a_surface_beyond_the_maximum_depth_counts_as_lost(
     A hand that finds no surface within the maximum depth below the stroke fails the
     trajectory.
     """
-    normal_force = NormalForce(force=Vector3(z=15.0), maximum_depth=0.05)
+    normal_force = NormalForce(force=Vector3Dimensional(z=15.0), maximum_depth=0.05)
     surface, _ = stroke_over_surface(hsr_tool_frame, 0.5, normal_force)
 
     with pytest.raises(SurfaceLostError):
@@ -174,10 +174,10 @@ def test_a_trajectory_stops_when_its_sensor_falls_silent(hsr_tool_frame: Body) -
     A sensor that never publishes fails the trajectory once the silence is too long.
     """
     surface, trajectory = stroke_over_surface(
-        hsr_tool_frame, 0.0, NormalForce(force=Vector3(z=15.0))
+        hsr_tool_frame, 0.0, NormalForce(force=Vector3Dimensional(z=15.0))
     )
     control_time_step = surface.executor.context.require_extension(
-        MotionControlContext
+        extension_type=MotionControlContext
     ).qp_controller_config.control_time_step
 
     with pytest.raises(SilentForceTorqueSensorError):
@@ -196,7 +196,7 @@ def test_a_reset_trajectory_forgets_the_motion_and_counts_its_silence_afresh(
         hsr_tool_frame,
         0.0,
         NormalForce(
-            force=Vector3(z=15.0),
+            force=Vector3Dimensional(z=15.0),
             lead=ForceLead(
                 lead_time=timedelta(milliseconds=100), contact_stiffness=1000.0
             ),
@@ -216,18 +216,18 @@ def test_a_reset_trajectory_forgets_the_motion_and_counts_its_silence_afresh(
 @pytest.mark.parametrize(
     "normal_force, error",
     [
-        (NormalForce(force=Vector3()), ZeroNormalForceError),
-        (NormalForce(force=Vector3(z=15.0), damping=0.0), NonPositiveDampingError),
+        (NormalForce(force=Vector3Dimensional()), ZeroNormalForceError),
+        (NormalForce(force=Vector3Dimensional(z=15.0), damping=0.0), NonPositiveDampingError),
         (
             NormalForce(
-                force=Vector3(z=15.0),
+                force=Vector3Dimensional(z=15.0),
                 lead=ForceLead(lead_time=timedelta(0), contact_stiffness=1000.0),
             ),
             NonPositiveLeadTimeError,
         ),
         (
             NormalForce(
-                force=Vector3(z=15.0),
+                force=Vector3Dimensional(z=15.0),
                 lead=ForceLead(
                     lead_time=timedelta(milliseconds=100), contact_stiffness=0.0
                 ),
@@ -315,7 +315,7 @@ def test_a_lead_as_long_as_the_sensor_is_late_settles_a_ringing_force(
     settles at the force asked for with a lead that predicts the commanded motion two
     ticks ahead.
     """
-    normal_force = NormalForce(force=Vector3(z=15.0), damping=50.0, lead=lead)
+    normal_force = NormalForce(force=Vector3Dimensional(z=15.0), damping=50.0, lead=lead)
     surface, _ = stroke_over_surface(hsr_tool_frame, 0.0, normal_force)
     surface.sensor_delay_ticks = 2
 

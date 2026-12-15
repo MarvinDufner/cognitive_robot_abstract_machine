@@ -42,7 +42,7 @@ edge is a connection (a URDF joint) labeled with its joint type.
 from semantic_digital_twin.adapters.urdf import URDFParser
 
 # Replace this with the path to your robot's URDF or MJCF file.
-parser = URDFParser.from_file("/path/to/your/robot.urdf")
+parser = URDFParser.from_file(file_path="/path/to/your/robot.urdf")
 world = parser.create_world()
 world.visualize_world_structure()
 ```
@@ -69,7 +69,7 @@ on your robot.
 | :class:`~semantic_digital_twin.robots.robot_parts.Camera` | A sensor body | A single body + optical parameters                 |
 
 :class:`~semantic_digital_twin.robots.robot_parts.MobileBase`, :class:`~semantic_digital_twin.robots.robot_parts.EndEffector`, and :class:`~semantic_digital_twin.robots.robot_parts.Camera` only require a single root body.
-:class:`~semantic_digital_twin.robots.robot_parts.Torso`, :class:`~semantic_digital_twin.robots.robot_parts.Arm`, :class:`~semantic_digital_twin.robots.robot_parts.Neck`, and :class:`~semantic_digital_twin.robots.robot_parts.Finger` are :class:`~semantic_digital_twin.robots.robot_parts.KinematicChain` subclasses and need
+:class:`~semantic_digital_twin.robots.robot_parts.Torso`, :class:`~semantic_digital_twin.robots.robot_parts.Arm`, :class:`~semantic_digital_twin.robots.robot_parts.Neck`, and :class:`~semantic_digital_twin.robots.robot_parts.Finger` are :class:`~semantic_digital_twin.robots.robot_parts.RobotKinematicChain` subclasses and need
 both a **root** and a **tip** body — the framework computes all bodies and
 connections between them automatically.
 
@@ -174,7 +174,7 @@ from semantic_digital_twin.world_description.world_entity import KinematicStruct
 
 
 # %% Fingers 
-# A Finger is a KinematicChain: it needs a root body and a tip body.
+# A Finger is a RobotKinematicChain: it needs a root body and a tip body.
 # Replace the link names with the actual names from your URDF.
 
 @dataclass(eq=False)
@@ -186,10 +186,10 @@ class MyRobotLeftFinger(Finger):
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_finger_0_link"
+                branch_root=robot_root, name="left_finger_0_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_finger_tip_link"
+                branch_root=robot_root, name="left_finger_tip_link"
             ),
         )
 
@@ -209,10 +209,10 @@ class MyRobotRightFinger(Finger):
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_finger_0_link"
+                branch_root=robot_root, name="right_finger_0_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_finger_tip_link"
+                branch_root=robot_root, name="right_finger_tip_link"
             ),
         )
 
@@ -253,7 +253,7 @@ class MyRobotCamera(RobotCamera):
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "camera_optical_frame"
+                branch_root=robot_root, name="camera_optical_frame"
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(horizontal_angle=1.047, vertical_angle=0.785)
@@ -288,7 +288,7 @@ from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.robot_part_mixins import HasTwoFingers
 from semantic_digital_twin.robots.robot_parts import EndEffector
-from krrood_spatial_math.spatial_types import Vector3
+from krrood_spatial_math.spatial_types import Vector3Dimensional
 from semantic_digital_twin.world_description.world_entity import KinematicStructureEntity
 
 
@@ -307,20 +307,20 @@ class MyRobotGripper(
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "palm_link"
+                branch_root=robot_root, name="palm_link"
             ),
             tool_frame=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "tool_center_point"
+                branch_root=robot_root, name="tool_center_point"
             ),
         )
 
     @property
-    def approach_axis(self) -> Vector3:
-        return Vector3.X(reference_frame=self.tool_frame)
+    def approach_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.X(reference_frame=self.tool_frame)
 
     @property
-    def closing_axis(self) -> Vector3:
-        return Vector3.Y(reference_frame=self.tool_frame)
+    def closing_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.Y(reference_frame=self.tool_frame)
 
     def setup_hardware_interfaces(self):
         # _setup_hardware_interfaces_for_active_connections marks every active
@@ -330,12 +330,12 @@ class MyRobotGripper(
     def setup_joint_states(self) -> List[JointState]:
         joints = self.active_connections
         gripper_open = JointState.from_mapping(
-            name=PrefixedName("gripper_open", prefix=self.name.name),
+            name=PrefixedName(name="gripper_open", prefix=self.name.name),
             mapping=dict(zip(joints, [0.0, 0.0])),
             state_type=GripperState.OPEN,
         )
         gripper_close = JointState.from_mapping(
-            name=PrefixedName("gripper_close", prefix=self.name.name),
+            name=PrefixedName(name="gripper_close", prefix=self.name.name),
             mapping=dict(zip(joints, [0.8, 0.8])),
             state_type=GripperState.CLOSE,
         )
@@ -344,7 +344,7 @@ class MyRobotGripper(
 
 ### Arm and Neck
 
-Both are :class:`~semantic_digital_twin.robots.robot_parts.KinematicChain` subclasses: they need a root and a tip.
+Both are :class:`~semantic_digital_twin.robots.robot_parts.RobotKinematicChain` subclasses: they need a root and a tip.
 :class:`Arm[T] <semantic_digital_twin.robots.robot_parts.Arm>` already inherits :class:`HasEndEffector[T] <semantic_digital_twin.robots.robot_part_mixins.HasEndEffector>`, while :class:`Neck[T] <semantic_digital_twin.robots.robot_parts.Neck>`
 inherits from :class:`HasSensors[T] <semantic_digital_twin.robots.robot_part_mixins.HasSensors>`, so don't inherit from those mixins seperately here.
 
@@ -373,10 +373,10 @@ class MyRobotArm(Arm[MyRobotGripper]):
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "shoulder_link"
+                branch_root=robot_root, name="shoulder_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "wrist_link"
+                branch_root=robot_root, name="wrist_link"
             ),
         )
 
@@ -385,7 +385,7 @@ class MyRobotArm(Arm[MyRobotGripper]):
 
     def setup_joint_states(self) -> List[JointState]:
         arm_park = JointState.from_mapping(
-            name=PrefixedName("arm_park", prefix=self.name.name),
+            name=PrefixedName(name="arm_park", prefix=self.name.name),
             mapping=dict(
                 zip(self.active_connections, [0.0] * len(self.active_connections))
             ),
@@ -403,10 +403,10 @@ class MyRobotNeck(Neck[MyRobotCamera]):
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "neck_base_link"
+                branch_root=robot_root, name="neck_base_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "head_link"
+                branch_root=robot_root, name="head_link"
             ),
         )
 
@@ -450,10 +450,10 @@ class MyRobotTorso(Torso, HasOneArm[MyRobotArm], HasNeck[MyRobotNeck]):
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "base_link"
+                branch_root=robot_root, name="base_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "torso_lift_link"
+                branch_root=robot_root, name="torso_lift_link"
             ),
         )
 
@@ -463,12 +463,12 @@ class MyRobotTorso(Torso, HasOneArm[MyRobotArm], HasNeck[MyRobotNeck]):
     def setup_joint_states(self) -> List[JointState]:
         joints = self.active_connections
         torso_low = JointState.from_mapping(
-            name=PrefixedName("torso_low", prefix=self.name.name),
+            name=PrefixedName(name="torso_low", prefix=self.name.name),
             mapping=dict(zip(joints, [0.0])),
             state_type=TorsoState.LOW,
         )
         torso_high = JointState.from_mapping(
-            name=PrefixedName("torso_high", prefix=self.name.name),
+            name=PrefixedName(name="torso_high", prefix=self.name.name),
             mapping=dict(zip(joints, [0.3])),
             state_type=TorsoState.HIGH,
         )
@@ -487,7 +487,7 @@ class MyRobotMobileBase(MobileBase, HasTorso[MyRobotTorso]):
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "base_link"
+                branch_root=robot_root, name="base_link"
             ),
         )
 
@@ -572,10 +572,10 @@ class MyRobot(AbstractRobot, HasMobileBase[MyRobotMobileBase]):
 from semantic_digital_twin.adapters.urdf import URDFParser
 
 # Re-parse your URDF to get a fresh world, then annotate it with your robot class.
-parser = URDFParser.from_file("/path/to/your/robot.urdf")
+parser = URDFParser.from_file(file_path="/path/to/your/robot.urdf")
 world = parser.create_world()
 
-robot = MyRobot.from_world(world)
+robot = MyRobot.from_world(world=world)
 
 # from_world calls setup_robot_part_semantic_annotations internally, which walks
 # the generic type parameters you declared (e.g. HasMobileBase[MyRobotMobileBase])

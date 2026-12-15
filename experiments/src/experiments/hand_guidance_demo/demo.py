@@ -37,7 +37,7 @@ from giskardpy.motion_statechart.ros2_nodes.force_torque_tare import (
     RetareForceTorqueSensor,
 )
 from giskardpy.qp.qp_controller_config import QPControllerConfig
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.adapters.sensors.force_torque import Push, ScheduledPushes
 from semantic_digital_twin.input_synchronization import WorldStateInputs
 from semantic_digital_twin.robots.hsrb import HSRB
@@ -115,26 +115,34 @@ class HandGuidanceDemonstration(RobotDemonstration):
     def robot_specification(self) -> RobotSpecification:
         return RobotSpecification(semantic_annotation_type=self.used_robot)
 
-    def is_scene_populated(self, world: World) -> bool:
+    def is_scene_populated(self, *, world: World) -> bool:
         return True
 
-    def build_context_extensions(self, world: World) -> list[ContextExtension]:
-        return [RobotAccess(world.get_semantic_annotations_by_type(self.used_robot)[0])]
+    def build_context_extensions(self, *, world: World) -> list[ContextExtension]:
+        return [
+            RobotAccess(
+                robot=world.get_semantic_annotations_by_type(
+                    semantic_annotation_type=self.used_robot
+                )[0]
+            )
+        ]
 
-    def build_executor_extensions(self, world: World) -> list[ExecutorExtension]:
+    def build_executor_extensions(self, *, world: World) -> list[ExecutorExtension]:
         """
         Push the hand on the schedule of :attr:`simulated_pushes` in a simulated run; a
         real run is pushed by a person.
         """
         if issubclass(self.executor_type, RealRobotPlanExecutor):
             return []
-        robot = world.get_semantic_annotations_by_type(self.used_robot)[0]
+        robot = world.get_semantic_annotations_by_type(
+            semantic_annotation_type=self.used_robot
+        )[0]
         inputs = WorldStateInputs(world=world)
         inputs.add_input(
-            ScheduledPushes(
+            synchronizer=ScheduledPushes(
                 world=world,
                 sensor=ForceTorqueSensor.measuring_sensor(
-                    robot.all_arms[0].end_effector.tool_frame
+                    tip=robot.all_arms[0].end_effector.tool_frame
                 ),
                 pushes=self.simulated_pushes,
                 cycle_duration=QPControllerConfig.create_with_fast_simulation_defaults().control_time_step,
@@ -142,8 +150,8 @@ class HandGuidanceDemonstration(RobotDemonstration):
         )
         return [WorldStateInputSynchronization(inputs=inputs)]
 
-    def build_statechart(self, context: StatechartContext) -> Statechart:
-        robot = context.require_extension(RobotAccess).robot
+    def build_statechart(self, *, context: StatechartContext) -> Statechart:
+        robot = context.require_extension(extension_type=RobotAccess).robot
         end_effector = robot.all_arms[0].end_effector
         steps: list[StatechartNode] = [ParkArmsAction(arms=robot.all_arms)]
         if issubclass(self.executor_type, RealRobotPlanExecutor):
@@ -153,7 +161,7 @@ class HandGuidanceDemonstration(RobotDemonstration):
                 steps.append(
                     MoveManipulatorAction(
                         # Pitched a quarter turn, so the gripper points forward.
-                        target_pose=Pose.from_xyz_rpy(
+                        target_pose=Pose3Dimensional.from_xyz_rpy(
                             x=self.reach,
                             y=side * self.spread,
                             z=self.height,
@@ -166,7 +174,7 @@ class HandGuidanceDemonstration(RobotDemonstration):
                 )
         steps.append(ParkArmsAction(arms=robot.all_arms))
         statechart = Statechart(context=context)
-        statechart.add_node(Sequence(nodes=steps))
+        statechart.add_node(node=Sequence(nodes=steps))
         return statechart
 
 

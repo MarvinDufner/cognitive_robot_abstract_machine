@@ -75,8 +75,7 @@ from semantic_digital_twin.world_description.connections import (
     ActiveConnection,
     ActiveConnection1DOF,
     FixedConnection,
-    PrismaticConnection,
-    RevoluteConnection,
+    ScrewAxisConnection,
 )
 from semantic_digital_twin.world_description.world_entity import (
     Body,
@@ -171,7 +170,7 @@ def _name_words(body: Body, word_separator: str = "_") -> list[str]:
     ]
 
 
-@dataclass
+@dataclass(kw_only=True)
 class NameMatch:
     """
     What a body's name says about one kind.
@@ -210,7 +209,9 @@ def _match_name(words: Sequence[str], kind: AnnotationKind) -> NameMatch | None:
         return None
     vocabulary = class_words | annotation_type._synonyms
     matched = [index for index, word in enumerate(words) if word in vocabulary]
-    return NameMatch(kind, len(matched), max(matched))
+    return NameMatch(
+        kind=kind, covered_words=len(matched), last_word_index=max(matched)
+    )
 
 
 def asserted_kind(
@@ -244,7 +245,7 @@ def asserted_kind(
     ).kind
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class IsNamedAfter(Predicate):
     """
     Whether the body's name settles on one annotation type rather than on any other kind
@@ -266,17 +267,19 @@ class IsNamedAfter(Predicate):
         return kind is not None and kind.value is self.annotation_type
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         :param fields: The rendered fragment for each field.
         :return: The clause *"<body> is named after <annotation type>"*.
         """
         return predicate_clause(
-            cls, Noun(fields["body"]), Noun(fields["annotation_type"])
+            cls, Noun(content=fields["body"]), Noun(content=fields["annotation_type"])
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class NamesARecognisedKind(Predicate):
     """
     Whether the body's name claims one of the kinds the rules recognise by name.
@@ -293,15 +296,17 @@ class NamesARecognisedKind(Predicate):
         return asserted_kind(_name_words(self.body), NamedKind) is not None
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         :param fields: The rendered fragment for each field.
         :return: The clause *"<body> names a recognised kind"*.
         """
-        return predicate_clause(cls, Noun(fields["body"]))
+        return predicate_clause(cls, Noun(content=fields["body"]))
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class IsNamedAfterFurniture(Predicate):
     """
     Whether the body's name claims a kind of furniture.
@@ -321,15 +326,17 @@ class IsNamedAfterFurniture(Predicate):
         return kind is not None and kind.is_furniture
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         :param fields: The rendered fragment for each field.
         :return: The clause *"<body> is named after furniture"*.
         """
-        return predicate_clause(cls, Noun(fields["body"]))
+        return predicate_clause(cls, Noun(content=fields["body"]))
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class NamedContainerKind(SymbolicFunction):
     """
     The kind of container the names give away - the body's own and those of its parts -
@@ -343,7 +350,7 @@ class NamedContainerKind(SymbolicFunction):
 
     def __call__(self) -> ContainerKind | None:
         for part in self.body._world.get_kinematic_structure_entities_of_branch(
-            self.body
+            root=self.body
         ):
             kind = asserted_kind(_name_words(part), ContainerKind)
             if kind is not None:
@@ -351,18 +358,22 @@ class NamedContainerKind(SymbolicFunction):
         return None
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         :param fields: The rendered fragment for each field.
         :return: The noun phrase *"the named container kind of <body>"*.
         """
-        return FunctionVerbalizationTemplates.possessive(cls, *fields.values())
+        return FunctionVerbalizationTemplates.possessive(
+            *fields.values(), function_class=cls
+        )
 
 
 # %% what the rules leave alone
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class IsPartOfARobot(Predicate):
     """
     Whether the body belongs to a robot rather than to the environment.
@@ -382,7 +393,7 @@ class IsPartOfARobot(Predicate):
         robot_roots = {
             robot.root
             for robot in self.body._world.get_semantic_annotations_by_type(
-                AbstractRobot
+                semantic_annotation_type=AbstractRobot
             )
         }
         ancestor = self.body
@@ -393,18 +404,20 @@ class IsPartOfARobot(Predicate):
         return False
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         :param fields: The rendered fragment for each field.
         :return: The clause *"<body> is part of a robot"*.
         """
-        return predicate_clause(cls, Noun(fields["body"]))
+        return predicate_clause(cls, Noun(content=fields["body"]))
 
 
 # %% the geometry a body carries
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HasCollisionGeometry(Predicate):
     """
     Whether the body carries collision geometry of its own.
@@ -422,18 +435,20 @@ class HasCollisionGeometry(Predicate):
         return self.body.has_collision()
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         :param fields: The rendered fragment for each field.
         :return: The clause *"<body> has collision geometry"*.
         """
-        return predicate_clause(cls, Noun(fields["body"]))
+        return predicate_clause(cls, Noun(content=fields["body"]))
 
 
 # %% identities the world already holds
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HasAnotherAnnotation(Predicate):
     """
     Whether something other than one annotation type has been annotated on the body.
@@ -467,18 +482,20 @@ class HasAnotherAnnotation(Predicate):
         )
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         :param fields: The rendered fragment for each field.
         :return: The clause *"<body> has an annotation besides <annotation type>"*, which
             names the annotations it was looked up in no more than the rule does.
         """
         return clause(
-            Noun(fields["body"]),
-            Verb("have"),
-            Noun("annotation"),
+            Noun(content=fields["body"]),
+            Verb(lemma="have"),
+            Noun(content="annotation"),
             Prepositions.BESIDES,
-            Noun(fields["annotation_type"]),
+            Noun(content=fields["annotation_type"]),
         )
 
 
@@ -546,7 +563,7 @@ def doors_of(body: Body, annotations: Sequence[SemanticAnnotation]) -> list[Door
     return _parts_held_by(body, annotations, Door)
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HoldsOpenableParts(Predicate):
     """
     Whether anything opens out of the body, which is what makes it a container.
@@ -569,13 +586,19 @@ class HoldsOpenableParts(Predicate):
         )
 
     @classmethod
-    def _verbalization_fragment_(cls, fields: RenderedFields) -> VerbalizationFragment:
+    def _verbalization_fragment_(
+        cls, *, fields: RenderedFields
+    ) -> VerbalizationFragment:
         """
         :param fields: The rendered fragment for each field.
         :return: The clause *"<body> holds openable parts"*, which names the annotations
             it looked them up in no more than the rule does.
         """
-        return clause(Noun(fields["body"]), Verb("hold"), Noun.bare("openable parts"))
+        return clause(
+            Noun(content=fields["body"]),
+            Verb(lemma="hold"),
+            Noun.bare(head="openable parts"),
+        )
 
 
 # %% graspable parts
@@ -599,10 +622,16 @@ def handles(world: World) -> list[Handle]:
         entity(inference(Handle)(root=grip))
         .where(
             joint.child == mount.parent,
-            HasCollisionGeometry(grip),
-            not_(IsPartOfARobot(grip)),
-            not_(IsNamedAfterFurniture(grip)),
-            not_(HasAnotherAnnotation(grip, Handle, world.semantic_annotations)),
+            HasCollisionGeometry(body=grip),
+            not_(IsPartOfARobot(body=grip)),
+            not_(IsNamedAfterFurniture(body=grip)),
+            not_(
+                HasAnotherAnnotation(
+                    body=grip,
+                    annotation_type=Handle,
+                    annotations=world.semantic_annotations,
+                )
+            ),
         )
         .tolist()
     )
@@ -616,14 +645,15 @@ def drawers_with_a_handle(world: World) -> list[Drawer]:
     :param world: The world to read.
     :return: Every body a slider pulls straight out of a container, opened by a handle.
     """
-    slider = variable(PrismaticConnection, world.connections)
+    slider = variable(ScrewAxisConnection, world.connections)
     mount = variable(FixedConnection, world.connections)
     handle = variable(Handle, world.semantic_annotations)
     return (
         entity(inference(Drawer)(root=slider.child, handle=handle))
         .where(
-            HasCollisionGeometry(slider.child),
-            not_(IsPartOfARobot(slider.child)),
+            slider.behaves_like_a_prismatic_connection,
+            HasCollisionGeometry(body=slider.child),
+            not_(IsPartOfARobot(body=slider.child)),
             mount.parent == slider.child,
             mount.child == handle.root,
         )
@@ -637,14 +667,15 @@ def drawers_without_a_handle(world: World) -> list[Drawer]:
     :return: Every body a slider pulls straight out of a container that offers nothing to
         pull it by.
     """
-    slider = variable(PrismaticConnection, world.connections)
+    slider = variable(ScrewAxisConnection, world.connections)
     mount = variable(FixedConnection, world.connections)
     handle = variable(Handle, world.semantic_annotations)
     return (
         entity(inference(Drawer)(root=slider.child))
         .where(
-            HasCollisionGeometry(slider.child),
-            not_(IsPartOfARobot(slider.child)),
+            slider.behaves_like_a_prismatic_connection,
+            HasCollisionGeometry(body=slider.child),
+            not_(IsPartOfARobot(body=slider.child)),
             not_(
                 exists(
                     mount,
@@ -661,14 +692,15 @@ def doors_with_a_handle(world: World) -> list[Door]:
     :param world: The world to read.
     :return: Every body a hinge swings to uncover an opening, opened by a handle.
     """
-    hinge = variable(RevoluteConnection, world.connections)
+    hinge = variable(ScrewAxisConnection, world.connections)
     mount = variable(FixedConnection, world.connections)
     handle = variable(Handle, world.semantic_annotations)
     return (
         entity(inference(Door)(root=hinge.child, handle=handle))
         .where(
-            HasCollisionGeometry(hinge.child),
-            not_(IsPartOfARobot(hinge.child)),
+            hinge.behaves_like_a_revolute_connection,
+            HasCollisionGeometry(body=hinge.child),
+            not_(IsPartOfARobot(body=hinge.child)),
             mount.parent == hinge.child,
             mount.child == handle.root,
         )
@@ -695,7 +727,7 @@ def doors_without_a_handle(
         calls a mimic - so the part it moves is a leaf of the same front.
     :return: Every such leaf.
     """
-    hinge = variable(RevoluteConnection, world.connections)
+    hinge = variable(ScrewAxisConnection, world.connections)
     follower = variable(ActiveConnection1DOF, world.connections)
     mount = variable(FixedConnection, world.connections)
     handle = variable(Handle, world.semantic_annotations)
@@ -703,8 +735,9 @@ def doors_without_a_handle(
     return (
         entity(inference(Door)(root=hinge.child))
         .where(
-            HasCollisionGeometry(hinge.child),
-            not_(IsPartOfARobot(hinge.child)),
+            hinge.behaves_like_a_revolute_connection,
+            HasCollisionGeometry(body=hinge.child),
+            not_(IsPartOfARobot(body=hinge.child)),
             follower.parent == hinge.child,
             follower.multiplier != independent_joint_multiplier,
             mount.parent == follower.child,
@@ -747,10 +780,10 @@ def _containers_of_kind(world: World, kind: ContainerKind | None) -> list[Cabine
             )
         )
         .where(
-            not_(IsPartOfARobot(container)),
-            HoldsOpenableParts(container, annotations),
-            NamedContainerKind(container) == kind,
-            not_(NamesARecognisedKind(container)),
+            not_(IsPartOfARobot(body=container)),
+            HoldsOpenableParts(body=container, annotations=annotations),
+            NamedContainerKind(body=container) == kind,
+            not_(NamesARecognisedKind(body=container)),
         )
         .tolist()
     )
@@ -805,9 +838,9 @@ def _furniture_named_after(
     return (
         entity(inference(annotation_type)(root=body))
         .where(
-            HasCollisionGeometry(body),
-            not_(IsPartOfARobot(body)),
-            IsNamedAfter(body, annotation_type),
+            HasCollisionGeometry(body=body),
+            not_(IsPartOfARobot(body=body)),
+            IsNamedAfter(body=body, annotation_type=annotation_type),
         )
         .tolist()
     )

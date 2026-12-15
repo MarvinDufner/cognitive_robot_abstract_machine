@@ -51,7 +51,7 @@ class PhysicallySimulatedContactWrench(WrenchSource, InputSynchronizer):
         :raises ContactWrenchUnavailableError: If the simulation does not know the tool.
         """
         world_T_sensor = self.world.compute_forward_kinematics_np(
-            self.world.root, self.sensor.root
+            root=self.world.root, tip=self.sensor.root
         )
         world_P_sensor = world_T_sensor[:3, 3]
         sensor_R_world = world_T_sensor[:3, :3].T
@@ -61,7 +61,9 @@ class PhysicallySimulatedContactWrench(WrenchSource, InputSynchronizer):
         if answer.type != SimulatorCallbackResult.ResultType.SUCCESS_WITHOUT_EXECUTION:
             raise ContactWrenchUnavailableError(tool=self.tool, reason=answer.info)
         world_wrench = Wrench(force=answer.result.force, torque=answer.result.torque)
-        self.sensor.write_wrench(world_wrench.rotated(sensor_R_world))
+        self.sensor.write_wrench(
+            wrench=world_wrench.rotated(target_R_frame=sensor_R_world)
+        )
         return False
 
 
@@ -130,7 +132,9 @@ class ScheduledPushes(WrenchSource, InputSynchronizer):
             np.zeros(3),
         )
         sensor_R_world = self.world.compute_forward_kinematics_np(
-            self.sensor.root, self.world.root
+            root=self.sensor.root, tip=self.world.root
         )[:3, :3]
-        self.sensor.write_wrench(Wrench(force=sensor_R_world @ world_force))
+        self.sensor.write_wrench(
+            wrench=Wrench(force=sensor_R_world @ world_force)
+        )
         return False

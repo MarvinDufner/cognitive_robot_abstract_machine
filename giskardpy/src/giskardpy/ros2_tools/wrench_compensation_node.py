@@ -366,8 +366,8 @@ class WrenchCompensationNode(Node):
             return None
         transform = self.tf_buffer.lookup_transform(gravity_frame, sensor_frame, Time())
         return UnstampedQuaternionToSemDTConverter.convert(
-            transform.transform.rotation
-        ).rotation_matrix.to_np()[:3, :3]
+            data=transform.transform.rotation
+        ).to_coordinate_change().to_np()[:3, :3]
 
     def _on_message(self, message: WrenchStamped) -> None:
         """
@@ -382,7 +382,7 @@ class WrenchCompensationNode(Node):
         if gravity_frame_R_sensor is None:
             return
         residual = self.compensator.load_compensated_residual(
-            WrenchStampedToSemDTConverter.convert(message), gravity_frame_R_sensor
+            WrenchStampedToSemDTConverter.convert(data=message), gravity_frame_R_sensor
         )
 
         with self._lock:

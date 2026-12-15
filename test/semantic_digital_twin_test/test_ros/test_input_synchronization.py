@@ -34,7 +34,10 @@ from semantic_digital_twin.exceptions import (
     ConnectionCannotBeTrackedByTfFrameError,
     UnboundMessageTypeError,
 )
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Vector3
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Vector3Dimensional,
+)
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
@@ -42,14 +45,14 @@ from semantic_digital_twin.world_description.connections import (
     Connection6DoF,
     FixedConnection,
     OmniDrive,
-    RevoluteConnection,
+    ScrewAxisConnection,
 )
 from semantic_digital_twin.world_description.world_entity import Body
 
 # %% mimics and helpers
 
 
-@dataclass
+@dataclass(kw_only=True)
 class UnparameterizedTopicSynchronizer(TopicInputSynchronizer):
     """
     A topic synchronizer that never bound the type of its messages.
@@ -59,7 +62,7 @@ class UnparameterizedTopicSynchronizer(TopicInputSynchronizer):
         pass
 
 
-@dataclass
+@dataclass(kw_only=True)
 class RecordedTransformLookup:
     """
     Answers every lookup with one recorded transform, standing in for tf.
@@ -70,7 +73,7 @@ class RecordedTransformLookup:
     The transform handed back to the caller.
     """
 
-    def lookup_pose(self, target_frame: str, source_frame: str) -> PoseStamped:
+    def lookup_pose(self, *, target_frame: str, source_frame: str) -> PoseStamped:
         return self.parent_T_child
 
 
@@ -105,7 +108,7 @@ def joint_state_message(joint_name: str, position: float) -> JointState:
     return message
 
 
-def odometry_message(pose: HomogeneousTransformationMatrix) -> Odometry:
+def odometry_message(pose: HomogeneousTransformationMatrix3Dimensional) -> Odometry:
     """
     An odometry message that reports the given pose.
     """
@@ -143,10 +146,10 @@ def omni_drive_world() -> World:
     """
     world = World()
     with world.modify_world():
-        root = Body(name=PrefixedName("root"))
-        base = Body(name=PrefixedName("base"))
+        root = Body(name=PrefixedName(name="root"))
+        base = Body(name=PrefixedName(name="base"))
         world.add_connection(
-            OmniDrive.create_with_dofs(world=world, parent=root, child=base)
+            connection=OmniDrive.create_with_dofs(world=world, parent=root, child=base)
         )
     return world
 
@@ -161,17 +164,27 @@ def world_with_two_connections() -> tuple[
     """
     world = World()
     with world.modify_world():
-        root = Body(name=PrefixedName("root"))
-        part_body = Body(name=PrefixedName("part_body"))
-        other_body = Body(name=PrefixedName("other_body"))
-        part_connection = RevoluteConnection.create_with_dofs(
-            world=world, parent=root, child=part_body, axis=Vector3.Z()
+        root = Body(name=PrefixedName(name="root"))
+        part_body = Body(name=PrefixedName(name="part_body"))
+        other_body = Body(name=PrefixedName(name="other_body"))
+        part_connection = ScrewAxisConnection.create_with_dofs(
+            screw_axis=ScrewAxisConnection.create_revolute_screw_axis(
+                axis=Vector3Dimensional.Z()
+            ),
+            world=world,
+            parent=root,
+            child=part_body,
         )
-        other_connection = RevoluteConnection.create_with_dofs(
-            world=world, parent=root, child=other_body, axis=Vector3.Z()
+        other_connection = ScrewAxisConnection.create_with_dofs(
+            screw_axis=ScrewAxisConnection.create_revolute_screw_axis(
+                axis=Vector3Dimensional.Z()
+            ),
+            world=world,
+            parent=root,
+            child=other_body,
         )
-        world.add_connection(part_connection)
-        world.add_connection(other_connection)
+        world.add_connection(connection=part_connection)
+        world.add_connection(connection=other_connection)
     return world, part_connection, other_connection
 
 
@@ -206,9 +219,48 @@ def tracked_connection(world_with_two_bodies):
     """
     world, parent, child = world_with_two_bodies
     with world.modify_world():
-        connection = Connection6DoF.create_with_dofs(world, parent, child)
-        world.add_connection(connection)
+        connection = Connection6DoF.create_with_dofs(
+            world=world, parent=parent, child=child
+        )
+        world.add_connection(connection=connection)
     return world, connection
+
+
+@pytest.fixture()
+def world_with_mimic_joint() -> tuple[
+    World, ActiveConnection1DOF, ActiveConnection1DOF
+]:
+    """
+    A world whose root drives a joint and a mimic joint that moves twice as far, shifted
+    by 0.1, both driven by the degree of freedom of the first.
+    """
+    world = World()
+    with world.modify_world():
+        root = Body(name=PrefixedName(name="root"))
+        driving_body = Body(name=PrefixedName(name="driving_body"))
+        mimicking_body = Body(name=PrefixedName(name="mimicking_body"))
+        driving_connection = ScrewAxisConnection.create_with_dofs(
+            screw_axis=ScrewAxisConnection.create_revolute_screw_axis(
+                axis=Vector3Dimensional.Z()
+            ),
+            world=world,
+            parent=root,
+            child=driving_body,
+        )
+        mimic_connection = ScrewAxisConnection(
+            screw_axis=ScrewAxisConnection.create_revolute_screw_axis(
+                axis=Vector3Dimensional.Z()
+            ),
+            name=PrefixedName(name="mimic_connection"),
+            parent=root,
+            child=mimicking_body,
+            multiplier=2.0,
+            offset=0.1,
+            raw_dof=driving_connection.raw_dof,
+        )
+        world.add_connection(connection=driving_connection)
+        world.add_connection(connection=mimic_connection)
+    return world, driving_connection, mimic_connection
 
 
 # %% message type resolution
@@ -286,6 +338,23 @@ def test_latest_joint_state_synchronizer_rewrites_its_message_every_cycle(
     mini_world.state[connection.raw_dof.id].position = 1.0
     assert synchronizer.apply() is True
     assert mini_world.state[connection.raw_dof.id].position == 0.42
+
+
+def test_a_mimic_joint_reported_with_its_driving_joint_leaves_it_where_reported(
+    rclpy_node, world_with_mimic_joint
+):
+    world, driving_connection, mimic_connection = world_with_mimic_joint
+    synchronizer = PendingJointStateSynchronizer(
+        world=world, node=rclpy_node, topic_name="joint_states"
+    )
+    message = JointState()
+    message.name = [driving_connection.name.name, mimic_connection.name.name]
+    message.position = [0.2, 0.5]
+    synchronizer.latest_message = message
+
+    assert synchronizer.apply() is True
+    assert driving_connection.position == pytest.approx(0.2)
+    assert mimic_connection.position == pytest.approx(0.5)
 
 
 def test_synchronizer_writes_nothing_without_a_message(rclpy_node, mini_world: World):
@@ -381,7 +450,7 @@ def test_an_input_that_already_rewrites_hands_out_itself(
         world=omni_drive_world,
         node=rclpy_node,
         topic_name="odom",
-        connection=omni_drive_world.get_connection_by_name("root_T_base"),
+        connection=omni_drive_world.get_connection_by_name(name="root_T_base"),
     )
 
     assert source.rewriting_every_cycle() is source
@@ -417,7 +486,7 @@ def test_closing_the_source_of_a_base_destroys_its_subscription(
         world=omni_drive_world,
         node=rclpy_node,
         topic_name="odom",
-        connection=omni_drive_world.get_connection_by_name("root_T_base"),
+        connection=omni_drive_world.get_connection_by_name(name="root_T_base"),
     )
     subscription = source.subscription
 
@@ -555,7 +624,7 @@ def test_a_reader_of_another_message_type_does_not_join_the_subscription(
             world=omni_drive_world,
             node=rclpy_node,
             topic_name="shared_name",
-            connection=omni_drive_world.get_connection_by_name("root_T_base"),
+            connection=omni_drive_world.get_connection_by_name(name="root_T_base"),
         )
 
     assert joint_state_reader.subscription.callback.receivers == [
@@ -586,8 +655,10 @@ def test_a_reader_leaves_a_subscription_it_did_not_create_alone(
 def test_the_source_of_a_base_writes_the_reported_pose_into_the_drive(
     rclpy_node, omni_drive_world: World
 ):
-    connection = omni_drive_world.get_connection_by_name("root_T_base")
-    expected_pose = HomogeneousTransformationMatrix.from_xyz_rpy(x=0.5, yaw=-0.25)
+    connection = omni_drive_world.get_connection_by_name(name="root_T_base")
+    expected_pose = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+        x=0.5, yaw=-0.25
+    )
     source = SubscribedBasePoseSource(
         world=omni_drive_world,
         node=rclpy_node,
@@ -607,8 +678,8 @@ def test_the_source_of_a_base_writes_the_reported_pose_into_the_drive(
 def test_odometry_synchronizer_writes_the_pose_into_the_drive(
     rclpy_node, omni_drive_world: World
 ):
-    connection = omni_drive_world.get_connection_by_name("root_T_base")
-    expected_pose = HomogeneousTransformationMatrix.from_xyz_rpy(
+    connection = omni_drive_world.get_connection_by_name(name="root_T_base")
+    expected_pose = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
         x=1.5, y=-2.5, yaw=0.75
     )
     synchronizer = OdometrySynchronizer(
@@ -643,14 +714,16 @@ def test_apply_writes_the_looked_up_transform_into_the_connection(
     synchronizer.tf_wrapper = RecordedTransformLookup(
         parent_T_child=make_pose_stamped(1.0, -2.0, 0.5)
     )
-    synchronizer.track(connection, tf_parent_frame="map", tf_child_frame="odom")
+    synchronizer.track(
+        connection=connection, tf_parent_frame="map", tf_child_frame="odom"
+    )
 
     wrote_something = synchronizer.apply()
 
     assert wrote_something
     assert_allclose(
         connection.origin,
-        HomogeneousTransformationMatrix.from_xyz_rpy(
+        HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             x=1.0, y=-2.0, z=0.5, reference_frame=connection.parent
         ),
         atol=1e-9,
@@ -679,11 +752,13 @@ def test_tracking_a_connection_twice_is_rejected(rclpy_node, tracked_connection)
     """
     world, connection = tracked_connection
     synchronizer = TfFrameSynchronizer(world=world, node=rclpy_node)
-    synchronizer.track(connection, tf_parent_frame="map", tf_child_frame="odom")
+    synchronizer.track(
+        connection=connection, tf_parent_frame="map", tf_child_frame="odom"
+    )
 
     with pytest.raises(AlreadyTrackedByTfFrameError):
         synchronizer.track(
-            connection, tf_parent_frame="map", tf_child_frame="base_link"
+            connection=connection, tf_parent_frame="map", tf_child_frame="base_link"
         )
 
 
@@ -696,11 +771,13 @@ def test_tracking_a_connection_without_six_degrees_of_freedom_is_rejected(
     world, parent, child = world_with_two_bodies
     with world.modify_world():
         connection = FixedConnection(parent=parent, child=child)
-        world.add_connection(connection)
+        world.add_connection(connection=connection)
     synchronizer = TfFrameSynchronizer(world=world, node=rclpy_node)
 
     with pytest.raises(ConnectionCannotBeTrackedByTfFrameError):
-        synchronizer.track(connection, tf_parent_frame="map", tf_child_frame="odom")
+        synchronizer.track(
+            connection=connection, tf_parent_frame="map", tf_child_frame="odom"
+        )
 
 
 # %% writing a wrench into a sensor
@@ -723,7 +800,9 @@ def wrench_synchronizer(rclpy_node: Node, hsr_world_copy: World) -> WrenchSynchr
     """
     :return: A synchronizer writing into the force/torque sensor of the HSR.
     """
-    sensor = hsr_world_copy.get_semantic_annotations_by_type(ForceTorqueSensor)[0]
+    sensor = hsr_world_copy.get_semantic_annotations_by_type(
+        semantic_annotation_type=ForceTorqueSensor
+    )[0]
     return WrenchSynchronizer(
         world=hsr_world_copy,
         node=rclpy_node,
@@ -738,7 +817,7 @@ def unmounted_wrench_synchronizer(rclpy_node: Node) -> WrenchSynchronizer:
     :return: A synchronizer writing into a sensor that belongs to no robot.
     """
     sensor = SensorWithoutHardware(
-        name=PrefixedName("unmounted", prefix="test"), root=None
+        name=PrefixedName(name="unmounted", prefix="test"), root=None
     )
     return WrenchSynchronizer(
         world=World(), node=rclpy_node, topic_name="wrench", sensor=sensor
@@ -753,7 +832,9 @@ def feed(synchronizer: WrenchSynchronizer, *forces: float) -> None:
     :param forces: The force along z of each reading, in the order they arrive.
     """
     for force in forces:
-        synchronizer.buffer_message(wrench_message([0.0, 0.0, force], [0.0, 0.0, 0.0]))
+        synchronizer.buffer_message(
+            message=wrench_message([0.0, 0.0, force], [0.0, 0.0, 0.0])
+        )
         synchronizer.apply()
 
 

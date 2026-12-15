@@ -24,7 +24,7 @@ from giskardpy.motion_statechart.tasks.response_tasks import (
     MotionResponse,
     MotionResponseMeasurement,
 )
-from krrood_spatial_math.spatial_types import Vector3
+from krrood_spatial_math.spatial_types import Vector3Dimensional
 from semantic_digital_twin.world_description.world_entity import Body
 
 from .test_contact_force_window import touch_surface
@@ -158,13 +158,13 @@ def test_measuring_the_motion_response_ends_with_a_response(
     measurement = MotionResponseMeasurement(
         root_link=world.root,
         tip_link=hsr_tool_frame,
-        direction=Vector3(z=1.0, reference_frame=world.root),
+        direction=Vector3Dimensional(z=1.0, reference_frame=world.root),
         duration=timedelta(seconds=3),
     )
     surface = touch_surface(
         hsr_tool_frame,
         depth_below_hand=1.0,
-        beside=[measurement, EndMotion.when_true(measurement)],
+        beside=[measurement, EndMotion.when_true(node=measurement)],
         window=None,
     )
 
@@ -182,13 +182,13 @@ def test_a_direction_given_in_the_hands_frame_measures_the_same_surface(
     pointing up in the world, measures the surface's stiffness as the world's up does.
     """
     world = hsr_tool_frame._world
-    hand_R_world = world.compute_forward_kinematics_np(hsr_tool_frame, world.root)[
+    hand_R_world = world.compute_forward_kinematics_np(root=hsr_tool_frame, tip=world.root)[
         :3, :3
     ]
     measurement = ContactResponseMeasurement(
         root_link=world.root,
         tip_link=hsr_tool_frame,
-        direction=Vector3(
+        direction=Vector3Dimensional(
             *(hand_R_world @ np.array([0.0, 0.0, 3.0])),
             reference_frame=hsr_tool_frame,
         ),
@@ -197,7 +197,7 @@ def test_a_direction_given_in_the_hands_frame_measures_the_same_surface(
     surface = touch_surface(
         hsr_tool_frame,
         depth_below_hand=-0.01,
-        beside=[measurement, EndMotion.when_true(measurement)],
+        beside=[measurement, EndMotion.when_true(node=measurement)],
         window=None,
     )
 
@@ -216,13 +216,13 @@ def test_a_tool_out_of_contact_is_reported(hsr_tool_frame: Body) -> None:
     measurement = ContactResponseMeasurement(
         root_link=world.root,
         tip_link=hsr_tool_frame,
-        direction=Vector3(z=1.0, reference_frame=world.root),
+        direction=Vector3Dimensional(z=1.0, reference_frame=world.root),
         duration=timedelta(seconds=2),
     )
     surface = touch_surface(
         hsr_tool_frame,
         depth_below_hand=1.0,
-        beside=[measurement, EndMotion.when_true(measurement)],
+        beside=[measurement, EndMotion.when_true(node=measurement)],
         window=None,
     )
 
@@ -238,14 +238,14 @@ def test_a_direction_of_no_length_is_rejected(hsr_tool_frame: Body) -> None:
     measurement = MotionResponseMeasurement(
         root_link=world.root,
         tip_link=hsr_tool_frame,
-        direction=Vector3(reference_frame=world.root),
+        direction=Vector3Dimensional(reference_frame=world.root),
     )
 
     with pytest.raises(ZeroDirectionError):
         touch_surface(
             hsr_tool_frame,
             depth_below_hand=1.0,
-            beside=[measurement, EndMotion.when_true(measurement)],
+            beside=[measurement, EndMotion.when_true(node=measurement)],
             window=None,
         )
 
@@ -259,12 +259,12 @@ def test_a_reset_measurement_forgets_what_it_recorded(hsr_tool_frame: Body) -> N
     measurement = ContactResponseMeasurement(
         root_link=world.root,
         tip_link=hsr_tool_frame,
-        direction=Vector3(z=1.0, reference_frame=world.root),
+        direction=Vector3Dimensional(z=1.0, reference_frame=world.root),
     )
     surface = touch_surface(
         hsr_tool_frame,
         depth_below_hand=-0.01,
-        beside=[measurement, EndMotion.when_true(measurement)],
+        beside=[measurement, EndMotion.when_true(node=measurement)],
         window=None,
     )
     surface.touch(seconds=0.5)
@@ -292,18 +292,18 @@ def test_measuring_the_contact_response_finds_the_surface_and_the_sensor(
     measurement = ContactResponseMeasurement(
         root_link=world.root,
         tip_link=hsr_tool_frame,
-        direction=Vector3(z=1.0, reference_frame=world.root),
+        direction=Vector3Dimensional(z=1.0, reference_frame=world.root),
         duration=timedelta(seconds=4),
     )
     surface = touch_surface(
         hsr_tool_frame,
         depth_below_hand=-0.01,
-        beside=[measurement, EndMotion.when_true(measurement)],
+        beside=[measurement, EndMotion.when_true(node=measurement)],
         window=None,
     )
     surface.sensor_delay_ticks = sensor_delay_ticks
     control_time_step = surface.executor.context.require_extension(
-        MotionControlContext
+        extension_type=MotionControlContext
     ).qp_controller_config.control_time_step
 
     surface.touch(seconds=5.0)

@@ -11,7 +11,7 @@ from typing_extensions import TYPE_CHECKING
 from krrood.exceptions import DataclassException
 
 if TYPE_CHECKING:
-    from krrood_spatial_math.spatial_types import Pose
+    from krrood_spatial_math.spatial_types import Pose3Dimensional
 
 # %% where the arm reaches
 
@@ -22,7 +22,7 @@ class TableOutOfReachError(DataclassException):
     Raised when the arm reaches no part of the table from where the base stands.
     """
 
-    standing: Pose
+    standing: Pose3Dimensional
     """
     Where the base stands.
     """

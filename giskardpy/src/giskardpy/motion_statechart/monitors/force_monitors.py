@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 
 from cramph.node import SucceedsOnObservingTrue
 
@@ -59,8 +59,8 @@ class ContactForceReached(SucceedsOnObservingTrue, MotionStatechartNode):
     How many of the most recent readings in a row were above :attr:`contact_threshold`.
     """
 
-    _observation: ObservationStateValues = field(
-        init=False, default=ObservationStateValues.UNKNOWN, repr=False
+    _observation: ObservationStateValue = field(
+        init=False, default=ObservationStateValue.UNKNOWN, repr=False
     )
     """
     What the last reading was observed as, held while no new one arrives.
@@ -82,7 +82,7 @@ class ContactForceReached(SucceedsOnObservingTrue, MotionStatechartNode):
         self._sensor = ForceTorqueSensor.measuring_sensor(self.tip_link)
         return MotionNodeArtifacts()
 
-    def on_tick(self) -> ObservationStateValues | None:
+    def on_tick(self) -> ObservationStateValue | None:
         """
         Observe the latest reading; a tick without a new reading keeps the last
         observation.
@@ -90,21 +90,21 @@ class ContactForceReached(SucceedsOnObservingTrue, MotionStatechartNode):
         if self._sensor.readings_received == self._readings_counted:
             return self._observation
         self._readings_counted = self._sensor.readings_received
-        self._observation = self._observe(self._sensor.measured_wrench.force)
+        self._observation = self._observe(force=self._sensor.measured_wrench.force)
         return self._observation
 
-    def _observe(self, force: np.ndarray) -> ObservationStateValues:
+    def _observe(self, *, force: np.ndarray) -> ObservationStateValue:
         """
         :param force: The force of the reading just taken.
         :return: What it amounts to, judged by its magnitude alone.
         """
         if np.linalg.norm(force) <= self.contact_threshold:
             self._readings_above_threshold = 0
-            return ObservationStateValues.FALSE
+            return ObservationStateValue.FALSE
         self._readings_above_threshold += 1
         if self._readings_above_threshold >= self.confirming_readings:
-            return ObservationStateValues.TRUE
-        return ObservationStateValues.FALSE
+            return ObservationStateValue.TRUE
+        return ObservationStateValue.FALSE
 
     def on_reset(self) -> None:
         """
@@ -112,5 +112,5 @@ class ContactForceReached(SucceedsOnObservingTrue, MotionStatechartNode):
         :meth:`~cramph.node.StatechartNode.on_reset`.
         """
         self._readings_above_threshold = 0
-        self._observation = ObservationStateValues.UNKNOWN
+        self._observation = ObservationStateValue.UNKNOWN
         self._readings_counted = self._sensor.readings_received

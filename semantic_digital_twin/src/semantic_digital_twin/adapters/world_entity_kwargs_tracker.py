@@ -1,3 +1,7 @@
+"""
+The world entities deserialized from one JSON document, tracked by their identifier.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -8,7 +12,9 @@ from typing_extensions import Any, TYPE_CHECKING, Self
 from krrood.adapters.deserialized_object_tracker import DeserializedObjectTracker
 from krrood.adapters.json_serializer import from_json
 from krrood.adapters.object_reference import ObjectReference
-from krrood_spatial_math.cartesian_frame_3d import CartesianFrame3DResolver
+from krrood_spatial_math.cartesian_frame_3_dimensional import (
+    CartesianFrame3DimensionalResolver,
+)
 from semantic_digital_twin.exceptions import (
     MissingWorldError,
     WorldEntityWithIDNotInKwargs,
@@ -20,27 +26,27 @@ if TYPE_CHECKING:
     from semantic_digital_twin.world_description.world_entity import WorldEntityWithID
 
 
-@dataclass
+@dataclass(kw_only=True)
 class WorldEntityReference(ObjectReference):
     """
     How a serialized object points at a world entity.
     """
 
-    def resolve(self, data: dict[str, Any], **kwargs) -> WorldEntityWithID:
+    def resolve(self, *, data: dict[str, Any], **kwargs) -> WorldEntityWithID:
         """
         :raises WorldEntityWithIDNotInKwargs: If nothing known carries that id.
         """
-        tracker = WorldEntityWithIDKwargsTracker.from_kwargs(kwargs)
+        tracker = WorldEntityWithIDKwargsTracker.from_kwargs(from_json_kwargs=kwargs)
         return tracker.get(
-            from_json(data[self.id_key]), name=from_json(data.get(self.name_key))
+            key=from_json(data[self.id_key]), name=from_json(data.get(self.name_key))
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class WorldEntityWithIDKwargsTracker(
     # A string, because world_entity imports this module and cannot be imported back.
     DeserializedObjectTracker[UUID, "WorldEntityWithID"],
-    CartesianFrame3DResolver,
+    CartesianFrame3DimensionalResolver,
 ):
     """
     The world entities deserialized from one JSON document, by their id.
@@ -55,7 +61,7 @@ class WorldEntityWithIDKwargsTracker(
     """
 
     @classmethod
-    def from_world(cls, world: World) -> Self:
+    def from_world(cls, *, world: World) -> Self:
         """
         Create a new tracker from a world.
 
@@ -68,13 +74,18 @@ class WorldEntityWithIDKwargsTracker(
         tracker._world = world
         return tracker
 
-    def _has_untracked(self, key: UUID) -> bool:
+    def _has_untracked(self, *, key: UUID) -> bool:
+        """
+        Like :meth:`~krrood.adapters.deserialized_object_tracker.DeserializedObjectTrack
+        er._has_untracked`, but true for every entity of :attr:`_world` with the id
+        ``key``.
+        """
         if self._world is None:
             return False
-        return self._world.find_world_entity_with_id(key) is not None
+        return self._world.find_world_entity_with_id(entity_id=key) is not None
 
     def _get_untracked(
-        self, key: UUID, name: PrefixedName | None = None
+        self, *, key: UUID, name: PrefixedName | None = None
     ) -> WorldEntityWithID:
         """
         :raises MissingWorldError: If the tracker has no world to look the entity up in.
@@ -82,7 +93,7 @@ class WorldEntityWithIDKwargsTracker(
         """
         if self._world is None:
             raise MissingWorldError()
-        entity = self._world.find_world_entity_with_id(key)
+        entity = self._world.find_world_entity_with_id(entity_id=key)
         if entity is None:
             raise WorldEntityWithIDNotInKwargs(key=key, world_entity_name=name)
         return entity

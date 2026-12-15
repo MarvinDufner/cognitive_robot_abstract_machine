@@ -112,9 +112,9 @@ def test_the_sponge_hangs_off_the_wiping_hand(kind: WipingDemonstrationKind) -> 
     demonstration = kind.build()
     world = demonstration.build_simulated_world()
 
-    sponge = world.get_body_by_name(demonstration.sponge_name)
+    sponge = world.get_body_by_name(name=demonstration.sponge_name)
 
-    assert len(world.get_semantic_annotations_by_type(Sponge)) == 1
+    assert len(world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge)) == 1
     assert sponge.parent_connection.parent is (
         demonstration.wiping_arm(world).end_effector.tool_frame
     )
@@ -130,7 +130,7 @@ def test_the_sponge_is_measured_by_the_sensor_of_the_hand_that_holds_it(
     world = demonstration.build_simulated_world()
 
     sensor = ForceTorqueSensor.measuring_sensor(
-        world.get_body_by_name(demonstration.sponge_name)
+        world.get_body_by_name(name=demonstration.sponge_name)
     )
 
     assert sensor in demonstration.wiping_arm(world).sensors
@@ -149,7 +149,7 @@ def test_position_control_holds_the_sponge_face_on_the_surface_the_plan_believes
     demonstration = kind.build(contact_control=ContactControl.POSITION)
     world = demonstration.build_simulated_world()
     patch = demonstration.first_patch(world)
-    sponge = world.get_semantic_annotations_by_type(Sponge)[0]
+    sponge = world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge)[0]
 
     wipe = demonstration.build_wipe(world, patch)
 
@@ -226,7 +226,7 @@ def test_a_wipe_given_an_abort_force_is_cancelled_above_it(
     assert isinstance(guarded.monitored_node, WipingAction)
     assert isinstance(guarded.monitor, ContactForceReached)
     assert guarded.monitor.threshold == abort_force
-    assert guarded.monitor.tip_link is world.get_body_by_name(demonstration.sponge_name)
+    assert guarded.monitor.tip_link is world.get_body_by_name(name=demonstration.sponge_name)
     assert isinstance(guarded.exception, ContactForceExceeded)
 
 
@@ -278,7 +278,7 @@ def test_a_wipe_sinking_below_its_path_retreats_inside_the_force_abort(
     )
     world = demonstration.build_simulated_world()
     patch = demonstration.first_patch(world)
-    sponge = world.get_semantic_annotations_by_type(Sponge)[0]
+    sponge = world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge)[0]
 
     guarded = demonstration.build_wipe(world, patch)
 
@@ -371,13 +371,13 @@ def test_the_wipe_presses_into_the_surface_and_travels_across_it(
     world = demonstration.build_simulated_world()
     surface_height = demonstration.surface_height(world)
     start = world.compute_forward_kinematics_np(
-        world.root, world.get_body_by_name(demonstration.sponge_name)
+        root=world.root, tip=world.get_body_by_name(name=demonstration.sponge_name)
     )[:3, 3].copy()
 
     world = demonstration.run()
 
     end = world.compute_forward_kinematics_np(
-        world.root, world.get_body_by_name(demonstration.sponge_name)
+        root=world.root, tip=world.get_body_by_name(name=demonstration.sponge_name)
     )[:3, 3]
     assert np.linalg.norm(end[:2] - start[:2]) > least_travel
     # The face touches, so the sponge's centre rests half its thickness above.

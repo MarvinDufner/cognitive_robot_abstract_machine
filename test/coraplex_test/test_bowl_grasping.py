@@ -1,4 +1,8 @@
-from pathlib import Path
+"""
+Tests of grasping a bowl by its rim, closing the fingers on the bowl's wall.
+"""
+
+from __future__ import annotations
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,21 +18,17 @@ from semantic_digital_twin.adapters.mesh import STLParser
 from semantic_digital_twin.part_finding.locating import LocatedFacesFinder
 from semantic_digital_twin.part_finding.splitting import PartSplitter
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Bowl, Rim
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 
 from ..conftest import SAMPLING_SEED
 from ..plan_running import context_of, robot_extensions
 
 # %% fixtures
 
-BOWL_MESH = str(
-    Path(__file__).resolve().parents[2]
-    / "coraplex"
-    / "resources"
-    / "objects"
-    / "bowl.stl"
-)
+BOWL_MESH = "package://iai_objects/objects/bowl.stl"
 """
 The bowl the demos transport, an irregular scan rather than a turned shape.
 """
@@ -54,15 +54,15 @@ def split_off_rim(bowl: Bowl, rim_depth: float = 0.02) -> Rim:
     rim_centers = centers[centers[:, 2] > mesh.bounds[1][2] - rim_depth]
     return PartSplitter(
         part_type=Rim, finder=LocatedFacesFinder(face_centers=rim_centers)
-    ).split(bowl)
+    ).split(whole=bowl)
 
 
 @pytest.fixture
 def bowl() -> Bowl:
-    world = STLParser(BOWL_MESH).create_world()
-    annotation = Bowl(root=world.get_body_by_name("bowl.stl"))
+    world = STLParser(file_path=BOWL_MESH).create_world()
+    annotation = Bowl(root=world.get_body_by_name(name="bowl.stl"))
     with world.modify_world():
-        world.add_semantic_annotation(annotation)
+        world.add_semantic_annotation(semantic_annotation=annotation)
     return annotation
 
 
@@ -135,17 +135,17 @@ def pr2_and_bowl(simple_pr2_context):
     A PR2 in a world with the demos' bowl standing on the counter.
     """
     world, robot, _ = simple_pr2_context
-    bowl_world = STLParser(BOWL_MESH).create_world()
+    bowl_world = STLParser(file_path=BOWL_MESH).create_world()
     with world.modify_world():
         world.merge_world_at_pose(
-            bowl_world,
-            HomogeneousTransformationMatrix.from_xyz_rpy(
+            other=bowl_world,
+            pose=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                 2.4, 2.2, 1, reference_frame=world.root
             ),
         )
-    annotation = Bowl(root=world.get_body_by_name("bowl.stl"))
+    annotation = Bowl(root=world.get_body_by_name(name="bowl.stl"))
     with world.modify_world():
-        world.add_semantic_annotations([annotation])
+        world.add_semantic_annotations(semantic_annotations=[annotation])
     return world, robot, annotation
 
 
@@ -159,16 +159,22 @@ def test_transporting_a_bowl_grasps_it_at_its_rim(pr2_and_bowl):
     """
     world, robot, bowl = pr2_and_bowl
     transport = TransportAction.from_graspable_by_closest_grasps(
-        bowl,
-        Pose.from_xyz_rpy(5.0, 3.3, 0.75, reference_frame=world.root),
-        robot.left_arm,
-        context_of(robot_extensions(robot)),
+        graspable=bowl,
+        goal_pose=Pose3Dimensional.from_xyz_rpy(
+            5.0, 3.3, 0.75, reference_frame=world.root
+        ),
+        arm=robot.left_arm,
+        context=context_of(robot_extensions(robot)),
     )
 
     Sequence(nodes=[transport])
 
     first_pick_up = next(
-        iter(EntityQueryLanguageGenerativeBackend().evaluate(transport.pick_up))
+        iter(
+            EntityQueryLanguageGenerativeBackend().evaluate(
+                expression=transport.pick_up
+            )
+        )
     )
-    grasp_position = first_pick_up.pick_up.grasp.grasp_pose.to_np()[:3, 3]
+    grasp_position = first_pick_up.pick_up.grasp_candidate.grasp_pose.to_np()[:3, 3]
     assert distances_to_surface(bowl, grasp_position[None, :])[0] < GRIPPABLE_DISTANCE

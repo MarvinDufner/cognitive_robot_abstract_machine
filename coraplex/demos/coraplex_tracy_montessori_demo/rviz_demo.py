@@ -28,7 +28,7 @@ from semantic_digital_twin.adapters.ros.visualization.viz_marker import (
 from semantic_digital_twin.robots.tracy import Tracy
 
 
-@dataclass
+@dataclass(kw_only=True)
 class RvizRunner(DemoRunner):
     """
     Draws the scene in RViz and carries the sorting plan out kinematically.
@@ -41,7 +41,7 @@ class RvizRunner(DemoRunner):
 
     def run(self) -> None:
         world = self.scene.build_world()
-        [tracy] = world.get_semantic_annotations_by_type(Tracy)
+        [tracy] = world.get_semantic_annotations_by_type(semantic_annotation_type=Tracy)
 
         rclpy.init()
         node = rclpy.create_node(self.node_name)
@@ -50,10 +50,16 @@ class RvizRunner(DemoRunner):
         world.notify_state_change()
 
         executor = KinematicallySimulatedPlanExecutor(
-            StatechartContext.with_extensions(world, [RobotAccess(tracy)]),
+            context=StatechartContext.with_extensions(
+                world=world, extensions=[RobotAccess(robot=tracy)]
+            ),
             ros_node=node,
         )
-        executor.compile(ShapeSortingPlan(scene=self.scene).build(executor.context))
+        executor.compile(
+            statechart=ShapeSortingPlan(scene=self.scene).build(
+                context=executor.context
+            )
+        )
         executor.execute()
         executor.close()
 

@@ -13,16 +13,34 @@ from cramph.node import StatechartNode
 from giskardpy import motion_statechart
 from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart import ros2_nodes
-from giskardpy.motion_statechart.goals.base_pose_goals import (
+from giskardpy.motion_statechart.tasks.drive_tasks import (
     DifferentialDriveBaseGoal,
     HolonomicBaseGoal,
+    BaseHeading,
+    BaseOrientation,
+    BasePosition,
+    BaseTurnTowardsGoalPosition,
+    DrivenBaseTask,
 )
-from giskardpy.motion_statechart.goals.cartesian_goals import CartesianPoseStraight
-from giskardpy.motion_statechart.goals.collision_avoidance import (
-    ExternalCollisionAvoidance,
+from giskardpy.motion_statechart.tasks.cartesian_tasks import (
+    CartesianPoseStraight,
+    CartesianOrientation,
+    CartesianPose,
+    CartesianPosition,
+    CartesianPositionStraight,
+    CartesianPositionTrajectory,
+    DistanceAlongAxis,
+    HoldOrientation,
+    HoldPose,
+    RigidCoupling,
+)
+from giskardpy.motion_statechart.monitors.collision_monitors import (
     ExternalCollisionDistanceMonitor,
-    SelfCollisionAvoidance,
     SelfCollisionDistanceMonitor,
+)
+from giskardpy.motion_statechart.tasks.collision_avoidance import (
+    ExternalCollisionAvoidance,
+    SelfCollisionAvoidance,
     SetInitialTemporaryCollisionRules,
     UpdateTemporaryCollisionRules,
     _CancelBecauseCollisionViolated,
@@ -32,14 +50,14 @@ from giskardpy.motion_statechart.goals.collision_avoidance import (
     _ExternalCollisionAvoidanceTask,
     _SelfCollisionAvoidanceTask,
 )
-from giskardpy.motion_statechart.goals.gripper import (
+from giskardpy.motion_statechart.tasks.gripper import (
     MoveFingersToJointState,
     MoveGripper,
 )
-from giskardpy.motion_statechart.goals.grasped_mechanism import (
+from giskardpy.motion_statechart.tasks.grasped_mechanism import (
     ArticulateGraspedMechanism,
 )
-from giskardpy.motion_statechart.goals.cylinder_insertion import (
+from giskardpy.motion_statechart.tasks.cylinder_insertion import (
     InsertCylinder,
     StayOnLineTask,
 )
@@ -91,27 +109,14 @@ from giskardpy.motion_statechart.tasks.response_tasks import (
     ContactResponseMeasurement,
     MotionResponseMeasurement,
 )
-from giskardpy.motion_statechart.tasks.align_planes import AlignPlanes
+from giskardpy.motion_statechart.tasks.align_planes import (
+    AlignPlanes,
+    KeepHeldBodyUpright,
+)
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
-    CartesianOrientation,
-    CartesianPose,
-    CartesianPosition,
-    CartesianPositionStraight,
-    CartesianPositionTrajectory,
     CartesianPositionVelocityLimit,
     CartesianRotationVelocityLimit,
     CartesianVelocityLimit,
-    DistanceAlongAxis,
-    HoldOrientation,
-    HoldPose,
-    RigidCoupling,
-)
-from giskardpy.motion_statechart.tasks.drive_tasks import (
-    BaseHeading,
-    BaseOrientation,
-    BasePosition,
-    BaseTurnTowardsGoalPosition,
-    DrivenBaseTask,
 )
 from giskardpy.motion_statechart.tasks.feature_functions import (
     AlignPerpendicular,
@@ -141,12 +146,12 @@ from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.robots.robot_parts import AbstractRobot, EndEffector
 from krrood_spatial_math.spatial_types import (
-    HomogeneousTransformationMatrix,
-    Point3,
+    HomogeneousTransformationMatrix3Dimensional,
+    Point3Dimensional,
     RotationMatrix,
-    Vector3,
+    Vector3Dimensional,
 )
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     ActiveConnection1DOF,
@@ -161,6 +166,7 @@ from ...statechart_json_round_trip import (
     WorldFixture,
     concrete_node_types,
 )
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 
 # %% what the nodes of the cases refer to
 
@@ -173,42 +179,44 @@ def _tip(world: World) -> Body:
     """
     :return: The tool frame of the right arm of the PR2.
     """
-    return world.get_kinematic_structure_entity_by_name("r_gripper_tool_frame")
+    return world.get_kinematic_structure_entity_by_name(name="r_gripper_tool_frame")
 
 
 def _connection(world: World) -> ActiveConnection1DOF:
     """
     :return: The torso joint of the PR2.
     """
-    return world.get_connection_by_name("torso_lift_joint")
+    return world.get_connection_by_name(name="torso_lift_joint")
 
 
 def _robot(world: World) -> AbstractRobot:
-    return world.get_semantic_annotations_by_type(AbstractRobot)[0]
+    return world.get_semantic_annotations_by_type(
+        semantic_annotation_type=AbstractRobot
+    )[0]
 
 
-def _point(world: World) -> Point3:
-    return Point3(0.1, 0.2, 0.3, reference_frame=_root(world))
+def _point(world: World) -> Point3Dimensional:
+    return Point3Dimensional(0.1, 0.2, 0.3, reference_frame=_root(world))
 
 
-def _tip_point(world: World) -> Point3:
-    return Point3(0.0, 0.0, 0.1, reference_frame=_tip(world))
+def _tip_point(world: World) -> Point3Dimensional:
+    return Point3Dimensional(0.0, 0.0, 0.1, reference_frame=_tip(world))
 
 
-def _root_axis(world: World) -> Vector3:
-    return Vector3.Z(reference_frame=_root(world))
+def _root_axis(world: World) -> Vector3Dimensional:
+    return Vector3Dimensional.Z(reference_frame=_root(world))
 
 
-def _tip_axis(world: World) -> Vector3:
-    return Vector3.X(reference_frame=_tip(world))
+def _tip_axis(world: World) -> Vector3Dimensional:
+    return Vector3Dimensional.X(reference_frame=_tip(world))
 
 
-def _pose(world: World) -> Pose:
-    return Pose.from_xyz_rpy(x=0.1, yaw=0.2, reference_frame=_root(world))
+def _pose(world: World) -> Pose3Dimensional:
+    return Pose3Dimensional.from_xyz_rpy(x=0.1, yaw=0.2, reference_frame=_root(world))
 
 
-def _transformation(world: World) -> HomogeneousTransformationMatrix:
-    return HomogeneousTransformationMatrix.from_xyz_rpy(
+def _transformation(world: World) -> HomogeneousTransformationMatrix3Dimensional:
+    return HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
         x=0.1, yaw=0.2, reference_frame=_root(world)
     )
 
@@ -219,7 +227,7 @@ def _orientation(world: World) -> RotationMatrix:
 
 def _joint_goal(world: World) -> JointPositionList:
     return JointPositionList(
-        goal_state=JointState.from_mapping({_connection(world): 0.5})
+        goal_state=JointState.from_mapping(mapping={_connection(world): 0.5})
     )
 
 
@@ -229,9 +237,11 @@ def _driven_base_node(node_type: type[DrivenBaseTask], world: World) -> DrivenBa
         to a pose given in the drive's parent.
     """
     return node_type(
-        base=world.get_connections_by_type(DifferentialDrive)[0].child,
+        driven_body=world.get_connections_by_type(connection_type=DifferentialDrive)[
+            0
+        ].child,
         goal_pose=_pose(world),
-        parent_T_goal_reference_frame=HomogeneousTransformationMatrix(
+        parent_T_goal_reference_frame=HomogeneousTransformationMatrix3Dimensional(
             reference_frame=_root(world)
         ),
     )
@@ -242,7 +252,7 @@ def _measured_tip(world: World) -> Body:
     :param world: A world holding the HSR.
     :return: The tool frame of the HSR's hand, which its wrist sensor measures for.
     """
-    return world.get_semantic_annotations_by_type(HSRBArm)[0].end_effector.tool_frame
+    return world.get_semantic_annotations_by_type(semantic_annotation_type=HSRBArm)[0].end_effector.tool_frame
 
 
 def _collision_rule(world: World) -> AvoidCollisionBetweenGroups:
@@ -250,7 +260,7 @@ def _collision_rule(world: World) -> AvoidCollisionBetweenGroups:
         buffer_zone_distance=0.05,
         violated_distance=0.0,
         body_group_a=[_robot(world).root],
-        body_group_b=[world.get_kinematic_structure_entity_by_name("environment")],
+        body_group_b=[world.get_kinematic_structure_entity_by_name(name="environment")],
     )
 
 
@@ -271,17 +281,25 @@ def _self_collision_avoidance(world: World) -> list[StatechartNode]:
     return [SelfCollisionAvoidance(robot=_robot(world))]
 
 
-def _feature_fields(world: World) -> dict[str, Body]:
-    return {"root_link": _root(world), "tip_link": _tip(world)}
+def _feature_fields(world: World) -> dict[str, KinematicChain]:
+    """
+    :param world: The world the features are taken from.
+    :return: The keyword arguments giving a feature node its kinematic chain.
+    """
+    return {"kinematic_chain": KinematicChain(root=_root(world), tip=_tip(world))}
 
 
 def _cartesian_cases() -> list[NodeRoundTripCase]:
+    """
+    :return: The cases of the nodes with a goal in Cartesian space.
+    """
     return [
         NodeRoundTripCase(
             CartesianPose,
             lambda world: [
                 CartesianPose(
-                    root_link=_root(world), tip_link=_tip(world), goal_pose=_pose(world)
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
+                    goal_pose=_pose(world),
                 )
             ],
             WorldFixture.PR2_WORLD,
@@ -290,7 +308,9 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             HolonomicBaseGoal,
             lambda world: [
                 HolonomicBaseGoal(
-                    mobile_base=world.get_semantic_annotations_by_type(MobileBase)[0],
+                    mobile_base=world.get_semantic_annotations_by_type(
+                        semantic_annotation_type=MobileBase
+                    )[0],
                     goal_pose=_pose(world),
                 )
             ],
@@ -300,7 +320,8 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             CartesianPoseStraight,
             lambda world: [
                 CartesianPoseStraight(
-                    root_link=_root(world), tip_link=_tip(world), goal_pose=_pose(world)
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
+                    goal_pose=_pose(world),
                 )
             ],
             WorldFixture.PR2_WORLD,
@@ -309,7 +330,11 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             NodeRoundTripCase(
                 node_type,
                 lambda world, node_type=node_type: [
-                    node_type(root_link=_root(world), tip_link=_tip(world))
+                    node_type(
+                        kinematic_chain=KinematicChain(
+                            root=_root(world), tip=_tip(world)
+                        )
+                    )
                 ],
                 WorldFixture.PR2_WORLD,
             )
@@ -319,8 +344,7 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             CartesianPosition,
             lambda world: [
                 CartesianPosition(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     goal_point=_point(world),
                 )
             ],
@@ -343,8 +367,7 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             CartesianPositionStraight,
             lambda world: [
                 CartesianPositionStraight(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     goal_point=_point(world),
                 )
             ],
@@ -354,8 +377,7 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             CartesianPositionTrajectory,
             lambda world: [
                 CartesianPositionTrajectory(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     goal_points=[_point(world), _point(world)],
                 )
             ],
@@ -365,35 +387,9 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             CartesianOrientation,
             lambda world: [
                 CartesianOrientation(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     goal_orientation=_orientation(world),
                 )
-            ],
-            WorldFixture.PR2_WORLD,
-        ),
-        NodeRoundTripCase(
-            CartesianPositionVelocityLimit,
-            lambda world: [
-                CartesianPositionVelocityLimit(
-                    root_link=_root(world), tip_link=_tip(world)
-                )
-            ],
-            WorldFixture.PR2_WORLD,
-        ),
-        NodeRoundTripCase(
-            CartesianRotationVelocityLimit,
-            lambda world: [
-                CartesianRotationVelocityLimit(
-                    root_link=_root(world), tip_link=_tip(world)
-                )
-            ],
-            WorldFixture.PR2_WORLD,
-        ),
-        NodeRoundTripCase(
-            CartesianVelocityLimit,
-            lambda world: [
-                CartesianVelocityLimit(root_link=_root(world), tip_link=_tip(world))
             ],
             WorldFixture.PR2_WORLD,
         ),
@@ -401,7 +397,9 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             DifferentialDriveBaseGoal,
             lambda world: [
                 DifferentialDriveBaseGoal(
-                    mobile_base=world.get_semantic_annotations_by_type(MobileBase)[0],
+                    mobile_base=world.get_semantic_annotations_by_type(
+                        semantic_annotation_type=MobileBase
+                    )[0],
                     goal_pose=_pose(world),
                 )
             ],
@@ -426,10 +424,21 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             AlignPlanes,
             lambda world: [
                 AlignPlanes(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
-                    goal_normal=_root_axis(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
+                    reference_normal=_root_axis(world),
                     tip_normal=_tip_axis(world),
+                )
+            ],
+            WorldFixture.PR2_WORLD,
+        ),
+        NodeRoundTripCase(
+            KeepHeldBodyUpright,
+            lambda world: [
+                KeepHeldBodyUpright(
+                    root_link=_root(world),
+                    end_effector=world.get_semantic_annotations_by_type(
+                        semantic_annotation_type=EndEffector
+                    )[0],
                 )
             ],
             WorldFixture.PR2_WORLD,
@@ -438,8 +447,7 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             Pointing,
             lambda world: [
                 Pointing(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     goal_point=_point(world),
                     pointing_axis=_tip_axis(world),
                 )
@@ -450,8 +458,7 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             PointingCone,
             lambda world: [
                 PointingCone(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     goal_point=_point(world),
                     pointing_axis=_tip_axis(world),
                 )
@@ -462,8 +469,7 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             GraspBar,
             lambda world: [
                 GraspBar(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     tip_grasp_axis=_tip_axis(world),
                     bar_center=_point(world),
                     bar_axis=_root_axis(world),
@@ -476,9 +482,9 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             WiggleInsert,
             lambda world: [
                 WiggleInsert(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     hole_point=_point(world),
+                    hole_normal=_root_axis(world),
                 )
             ],
             WorldFixture.PR2_WORLD,
@@ -491,7 +497,7 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
                     tip_P_tool=_tip_point(world),
                     hole_point=_point(world),
                     tip_V_axis=_tip_axis(world),
-                    up_axis=_root_axis(world),
+                    hole_normal=_root_axis(world),
                 )
             ],
             WorldFixture.PR2_WORLD,
@@ -500,11 +506,12 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             StayOnLineTask,
             lambda world: [
                 StayOnLineTask(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     tip_P_tool=_tip_point(world),
                     root_P_start=_point(world),
-                    root_P_end=Point3(0.1, 0.2, 0.5, reference_frame=_root(world)),
+                    root_P_end=Point3Dimensional(
+                        0.1, 0.2, 0.5, reference_frame=_root(world)
+                    ),
                 )
             ],
             WorldFixture.PR2_WORLD,
@@ -512,7 +519,9 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
         NodeRoundTripCase(
             MaxManipulability,
             lambda world: [
-                MaxManipulability(root_link=_root(world), tip_link=_tip(world))
+                MaxManipulability(
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world))
+                )
             ],
             WorldFixture.PR2_WORLD,
         ),
@@ -520,12 +529,17 @@ def _cartesian_cases() -> list[NodeRoundTripCase]:
             ArticulateGraspedMechanism,
             lambda world: [
                 ArticulateGraspedMechanism(
-                    environment_link=world.get_body_by_name("robot"),
-                    tip_link=world.get_body_by_name("robot2"),
-                    goal_joint_state=0.0,
+                    environment_link=world.get_body_by_name(name="torso_lift_link"),
+                    tip_link=world.get_semantic_annotations_by_type(
+                        semantic_annotation_type=EndEffector
+                    )[0].tool_frame,
+                    goal_position=0.0,
+                    holding_end_effector=world.get_semantic_annotations_by_type(
+                        semantic_annotation_type=EndEffector
+                    )[0],
                 )
             ],
-            WorldFixture.PRISMATIC_BOT2,
+            WorldFixture.PR2_WORLD,
         ),
     ]
 
@@ -647,13 +661,15 @@ def _feature_cases() -> list[NodeRoundTripCase]:
 
 
 def _monitor_cases() -> list[NodeRoundTripCase]:
+    """
+    :return: The monitors whose JSON round trip is tested.
+    """
     return [
         NodeRoundTripCase(
             PoseReached,
             lambda world: [
                 PoseReached(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     goal_pose=_transformation(world),
                 )
             ],
@@ -663,8 +679,7 @@ def _monitor_cases() -> list[NodeRoundTripCase]:
             PositionReached,
             lambda world: [
                 PositionReached(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     goal_point=_point(world),
                 )
             ],
@@ -674,8 +689,7 @@ def _monitor_cases() -> list[NodeRoundTripCase]:
             OrientationReached,
             lambda world: [
                 OrientationReached(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     goal_orientation=_orientation(world),
                 )
             ],
@@ -685,8 +699,7 @@ def _monitor_cases() -> list[NodeRoundTripCase]:
             PointingAt,
             lambda world: [
                 PointingAt(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     goal_point=_point(world),
                     pointing_axis=_tip_axis(world),
                 )
@@ -697,9 +710,8 @@ def _monitor_cases() -> list[NodeRoundTripCase]:
             VectorsAligned,
             lambda world: [
                 VectorsAligned(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
-                    goal_normal=_root_axis(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
+                    reference_normal=_root_axis(world),
                     tip_normal=_tip_axis(world),
                 )
             ],
@@ -709,8 +721,7 @@ def _monitor_cases() -> list[NodeRoundTripCase]:
             DistanceToLine,
             lambda world: [
                 DistanceToLine(
-                    root_link=_root(world),
-                    tip_link=_tip(world),
+                    kinematic_chain=KinematicChain(root=_root(world), tip=_tip(world)),
                     center_point=_point(world),
                     line_axis=_root_axis(world),
                     line_length=0.4,
@@ -735,7 +746,7 @@ def _monitor_cases() -> list[NodeRoundTripCase]:
             lambda world: [
                 SetSeedConfiguration(
                     seed_configuration=JointState.from_mapping(
-                        {_connection(world): 0.5}
+                        mapping={_connection(world): 0.5}
                     )
                 )
             ],
@@ -781,6 +792,9 @@ def _monitor_cases() -> list[NodeRoundTripCase]:
 
 
 def _joint_and_base_cases() -> list[NodeRoundTripCase]:
+    """
+    :return: The joint, gripper and base nodes whose JSON round trip is tested.
+    """
     return [
         NodeRoundTripCase(
             EndMotion, lambda world: [EndMotion()], WorldFixture.PR2_WORLD
@@ -805,7 +819,9 @@ def _joint_and_base_cases() -> list[NodeRoundTripCase]:
             MoveGripper,
             lambda world: [
                 MoveGripper(
-                    gripper=world.get_semantic_annotations_by_type(EndEffector)[0],
+                    two_finger_gripper=world.get_semantic_annotations_by_type(
+                        semantic_annotation_type=EndEffector
+                    )[0],
                     width=0.04,
                 )
             ],
@@ -815,9 +831,9 @@ def _joint_and_base_cases() -> list[NodeRoundTripCase]:
             MoveFingersToJointState,
             lambda world: [
                 MoveFingersToJointState(
-                    goal_state=world.get_semantic_annotations_by_type(EndEffector)[
-                        0
-                    ].get_joint_state_by_type(GripperState.CLOSE),
+                    goal_state=world.get_semantic_annotations_by_type(
+                        semantic_annotation_type=EndEffector
+                    )[0].get_joint_state_by_type(state_type=GripperState.CLOSE),
                 )
             ],
             WorldFixture.PR2_WORLD,
@@ -826,6 +842,9 @@ def _joint_and_base_cases() -> list[NodeRoundTripCase]:
 
 
 def _collision_cases() -> list[NodeRoundTripCase]:
+    """
+    :return: The collision nodes whose JSON round trip is tested.
+    """
     return [
         NodeRoundTripCase(
             UpdateTemporaryCollisionRules,
@@ -847,7 +866,7 @@ def _collision_cases() -> list[NodeRoundTripCase]:
             ExternalCollisionDistanceMonitor,
             lambda world: [
                 ExternalCollisionDistanceMonitor(
-                    body=_robot(world).root, threshold=0.05
+                    body=_robot(world).root, distance_threshold=0.05
                 )
             ],
             WorldFixture.CYLINDER_BOT_WORLD,
@@ -856,9 +875,9 @@ def _collision_cases() -> list[NodeRoundTripCase]:
             SelfCollisionDistanceMonitor,
             lambda world: [
                 SelfCollisionDistanceMonitor(
-                    body_a=world.get_kinematic_structure_entity_by_name("l_thumb"),
-                    body_b=world.get_kinematic_structure_entity_by_name("r_thumb"),
-                    threshold=0.05,
+                    body_a=world.get_kinematic_structure_entity_by_name(name="l_thumb"),
+                    body_b=world.get_kinematic_structure_entity_by_name(name="r_thumb"),
+                    distance_threshold=0.05,
                 )
             ],
             WorldFixture.SELF_COLLISION_BOT_WORLD,
@@ -900,13 +919,14 @@ def _force_cases() -> list[NodeRoundTripCase]:
             AdmittanceCartesianTrajectory,
             lambda world: [
                 AdmittanceCartesianTrajectory(
-                    root_link=world.root,
-                    tip_link=_measured_tip(world),
+                    kinematic_chain=KinematicChain(
+                        root=world.root, tip=_measured_tip(world)
+                    ),
                     goal_points=[
-                        Point3(x=0.5, y=0.0, z=0.7, reference_frame=world.root),
-                        Point3(x=0.6, y=0.0, z=0.7, reference_frame=world.root),
+                        Point3Dimensional(x=0.5, y=0.0, z=0.7, reference_frame=world.root),
+                        Point3Dimensional(x=0.6, y=0.0, z=0.7, reference_frame=world.root),
                     ],
-                    press=Press(force=Vector3(z=12.0), lead_time=0.03),
+                    press=Press(force=Vector3Dimensional(z=12.0), lead_time=0.03),
                 )
             ],
             WorldFixture.HSR_WORLD,
@@ -917,7 +937,7 @@ def _force_cases() -> list[NodeRoundTripCase]:
                 ContactForceWindow(
                     root_link=world.root,
                     tip_link=_measured_tip(world),
-                    normal=Vector3(z=1.0, reference_frame=world.root),
+                    normal=Vector3Dimensional(z=1.0, reference_frame=world.root),
                     window=ForceWindow(minimum_force=3.0, maximum_force=40.0),
                 )
             ],
@@ -927,14 +947,15 @@ def _force_cases() -> list[NodeRoundTripCase]:
             HybridForceTrajectory,
             lambda world: [
                 HybridForceTrajectory(
-                    root_link=world.root,
-                    tip_link=_measured_tip(world),
+                    kinematic_chain=KinematicChain(
+                        root=world.root, tip=_measured_tip(world)
+                    ),
                     goal_points=[
-                        Point3(x=0.5, y=0.0, z=0.7, reference_frame=world.root),
-                        Point3(x=0.6, y=0.0, z=0.7, reference_frame=world.root),
+                        Point3Dimensional(x=0.5, y=0.0, z=0.7, reference_frame=world.root),
+                        Point3Dimensional(x=0.6, y=0.0, z=0.7, reference_frame=world.root),
                     ],
                     normal_force=NormalForce(
-                        force=Vector3(z=12.0),
+                        force=Vector3Dimensional(z=12.0),
                         damping=80.0,
                         lead=ForceLead(
                             lead_time=timedelta(milliseconds=50),
@@ -951,7 +972,7 @@ def _force_cases() -> list[NodeRoundTripCase]:
                 MotionResponseMeasurement(
                     root_link=world.root,
                     tip_link=_measured_tip(world),
-                    direction=Vector3(z=1.0, reference_frame=world.root),
+                    direction=Vector3Dimensional(z=1.0, reference_frame=world.root),
                     speed=0.03,
                     reversal_period=timedelta(milliseconds=800),
                 )
@@ -964,7 +985,7 @@ def _force_cases() -> list[NodeRoundTripCase]:
                 ContactResponseMeasurement(
                     root_link=world.root,
                     tip_link=_measured_tip(world),
-                    direction=Vector3(z=1.0, reference_frame=world.root),
+                    direction=Vector3Dimensional(z=1.0, reference_frame=world.root),
                     target_force=8.0,
                     drift_damping=250.0,
                     maximum_response_time=timedelta(milliseconds=200),

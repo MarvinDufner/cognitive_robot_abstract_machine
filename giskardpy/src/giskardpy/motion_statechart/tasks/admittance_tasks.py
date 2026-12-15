@@ -14,8 +14,8 @@ from enum import IntEnum, StrEnum
 
 import numpy as np
 from cramph.context import ContextExtension
-from cramph.data_types import ObservationStateValues
-from krrood.ormatic.utils import classproperty
+from cramph.data_types import ObservationStateValue
+from krrood.patterns.classproperty import classproperty
 from typing_extensions import Sequence
 
 from giskardpy.motion_statechart.context import MotionControlContext
@@ -55,7 +55,7 @@ from krrood.symbolic_math.symbolic_math import (
     limit,
     vstack,
 )
-from krrood_spatial_math.spatial_types import Point3, Vector3
+from krrood_spatial_math.spatial_types import Point3Dimensional, Vector3Dimensional
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.world_description.world_state import WorldState
 from semantic_digital_twin.world_description.world_entity import (
@@ -68,7 +68,7 @@ from semantic_digital_twin.world_description.world_entity import (
 
 class CartesianAxis(IntEnum):
     """
-    The axes of a Cartesian frame, in the order a :class:`Vector3` holds them.
+    The axes of a Cartesian frame, in the order a :class:`Vector3Dimensional` holds them.
     """
 
     X = 0
@@ -129,7 +129,7 @@ class ControlTimeStepNode(MotionStatechartNode):
         :return: How long one tick lasts.
         """
         return self.context.require_extension(
-            MotionControlContext
+            extension_type=MotionControlContext
         ).qp_controller_config.control_time_step
 
 
@@ -143,17 +143,17 @@ class Admittance:
     ``mass * acceleration + damping * velocity + stiffness * displacement = force``.
     """
 
-    mass: Vector3 = field(default_factory=lambda: Vector3(x=1.0, y=1.0, z=1.0))
+    mass: Vector3Dimensional = field(default_factory=lambda: Vector3Dimensional(x=1.0, y=1.0, z=1.0))
     """
     Virtual mass the tip yields with, per axis, in kg.
     """
 
-    damping: Vector3 = field(default_factory=lambda: Vector3(x=20.0, y=20.0, z=100.0))
+    damping: Vector3Dimensional = field(default_factory=lambda: Vector3Dimensional(x=20.0, y=20.0, z=100.0))
     """
     Virtual damping the tip yields with, per axis, in N s/m.
     """
 
-    stiffness: Vector3 = field(default_factory=Vector3)
+    stiffness: Vector3Dimensional = field(default_factory=Vector3Dimensional)
     """
     Virtual stiffness pulling the tip back by its displacement, per axis, in N/m.
 
@@ -296,7 +296,7 @@ class ForceAlongDirection:
         node: ControlTimeStepNode,
         tip: KinematicStructureEntity,
         frame: KinematicStructureEntity,
-        direction: Vector3,
+        direction: Vector3Dimensional,
         maximum_silence: timedelta,
     ) -> ForceAlongDirection:
         """
@@ -316,8 +316,8 @@ class ForceAlongDirection:
                 maximum_silence=maximum_silence,
                 control_time_step=node.control_time_step,
             ),
-            compiled_force=sensor.force_in_frame(frame)
-            .dot(direction)
+            compiled_force=sensor.force_in_frame(frame=frame)
+            .dot(other=direction)
             .compile(
                 parameters=VariableParameters.from_lists(
                     context.world.state.position_float_variables,
@@ -367,7 +367,7 @@ class CommandedVelocityAlongDirection:
         node: MotionStatechartNode,
         tip: KinematicStructureEntity,
         frame: KinematicStructureEntity,
-        direction: Vector3,
+        direction: Vector3Dimensional,
     ) -> CommandedVelocityAlongDirection:
         """
         :param node: The node reading the velocity, whose context holds the world.
@@ -377,10 +377,10 @@ class CommandedVelocityAlongDirection:
         :return: The velocity along `direction`, compiled.
         """
         world = node.context.world
-        frame_P_tip = world.compose_forward_kinematics_expression(frame, tip).position
+        frame_P_tip = world.compose_forward_kinematics_expression(root=frame, tip=tip).position
         return cls(
             compiled_velocity=time_derivative_from_joint_motion(
-                direction.dot(frame_P_tip.vector3)
+                direction.dot(other=frame_P_tip.vector3)
             ).compile(
                 parameters=VariableParameters.from_lists(
                     world.state.position_float_variables,
@@ -412,14 +412,14 @@ class Press(Admittance):
     to reach that force, displaced from where it has found contact.
     """
 
-    force: Vector3 = field(default_factory=Vector3)
+    force: Vector3Dimensional = field(default_factory=Vector3Dimensional)
     """
     Contact force to hold, in N, in the frame it names, or in the goal frame where it
     names none.
     """
 
-    maximum_offset: Vector3 = field(
-        default_factory=lambda: Vector3(x=0.02, y=0.02, z=0.02)
+    maximum_offset: Vector3Dimensional = field(
+        default_factory=lambda: Vector3Dimensional(x=0.02, y=0.02, z=0.02)
     )
     """
     How far the press may move the tool beyond where it has found contact, per axis, in
@@ -491,7 +491,7 @@ class AdmittanceCartesianTrajectory(ControlTimeStepNode, CartesianPositionTrajec
     counted from its first tick.
     """
 
-    _admittance_position: Vector3 | None = field(init=False, default=None)
+    _admittance_position: Vector3Dimensional | None = field(init=False, default=None)
     """
     Symbolic offset added to the tracked point, whose value is written each tick.
     """
@@ -526,7 +526,7 @@ class AdmittanceCartesianTrajectory(ControlTimeStepNode, CartesianPositionTrajec
     """
 
     @property
-    def tracked_point(self) -> Point3:
+    def tracked_point(self) -> Point3Dimensional:
         """
         Offset by what the press has yielded, see
         :attr:`CartesianPositionTrajectory.tracked_point`.
@@ -550,13 +550,13 @@ class AdmittanceCartesianTrajectory(ControlTimeStepNode, CartesianPositionTrajec
         """
         super().set_up()
         self._sensor_watch = ForceTorqueSensorWatch(
-            sensor=ForceTorqueSensor.measuring_sensor(self.tip_link),
+            sensor=ForceTorqueSensor.measuring_sensor(self.kinematic_chain.tip),
             maximum_silence=self.maximum_silence,
             control_time_step=self.control_time_step,
         )
         self._compile_step()
 
-    def on_tick(self) -> ObservationStateValues | None:
+    def on_tick(self) -> ObservationStateValue | None:
         """
         Integrate the latest reading, if a new one arrived, before following the
         trajectory.
@@ -578,7 +578,7 @@ class AdmittanceCartesianTrajectory(ControlTimeStepNode, CartesianPositionTrajec
         self._offset_rate[:] = stepped[3:6]
         self._contact_offset[:] = stepped[6:9]
         self.context.float_variable_data.set_value(
-            self._admittance_position, self.offset_from_trajectory
+            expression=self._admittance_position, value=self.offset_from_trajectory
         )
         return super().on_tick()
 
@@ -592,7 +592,7 @@ class AdmittanceCartesianTrajectory(ControlTimeStepNode, CartesianPositionTrajec
         self._contact_offset[:] = 0.0
         self._sensor_watch.restart()
         self.context.float_variable_data.set_value(
-            self._admittance_position, self._offset
+            expression=self._admittance_position, value=self._offset
         )
 
     def _compile_step(self) -> None:
@@ -618,21 +618,18 @@ class AdmittanceCartesianTrajectory(ControlTimeStepNode, CartesianPositionTrajec
             ]
             for quantity in AdmittanceQuantity
         )
-        self._admittance_position = Vector3(
+        self._admittance_position = Vector3Dimensional(
             *position_variables, reference_frame=self.goal_reference_frame
         )
-        self.context.float_variable_data.register_expression(self._admittance_position)
+        self.context.float_variable_data.register_expression(expression=self._admittance_position)
         pressed_force = self.press.force
         if pressed_force.reference_frame is not None:
-            pressed_force = (
-                self.context.world.compose_forward_kinematics_expression(
-                    self.goal_reference_frame, pressed_force.reference_frame
-                ).rotation_matrix
-                @ pressed_force
-            )
+            pressed_force = self.context.world.compose_forward_kinematics_expression(
+                root=self.goal_reference_frame, tip=pressed_force.reference_frame
+            ).rotation_matrix.to_coordinate_change().dot(other=pressed_force)
 
         self._compiled_step = self._yielding_step(
-            measured_force=sensor.force_in_frame(self.goal_reference_frame),
+            measured_force=sensor.force_in_frame(frame=self.goal_reference_frame),
             pressed_force=pressed_force,
             positions=position_variables,
             velocities=velocity_variables,
@@ -652,8 +649,8 @@ class AdmittanceCartesianTrajectory(ControlTimeStepNode, CartesianPositionTrajec
     def _yielding_step(
         self,
         *,
-        measured_force: Vector3,
-        pressed_force: Vector3,
+        measured_force: Vector3Dimensional,
+        pressed_force: Vector3Dimensional,
         positions: list[FloatVariable],
         velocities: list[FloatVariable],
         contact_offsets: list[FloatVariable],
@@ -669,7 +666,7 @@ class AdmittanceCartesianTrajectory(ControlTimeStepNode, CartesianPositionTrajec
         press = self.press
         # Both scaled by the pressed force's size, so a press asking for none never
         # counts as touching.
-        pushed_back = measured_force.dot(pressed_force)
+        pushed_back = measured_force.dot(other=pressed_force)
         pushed_back_on_contact = (
             self._sensor_watch.sensor.contact_threshold * pressed_force.norm()
         )
@@ -780,7 +777,7 @@ class ContactForceWindow(ControlTimeStepNode, Task):
     The link that touches, measured by the sensor closest to it on the chain.
     """
 
-    normal: Vector3
+    normal: Vector3Dimensional
     """
     Direction the contact pushes the tip in, out of what it touches, in the frame it
     names as that frame stands when the window is set up, or in :attr:`root_link` where
@@ -818,11 +815,13 @@ class ContactForceWindow(ControlTimeStepNode, Task):
     """
 
     @cached_property
-    def root_normal(self) -> Vector3:
+    def root_normal(self) -> Vector3Dimensional:
         """
         :return: :attr:`normal`, of unit length, in :attr:`root_link`.
         """
-        return self.express_direction_in_frame(self.normal, self.root_link)
+        return self.express_direction_in_frame(
+            direction=self.normal, frame=self.root_link
+        )
 
     def set_up(self) -> None:
         """
@@ -845,7 +844,7 @@ class ContactForceWindow(ControlTimeStepNode, Task):
             maximum_silence=self.maximum_silence,
         )
         self._normal_force = FloatVariable(name=f"{self.name}/normal_force")
-        self.context.float_variable_data.register_expression(self._normal_force)
+        self.context.float_variable_data.register_expression(expression=self._normal_force)
 
     def build_artifacts(self) -> MotionNodeArtifacts:
         """
@@ -854,7 +853,7 @@ class ContactForceWindow(ControlTimeStepNode, Task):
         """
         artifacts = MotionNodeArtifacts()
         root_P_tip = self.context.world.compose_forward_kinematics_expression(
-            self.root_link, self.tip_link
+            root=self.root_link, tip=self.tip_link
         ).position
         window = self.window
         artifacts.constraints.add_velocity_constraint(
@@ -869,13 +868,13 @@ class ContactForceWindow(ControlTimeStepNode, Task):
                 else (self._normal_force - window.minimum_force) / window.damping
             ),
             quadratic_weight=self.weight,
-            task_expression=self.root_normal.dot(root_P_tip.vector3),
+            task_expression=self.root_normal.dot(other=root_P_tip.vector3),
             velocity_scale=VelocityScale.TRANSLATION,
             name="normal velocity",
         )
         return artifacts
 
-    def on_tick(self) -> ObservationStateValues:
+    def on_tick(self) -> ObservationStateValue:
         """
         Write the force the latest reading holds along :attr:`normal`, as the robot
         stands now.
@@ -886,13 +885,13 @@ class ContactForceWindow(ControlTimeStepNode, Task):
         normal_force = self._measured_normal_force.latest_force(
             self.context.world.state.positions
         )
-        self.context.float_variable_data.set_value(self._normal_force, normal_force)
+        self.context.float_variable_data.set_value(expression=self._normal_force, value=normal_force)
         window = self.window
         if (
             window.minimum_force is not None and normal_force < window.minimum_force
         ) or (window.maximum_force is not None and normal_force > window.maximum_force):
-            return ObservationStateValues.FALSE
-        return ObservationStateValues.TRUE
+            return ObservationStateValue.FALSE
+        return ObservationStateValue.TRUE
 
     def on_reset(self) -> None:
         """
@@ -972,7 +971,7 @@ class NormalForce:
     and how fast the tool moves along the normal while the force is missed.
     """
 
-    force: Vector3
+    force: Vector3Dimensional
     """
     Contact force to hold, in N, pointing the way the surface pushes the tool, in the
     frame it names as that frame stands when the trajectory is set up, or in the goal
@@ -1091,16 +1090,16 @@ class HybridForceTrajectory(ControlTimeStepNode, CartesianPositionTrajectory):
         self.normal_force.validate(self)
         self._normal = (
             self.express_direction_in_frame(
-                self.normal_force.force, self.goal_reference_frame
+                direction=self.normal_force.force, frame=self.goal_reference_frame
             )
             .to_np()[:3]
             .flatten()
         )
         self._measured_normal_force = ForceAlongDirection.from_tip(
             node=self,
-            tip=self.tip_link,
+            tip=self.kinematic_chain.tip,
             frame=self.goal_reference_frame,
-            direction=Vector3(*self._normal, reference_frame=self.goal_reference_frame),
+            direction=Vector3Dimensional(*self._normal, reference_frame=self.goal_reference_frame),
             maximum_silence=self.maximum_silence,
         )
         lead = self.normal_force.lead
@@ -1110,20 +1109,20 @@ class HybridForceTrajectory(ControlTimeStepNode, CartesianPositionTrajectory):
             else max(1, round(lead.lead_time / self.control_time_step))
         )
         self._normal_velocity = FloatVariable(name=f"{self.name}/normal_velocity")
-        self.context.float_variable_data.register_expression(self._normal_velocity)
+        self.context.float_variable_data.register_expression(expression=self._normal_velocity)
         self._commanded_normal_velocity = CommandedVelocityAlongDirection.from_tip(
             node=self,
-            tip=self.tip_link,
+            tip=self.kinematic_chain.tip,
             frame=self.goal_reference_frame,
-            direction=Vector3(*self._normal, reference_frame=self.goal_reference_frame),
+            direction=Vector3Dimensional(*self._normal, reference_frame=self.goal_reference_frame),
         )
 
     def add_tracking_constraints(
         self,
         *,
         artifacts: MotionNodeArtifacts,
-        root_P_goal: Point3,
-        root_P_current: Point3,
+        root_P_goal: Point3Dimensional,
+        root_P_current: Point3Dimensional,
     ) -> None:
         """
         Pull the tip towards the point it tracks only across the normal, and move it
@@ -1132,7 +1131,7 @@ class HybridForceTrajectory(ControlTimeStepNode, CartesianPositionTrajectory):
         """
         root_V_normal, *root_V_tangents = [
             self.root_T_goal_reference_frame
-            @ Vector3(*direction, reference_frame=self.goal_reference_frame)
+            @ Vector3Dimensional(*direction, reference_frame=self.goal_reference_frame)
             for direction in [self._normal, *self._tangents()]
         ]
         root_V_error = root_P_goal - root_P_current
@@ -1158,7 +1157,7 @@ class HybridForceTrajectory(ControlTimeStepNode, CartesianPositionTrajectory):
             name="normal force",
         )
 
-    def on_tick(self) -> ObservationStateValues | None:
+    def on_tick(self) -> ObservationStateValue | None:
         """
         Write the velocity along the normal the force error asks for, predicted ahead by
         :attr:`NormalForce.lead` where there is one, before following the trajectory.
@@ -1182,7 +1181,7 @@ class HybridForceTrajectory(ControlTimeStepNode, CartesianPositionTrajectory):
             force - float(self.normal_force.force.norm())
         ) / self.normal_force.damping
         self.context.float_variable_data.set_value(
-            self._normal_velocity, normal_velocity
+            expression=self._normal_velocity, value=normal_velocity
         )
         depth = -float(self._normal @ self.offset_from_trajectory)
         if depth > self.normal_force.maximum_depth:
@@ -1235,7 +1234,7 @@ class HandGuidance(ControlTimeStepNode, Task):
 
     admittance: Admittance = field(
         default_factory=lambda: Admittance(
-            mass=Vector3(x=2.0, y=2.0, z=2.0), damping=Vector3(x=50.0, y=50.0, z=50.0)
+            mass=Vector3Dimensional(x=2.0, y=2.0, z=2.0), damping=Vector3Dimensional(x=50.0, y=50.0, z=50.0)
         )
     )
     """
@@ -1269,7 +1268,7 @@ class HandGuidance(ControlTimeStepNode, Task):
     beside.
     """
 
-    _velocity: Vector3 | None = field(init=False, default=None, repr=False)
+    _velocity: Vector3Dimensional | None = field(init=False, default=None, repr=False)
     """
     Symbolic velocity the tip is asked to move at, whose value is written each tick.
     """
@@ -1342,10 +1341,10 @@ class HandGuidance(ControlTimeStepNode, Task):
             )
             for axis in CartesianAxis
         ]
-        self._velocity = Vector3(*velocity_variables, reference_frame=self.root_link)
-        self.context.float_variable_data.register_expression(self._velocity)
+        self._velocity = Vector3Dimensional(*velocity_variables, reference_frame=self.root_link)
+        self.context.float_variable_data.register_expression(expression=self._velocity)
         self._led = FloatVariable(name=f"{self.name}/led")
-        self.context.float_variable_data.register_expression(self._led)
+        self.context.float_variable_data.register_expression(expression=self._led)
         self._compiled_step = self._following_step(velocity_variables).compile(
             parameters=VariableParameters.from_lists(
                 self.context.world.state.position_float_variables,
@@ -1362,7 +1361,7 @@ class HandGuidance(ControlTimeStepNode, Task):
         """
         artifacts = MotionNodeArtifacts()
         root_P_tip = self.context.world.compose_forward_kinematics_expression(
-            self.root_link, self.tip_link
+            root=self.root_link, tip=self.tip_link
         ).position
         for axis in CartesianAxis:
             artifacts.constraints.add_velocity_eq_constraint(
@@ -1374,7 +1373,7 @@ class HandGuidance(ControlTimeStepNode, Task):
             )
         return artifacts
 
-    def on_tick(self) -> ObservationStateValues:
+    def on_tick(self) -> ObservationStateValue:
         """
         Integrate the latest reading, if a new one arrived, and decide whether the tip
         is led.
@@ -1403,8 +1402,8 @@ class HandGuidance(ControlTimeStepNode, Task):
                 self._is_led = False
         self._write_lead()
         if self._is_led:
-            return ObservationStateValues.TRUE
-        return ObservationStateValues.FALSE
+            return ObservationStateValue.TRUE
+        return ObservationStateValue.FALSE
 
     def on_reset(self) -> None:
         """
@@ -1424,8 +1423,8 @@ class HandGuidance(ControlTimeStepNode, Task):
         controller to read.
         """
         float_variable_data = self.context.float_variable_data
-        float_variable_data.set_value(self._velocity, self._velocity_values)
-        float_variable_data.set_value(self._led, float(self._is_led))
+        float_variable_data.set_value(expression=self._velocity, value=self._velocity_values)
+        float_variable_data.set_value(expression=self._led, value=float(self._is_led))
 
     def _following_step(self, velocities: list[FloatVariable]) -> sm.Vector:
         """
@@ -1436,7 +1435,7 @@ class HandGuidance(ControlTimeStepNode, Task):
         :return: The velocity after the step, per axis, stacked on the magnitude of the
             measured force.
         """
-        force = self._sensor_watch.sensor.force_in_frame(self.root_link)
+        force = self._sensor_watch.sensor.force_in_frame(frame=self.root_link)
         magnitude = force.norm()
         share_beyond_leading = sm.max(magnitude - self.leading_force, 0) / sm.max(
             magnitude, self.leading_force

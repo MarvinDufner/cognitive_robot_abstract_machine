@@ -14,12 +14,12 @@ import pytest
 from typing_extensions import Any
 
 from cramph.context import StatechartContext
-from cramph.data_types import ObservationStateValues
+from cramph.data_types import ObservationStateValue
 from cramph.executor import StatechartExecutor
 from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.context import MotionControlContext
-from giskardpy.motion_statechart.goals.collision_avoidance import (
+from giskardpy.motion_statechart.tasks.collision_avoidance import (
     ExternalCollisionAvoidance,
 )
 from giskardpy.motion_statechart.tasks.exceptions import (
@@ -35,9 +35,9 @@ from giskardpy.motion_statechart.tasks.admittance_tasks import (
 )
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPosition
 from krrood_spatial_math.spatial_types import (
-    HomogeneousTransformationMatrix,
-    Point3,
-    Vector3,
+    HomogeneousTransformationMatrix3Dimensional,
+    Point3Dimensional,
+    Vector3Dimensional,
 )
 from semantic_digital_twin.datastructures.wrench import Wrench
 from semantic_digital_twin.robots.hsrb import HSRB, HSRBArm
@@ -46,6 +46,7 @@ from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.world_entity import Body
 
 from .test_collision_avoidance_tasks import assert_bodies_keep_distance, attach_box
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 
 # %% a hand that is pushed
 
@@ -86,7 +87,7 @@ class PushedHand:
         How long one tick lasts.
         """
         return self.executor.context.require_extension(
-            MotionControlContext
+            extension_type=MotionControlContext
         ).qp_controller_config.control_time_step
 
     @property
@@ -95,7 +96,7 @@ class PushedHand:
         Where the hand is, in the world frame.
         """
         return self.world.compute_forward_kinematics_np(
-            self.world.root, self.guidance.tip_link
+            root=self.world.root, tip=self.guidance.tip_link
         )[:3, 3]
 
     def ticks(self, seconds: float) -> int:
@@ -116,10 +117,10 @@ class PushedHand:
             if self.executor.statechart.is_ended():
                 return
             sensor_R_world = self.world.compute_forward_kinematics_np(
-                self.sensor.root, self.world.root
+                root=self.sensor.root, tip=self.world.root
             )[:3, :3]
             self.sensor.write_wrench(
-                Wrench(force=sensor_R_world @ world_force, torque=np.zeros(3))
+                wrench=Wrench(force=sensor_R_world @ world_force, torque=np.zeros(3))
             )
             self.executor.tick()
 
@@ -157,10 +158,10 @@ def push_hand(
         root_link=world.root, tip_link=tool_frame, **guidance_arguments
     )
     if with_guidance:
-        chart.add_node(guidance)
+        chart.add_node(node=guidance)
     if beside:
-        chart.add_nodes(beside)
-        chart.add_node(EndMotion.when_all_true(beside))
+        chart.add_nodes(nodes=beside)
+        chart.add_node(node=EndMotion.when_all_true(nodes=beside))
     executor.compile(statechart=chart)
     return PushedHand(guidance=guidance, executor=executor)
 
@@ -171,11 +172,10 @@ def goal_in_front(tool_frame: Body) -> CartesianPosition:
     :return: A task moving the hand 20 cm forward, along the world's x axis.
     """
     world = tool_frame._world
-    start = world.compute_forward_kinematics_np(world.root, tool_frame)[:3, 3]
+    start = world.compute_forward_kinematics_np(root=world.root, tip=tool_frame)[:3, 3]
     return CartesianPosition(
-        root_link=world.root,
-        tip_link=tool_frame,
-        goal_point=Point3(*(start + [0.2, 0.0, 0.0]), reference_frame=world.root),
+        kinematic_chain=KinematicChain(root=world.root, tip=tool_frame),
+        goal_point=Point3Dimensional(*(start + [0.2, 0.0, 0.0]), reference_frame=world.root),
     )
 
 
@@ -203,7 +203,7 @@ def test_a_push_beyond_the_leading_force_moves_the_hand_along_it(
         beyond_leading / guidance.admittance.damping.to_np()[:3].flatten(),
         atol=0.01,
     )
-    assert guidance.observation_state == ObservationStateValues.TRUE
+    assert guidance.observation_state == ObservationStateValue.TRUE
 
 
 def test_a_hand_that_is_let_go_stops_where_it_was_led(hsr_tool_frame: Body) -> None:
@@ -213,14 +213,14 @@ def test_a_hand_that_is_let_go_stops_where_it_was_led(hsr_tool_frame: Body) -> N
     hand = push_hand(hsr_tool_frame)
     hand.push(np.array([0.0, 12.0, 0.0]), seconds=1.0)
     hand.let_go(seconds=hand.guidance.release_time.total_seconds() / 2)
-    assert hand.guidance.observation_state == ObservationStateValues.TRUE
+    assert hand.guidance.observation_state == ObservationStateValue.TRUE
     hand.let_go(seconds=hand.guidance.release_time.total_seconds())
     where_it_was_left = hand.tip_position
 
     hand.let_go(seconds=0.5)
 
     np.testing.assert_allclose(hand.tip_position, where_it_was_left, atol=1e-4)
-    assert hand.guidance.observation_state == ObservationStateValues.FALSE
+    assert hand.guidance.observation_state == ObservationStateValue.FALSE
 
 
 def test_a_push_below_the_leading_force_leaves_the_hand_alone(
@@ -235,7 +235,7 @@ def test_a_push_below_the_leading_force_leaves_the_hand_alone(
     hand.push(np.array([0.0, 0.0, -0.9 * hand.guidance.leading_force]), seconds=1.0)
 
     np.testing.assert_allclose(hand.tip_position, start, atol=1e-6)
-    assert hand.guidance.observation_state == ObservationStateValues.FALSE
+    assert hand.guidance.observation_state == ObservationStateValue.FALSE
 
 
 # %% beside a running motion
@@ -248,7 +248,7 @@ def test_unled_guidance_leaves_a_motion_as_it_would_run_without_it(
     While nobody leads the hand, a motion moves it as it would without the guidance.
     """
     other_world = deepcopy(hsr_world_copy)
-    without = other_world.get_semantic_annotations_by_type(HSRBArm)[0].end_effector
+    without = other_world.get_semantic_annotations_by_type(semantic_annotation_type=HSRBArm)[0].end_effector
     without = without.tool_frame
     guided = push_hand(hsr_tool_frame, beside=[goal_in_front(hsr_tool_frame)])
     unguided = push_hand(without, beside=[goal_in_front(without)], with_guidance=False)
@@ -287,24 +287,24 @@ def test_collision_avoidance_outweighs_the_lead(hsr_world_copy: World) -> None:
     """
     A hand pushed towards a wall in front of it stops short of the wall.
     """
-    tool_frame = hsr_world_copy.get_semantic_annotations_by_type(HSRBArm)[0]
+    tool_frame = hsr_world_copy.get_semantic_annotations_by_type(semantic_annotation_type=HSRBArm)[0]
     tool_frame = tool_frame.end_effector.tool_frame
     attach_box(
         hsr_world_copy,
         name="wall",
         size=(0.02, 0.6, 0.6),
         parent=hsr_world_copy.root,
-        pose=HomogeneousTransformationMatrix.from_xyz_rpy(
+        pose=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             x=0.3, reference_frame=hsr_world_copy.root
         )
-        @ HomogeneousTransformationMatrix.from_xyz_rpy(
+        @ HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             *hsr_world_copy.compute_forward_kinematics_np(
-                hsr_world_copy.root, tool_frame
+                root=hsr_world_copy.root, tip=tool_frame
             )[:3, 3],
             reference_frame=hsr_world_copy.root,
         ),
     )
-    robot = hsr_world_copy.get_semantic_annotations_by_type(HSRB)[0]
+    robot = hsr_world_copy.get_semantic_annotations_by_type(semantic_annotation_type=HSRB)[0]
     hand = push_hand(tool_frame, beside=[ExternalCollisionAvoidance(robot=robot)])
     start = hand.tip_position
 
@@ -328,7 +328,7 @@ def test_a_reset_guidance_forgets_the_lead(hsr_tool_frame: Body) -> None:
     hand.guidance.on_reset()
     hand.let_go(seconds=hand.control_time_step.total_seconds())
 
-    assert hand.guidance.observation_state == ObservationStateValues.FALSE
+    assert hand.guidance.observation_state == ObservationStateValue.FALSE
 
 
 def test_guidance_stops_when_its_sensor_falls_silent(hsr_tool_frame: Body) -> None:
@@ -362,7 +362,7 @@ def test_a_mass_that_cannot_be_integrated_is_rejected(hsr_tool_frame: Body) -> N
     """
     with pytest.raises(NonPositiveVirtualMassError):
         push_hand(
-            hsr_tool_frame, admittance=Admittance(mass=Vector3(x=1.0, y=0.0, z=1.0))
+            hsr_tool_frame, admittance=Admittance(mass=Vector3Dimensional(x=1.0, y=0.0, z=1.0))
         )
 
 
@@ -373,5 +373,5 @@ def test_a_negative_damping_is_rejected(hsr_tool_frame: Body) -> None:
     with pytest.raises(NegativeAdmittanceParameterError):
         push_hand(
             hsr_tool_frame,
-            admittance=Admittance(damping=Vector3(x=50.0, y=-1.0, z=50.0)),
+            admittance=Admittance(damping=Vector3Dimensional(x=50.0, y=-1.0, z=50.0)),
         )

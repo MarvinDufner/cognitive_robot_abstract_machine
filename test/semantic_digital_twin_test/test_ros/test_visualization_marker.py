@@ -1,8 +1,15 @@
-import os
+"""
+Tests of the publication of worlds as ROS 2 visualization markers.
+"""
+
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from time import sleep
 
+import numpy as np
 import pytest
+import trimesh
 from rclpy.duration import Duration
 from rclpy.time import Time
 from visualization_msgs.msg import MarkerArray, Marker
@@ -12,12 +19,15 @@ from semantic_digital_twin.adapters.mesh import STLParser
 from semantic_digital_twin.adapters.ros.tf_publisher import TFPublisher
 from semantic_digital_twin.adapters.ros.tfwrapper import TFWrapper
 from semantic_digital_twin.adapters.ros.visualization.viz_marker import (
+    RvizLoadableMeshes,
     VizMarkerPublisher,
     ShapeSource,
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.exceptions import WorldHasMultipleTfPublishersError
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     OmniDrive,
@@ -28,7 +38,7 @@ from semantic_digital_twin.world_description.shape_collection import ShapeCollec
 from semantic_digital_twin.world_description.world_entity import Body, Region
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Callback:
     last_msg: MarkerArray = field(init=False, default=None)
 
@@ -45,8 +55,8 @@ def test_visualization_marker(rclpy_node, cylinder_bot_world):
         shape_source=ShapeSource.COLLISION_ONLY,
     )
     tf_wrapper.wait_for_transform(
-        "map",
-        "bot",
+        target_frame="map",
+        source_frame="bot",
         timeout=Duration(seconds=1.0),
         time=Time(),
     )
@@ -71,12 +81,12 @@ def test_visualization_marker(rclpy_node, cylinder_bot_world):
 
     callback.last_msg = None
 
-    drive = cylinder_bot_world.get_connections_by_type(OmniDrive)[0]
-    new_pose = HomogeneousTransformationMatrix.from_xyz_rpy(1, 1)
+    drive = cylinder_bot_world.get_connections_by_type(connection_type=OmniDrive)[0]
+    new_pose = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(1, 1)
     drive.origin = new_pose
 
     for i in range(30):
-        transform = tf_wrapper.lookup_transform("map", "bot")
+        transform = tf_wrapper.lookup_transform(target_frame="map", source_frame="bot")
         sleep(0.1)
         if (
             transform.transform.translation.x == 1
@@ -97,8 +107,8 @@ def test_visualization_marker_pr2(rclpy_node, pr2_world_state_reset):
         shape_source=ShapeSource.COLLISION_ONLY,
     )
     tf_wrapper.wait_for_transform(
-        "odom_combined",
-        "base_footprint",
+        target_frame="odom_combined",
+        source_frame="base_footprint",
         timeout=Duration(seconds=1.0),
         time=Time(),
     )
@@ -143,7 +153,7 @@ def test_visualization_marker_tracy(rclpy_node, tracy_world, ros_publishers):
         assert False, "Callback timed out"
 
     # table has no texture, so the color its URDF material gives it should be used
-    table = tracy_world.get_body_by_name("table")
+    table = tracy_world.get_body_by_name(name="table")
     table_color = table.visual.shapes[0].color
     assert table_color != Color()
     for marker in callback.last_msg.markers:
@@ -158,7 +168,9 @@ def test_visualization_marker_tracy(rclpy_node, tracy_world, ros_publishers):
 
     # ur5 has texture, 0,0,0,0 must be used for correct visualization
     for marker in callback.last_msg.markers:
-        if marker.ns == str(tracy_world.get_body_by_name("left_forearm_link").name):
+        if marker.ns == str(
+            tracy_world.get_body_by_name(name="left_forearm_link").name
+        ):
             assert marker.color.r == 0.0
             assert marker.color.g == 0.0
             assert marker.color.b == 0.0
@@ -170,15 +182,19 @@ def test_visualization_marker_tracy(rclpy_node, tracy_world, ros_publishers):
 
 def test_visualization_marker_regions_are_transparent(rclpy_node, cylinder_bot_world):
     region = Region(
-        name=PrefixedName("region"),
+        name=PrefixedName(name="region"),
         area=ShapeCollection(
-            shapes=[Box(scale=Scale(0.1, 0.1, 0.1), color=Color.from_rgba(opacity=1.0))]
+            shapes=[
+                Box(
+                    scale=Scale(x=0.1, y=0.1, z=0.1), color=Color.from_rgba(opacity=1.0)
+                )
+            ]
         ),
     )
     connection = FixedConnection(parent=cylinder_bot_world.root, child=region)
     with cylinder_bot_world.modify_world():
-        cylinder_bot_world.add_region(region)
-        cylinder_bot_world.add_connection(connection)
+        cylinder_bot_world.add_region(region=region)
+        cylinder_bot_world.add_connection(connection=connection)
 
     tf_wrapper = TFWrapper(node=rclpy_node)
     tf_publisher = TFPublisher(node=rclpy_node, _world=cylinder_bot_world)
@@ -214,31 +230,23 @@ def test_visualization_marker_regions_are_transparent(rclpy_node, cylinder_bot_w
 
 
 def test_trimesh(rclpy_node):
-    world = STLParser(
-        os.path.join(
-            os.path.dirname(__file__),
-            "..",
-            "..",
-            "..",
-            "semantic_digital_twin",
-            "resources",
-            "stl",
-            "milk.stl",
-        )
-    ).create_world()
+    """
+    The frame of a body added to a world parsed from an STL file is published.
+    """
+    world = STLParser(file_path="package://iai_objects/objects/milk.stl").create_world()
     visual: Mesh = world.root.visual.shapes[0]
     world.root.visual.shapes[0] = visual
     with world.modify_world():
-        body2 = Body(name=PrefixedName("body2"))
+        body2 = Body(name=PrefixedName(name="body2"))
         body_C_body2 = FixedConnection(parent=world.root, child=body2)
-        world.add_connection(body_C_body2)
+        world.add_connection(connection=body_C_body2)
     tf_wrapper = TFWrapper(node=rclpy_node)
     tf_publisher = TFPublisher(node=rclpy_node, _world=world)
     viz = VizMarkerPublisher(_world=world, node=rclpy_node)
 
     assert tf_wrapper.wait_for_transform(
-        str(world.root.name),
-        str(body2.name),
+        target_frame=str(world.root.name),
+        source_frame=str(body2.name),
         timeout=Duration(seconds=1.0),
         time=Time(),
     )
@@ -252,18 +260,18 @@ def world_with_visible_bodies(*names: str) -> tuple[World, list[Body]]:
     Build a world whose root carries one body with a visual shape per given name.
     """
     world = World()
-    root = Body(name=PrefixedName("map"))
+    root = Body(name=PrefixedName(name="map"))
     bodies = [
         Body(
-            name=PrefixedName(name),
-            visual=ShapeCollection(shapes=[Box(scale=Scale(0.1, 0.1, 0.1))]),
+            name=PrefixedName(name=name),
+            visual=ShapeCollection(shapes=[Box(scale=Scale(x=0.1, y=0.1, z=0.1))]),
         )
         for name in names
     ]
     with world.modify_world():
-        world.add_body(root)
+        world.add_body(body=root)
         for body in bodies:
-            world.add_connection(FixedConnection(parent=root, child=body))
+            world.add_connection(connection=FixedConnection(parent=root, child=body))
     return world, bodies
 
 
@@ -308,7 +316,10 @@ def test_markers_of_equally_named_bodies_do_not_replace_each_other(rclpy_node):
     viz = VizMarkerPublisher(_world=world, node=rclpy_node)
 
     assert sorted((marker.ns, marker.id) for marker in viz.markers.markers) == sorted(
-        (viz.tf_publisher.tf_model_callback.frame_names.assign(body), shape_index)
+        (
+            viz.tf_publisher.tf_model_callback.frame_names.assign(entity=body),
+            shape_index,
+        )
         for body in bodies
         for shape_index, _ in enumerate(body.visual.shapes)
     )
@@ -328,7 +339,7 @@ def test_a_tf_publisher_is_started_while_nothing_publishes_tf(rclpy_node):
 
     viz = VizMarkerPublisher(_world=world, node=rclpy_node)
 
-    assert TFPublisher.all_callbacks_of_this_type_from_world(world) == [
+    assert TFPublisher.all_callbacks_of_this_type_from_world(world=world) == [
         viz.tf_publisher
     ]
 
@@ -359,20 +370,20 @@ def test_markers_are_stamped_by_the_tf_publisher_the_marker_publisher_starts(
     a different body for the plain name unless they share one assignment.
     """
     world = World()
-    root = Body(name=PrefixedName("map"))
+    root = Body(name=PrefixedName(name="map"))
     bodies = [
         Body(
-            name=PrefixedName("milk"),
-            visual=ShapeCollection(shapes=[Box(scale=Scale(0.1, 0.1, 0.1))]),
+            name=PrefixedName(name="milk"),
+            visual=ShapeCollection(shapes=[Box(scale=Scale(x=0.1, y=0.1, z=0.1))]),
         )
         for _ in range(2)
     ]
     with world.modify_world():
-        world.add_body(root)
+        world.add_body(body=root)
         for body in bodies:
-            world.add_body(body)
+            world.add_body(body=body)
         for body in reversed(bodies):
-            world.add_connection(FixedConnection(parent=root, child=body))
+            world.add_connection(connection=FixedConnection(parent=root, child=body))
 
     viz = VizMarkerPublisher(_world=world, node=rclpy_node)
 
@@ -385,11 +396,13 @@ def test_a_body_added_later_reaches_both_publishers_under_one_name(rclpy_node):
 
     with world.modify_world():
         world.add_connection(
-            FixedConnection(
+            connection=FixedConnection(
                 parent=world.root,
                 child=Body(
-                    name=PrefixedName("milk"),
-                    visual=ShapeCollection(shapes=[Box(scale=Scale(0.1, 0.1, 0.1))]),
+                    name=PrefixedName(name="milk"),
+                    visual=ShapeCollection(
+                        shapes=[Box(scale=Scale(x=0.1, y=0.1, z=0.1))]
+                    ),
                 ),
             )
         )
@@ -400,12 +413,14 @@ def test_a_body_added_later_reaches_both_publishers_under_one_name(rclpy_node):
 def test_region_markers_are_stamped_like_the_frames_they_share_a_name_with(rclpy_node):
     world, _ = world_with_visible_bodies("table")
     region = Region(
-        name=PrefixedName("table"),
-        area=ShapeCollection(shapes=[Box(scale=Scale(0.1, 0.1, 0.1))]),
+        name=PrefixedName(name="table"),
+        area=ShapeCollection(shapes=[Box(scale=Scale(x=0.1, y=0.1, z=0.1))]),
     )
     with world.modify_world():
-        world.add_region(region)
-        world.add_connection(FixedConnection(parent=world.root, child=region))
+        world.add_region(region=region)
+        world.add_connection(
+            connection=FixedConnection(parent=world.root, child=region)
+        )
 
     viz = VizMarkerPublisher(_world=world, node=rclpy_node)
 
@@ -432,7 +447,7 @@ def test_a_stopped_marker_publisher_is_no_longer_notified(rclpy_node):
 
     viz.stop()
 
-    assert VizMarkerPublisher.all_callbacks_of_this_type_from_world(world) == []
+    assert VizMarkerPublisher.all_callbacks_of_this_type_from_world(world=world) == []
 
 
 def test_stopping_the_marker_publisher_stops_the_tf_publisher_it_started(rclpy_node):
@@ -441,7 +456,7 @@ def test_stopping_the_marker_publisher_stops_the_tf_publisher_it_started(rclpy_n
 
     viz.stop()
 
-    assert TFPublisher.all_callbacks_of_this_type_from_world(world) == []
+    assert TFPublisher.all_callbacks_of_this_type_from_world(world=world) == []
 
 
 def test_stopping_the_marker_publisher_keeps_the_tf_publisher_it_was_given(rclpy_node):
@@ -451,4 +466,159 @@ def test_stopping_the_marker_publisher_keeps_the_tf_publisher_it_was_given(rclpy
 
     viz.stop()
 
-    assert TFPublisher.all_callbacks_of_this_type_from_world(world) == [tf_publisher]
+    assert TFPublisher.all_callbacks_of_this_type_from_world(world=world) == [
+        tf_publisher
+    ]
+
+
+# %% meshes RViz cannot load as they are
+
+
+def flat_grid(*, side: int) -> trimesh.Trimesh:
+    """
+    :param side: The number of vertices along each side of the grid.
+    :return: A flat square grid of ``side`` x ``side`` vertices and two triangles per
+        cell.
+    """
+    x, y = np.meshgrid(np.arange(side), np.arange(side))
+    vertices = np.column_stack([x.ravel(), y.ravel(), np.zeros(side * side)])
+    corners = (np.arange(side - 1)[:, None] * side + np.arange(side - 1)).ravel()
+    faces = np.concatenate(
+        [
+            np.column_stack([corners, corners + 1, corners + side + 1]),
+            np.column_stack([corners, corners + side + 1, corners + side]),
+        ]
+    )
+    return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+
+
+def world_showing(mesh: Mesh) -> World:
+    """
+    :param mesh: The mesh to show.
+    :return: A world whose only body has ``mesh`` as its visual shape.
+    """
+    world = World()
+    with world.modify_world():
+        world.add_body(
+            body=Body(
+                name=PrefixedName(name="grid"), visual=ShapeCollection(shapes=[mesh])
+            )
+        )
+    return world
+
+
+def mesh_markers(viz: VizMarkerPublisher) -> list[Marker]:
+    """
+    :return: The markers of the publisher that show a mesh file.
+    """
+    return [
+        marker for marker in viz.markers.markers if marker.type == Marker.MESH_RESOURCE
+    ]
+
+
+def marker_face_count(marker: Marker) -> int:
+    """
+    :return: The number of faces of the mesh file the marker shows.
+    """
+    mesh_file = marker.mesh_resource.removeprefix("file://")
+    return len(trimesh.load(mesh_file, force="mesh", process=False).faces)
+
+
+@pytest.fixture
+def grid_too_large_for_rviz() -> Mesh:
+    """
+    A flat grid of 183 x 183 vertices and 66248 faces: few enough vertices for RViz to
+    count its faces with 16 bits, but more faces than that.
+    """
+    return Mesh.from_trimesh(mesh=flat_grid(side=183))
+
+
+def test_no_marker_mesh_has_more_faces_than_rviz_counts_with_16_bits(
+    rclpy_node, grid_too_large_for_rviz
+):
+    """
+    RViz crashes on a mesh with fewer than 65536 vertices and more faces than it counts
+    with 16 bits, so such a mesh reaches it in parts.
+    """
+    viz = VizMarkerPublisher(
+        _world=world_showing(grid_too_large_for_rviz), node=rclpy_node
+    )
+
+    face_counts = [marker_face_count(marker) for marker in mesh_markers(viz)]
+    assert max(face_counts) <= RvizLoadableMeshes.largest_16_bit_count
+
+
+def test_the_parts_of_a_split_mesh_show_all_of_its_faces(
+    rclpy_node, grid_too_large_for_rviz
+):
+    """
+    Splitting a mesh for RViz loses no face.
+    """
+    viz = VizMarkerPublisher(
+        _world=world_showing(grid_too_large_for_rviz), node=rclpy_node
+    )
+
+    face_counts = [marker_face_count(marker) for marker in mesh_markers(viz)]
+    assert sum(face_counts) == len(grid_too_large_for_rviz.unscaled_mesh.faces)
+
+
+def test_the_parts_of_a_split_mesh_keep_its_color_and_origin(
+    rclpy_node, grid_too_large_for_rviz
+):
+    """
+    Each part is shown in the color and at the origin of the mesh it was split from.
+    """
+    grid_too_large_for_rviz.color = Color(hue=0.5, saturation=1.0)
+    grid_too_large_for_rviz.origin = (
+        HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(x=1.0)
+    )
+    viz = VizMarkerPublisher(
+        _world=world_showing(grid_too_large_for_rviz), node=rclpy_node
+    )
+
+    expected_color = grid_too_large_for_rviz.color.to_rgba()
+    for marker in mesh_markers(viz):
+        color = (marker.color.r, marker.color.g, marker.color.b, marker.color.a)
+        np.testing.assert_allclose(color, expected_color)
+        assert marker.pose.position.x == pytest.approx(1.0)
+
+
+def test_a_mesh_rviz_loads_is_shown_as_it_is(rclpy_node):
+    """
+    A mesh with no more faces than RViz counts with 16 bits keeps its own file.
+    """
+    mesh = Mesh.from_trimesh(mesh=flat_grid(side=10))
+    viz = VizMarkerPublisher(_world=world_showing(mesh), node=rclpy_node)
+
+    [marker] = mesh_markers(viz)
+    assert marker.mesh_resource == "file://" + str(mesh.local_file)
+
+
+def test_a_mesh_whose_file_stores_too_many_vertices_for_16_bits_is_shown_as_it_is(
+    rclpy_node,
+):
+    """
+    RViz counts the faces of a mesh whose file stores more vertices than 16 bits count
+    with 32 bits, so it keeps its own file even where welding would leave fewer.
+    """
+    grid = flat_grid(side=183)
+    grid.unmerge_vertices()
+    mesh = Mesh.from_trimesh(mesh=grid)
+    viz = VizMarkerPublisher(_world=world_showing(mesh), node=rclpy_node)
+
+    [marker] = mesh_markers(viz)
+    assert marker.mesh_resource == "file://" + str(mesh.local_file)
+
+
+def test_a_split_mesh_is_split_only_once(rclpy_node, grid_too_large_for_rviz):
+    """
+    Every model change reuses the parts of a mesh that was split before.
+    """
+    viz = VizMarkerPublisher(
+        _world=world_showing(grid_too_large_for_rviz), node=rclpy_node
+    )
+    resources = [marker.mesh_resource for marker in mesh_markers(viz)]
+
+    viz.notify_model_change()
+
+    assert [marker.mesh_resource for marker in mesh_markers(viz)] == resources

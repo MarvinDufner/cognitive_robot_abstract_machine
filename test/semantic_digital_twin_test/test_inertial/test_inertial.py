@@ -1,14 +1,29 @@
+"""
+Tests of inertia tensors, their principal moments and axes, and the data they reject.
+"""
+
+from __future__ import annotations
+
+
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose
 from scipy.spatial.transform import Rotation as R
 
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
-from krrood_spatial_math.spatial_types import RotationMatrix, Vector3
+from krrood_spatial_math.spatial_types import RotationMatrix, Vector3Dimensional
 from semantic_digital_twin.world_description.world_entity import Body
 from semantic_digital_twin.world_description.inertial_properties import (
     InertiaTensor,
     PrincipalMoments,
     PrincipalAxes,
+    NPMatrix3x3,
+    NPVector3,
+)
+from semantic_digital_twin.world_description.exceptions import (
+    ArrayShapeError,
+    AsymmetricInertiaTensorError,
+    NegativeMomentOfInertiaError,
 )
 
 moments_and_axes_values = [
@@ -58,13 +73,14 @@ moments_and_axes_values = [
 class TestComponentsAndAssembly:
     def test_principal_moments_properties(self):
         for moments_values, _ in moments_and_axes_values:
-            m = PrincipalMoments.from_values(*moments_values)
+            i1, i2, i3 = moments_values
+            m = PrincipalMoments.from_values(i1=i1, i2=i2, i3=i3)
             assert_allclose(m.data, moments_values, atol=1e-12)
 
     def test_principal_axes_properties(self):
         for _, axes_values in moments_and_axes_values:
             rotation_matrix = RotationMatrix(axes_values)
-            axes_1 = PrincipalAxes.from_rotation_matrix(rotation_matrix)
+            axes_1 = PrincipalAxes.from_rotation_matrix(rotation_matrix=rotation_matrix)
             axes_2 = PrincipalAxes(data=axes_values)
             axes_3 = axes_2.to_rotation_matrix().to_np()[:3, :3]
             assert_allclose(axes_1.data, axes_values, atol=1e-12)
@@ -81,7 +97,8 @@ class TestComponentsAndAssembly:
             ixz = expected_tensor[0, 2]
             iyz = expected_tensor[1, 2]
 
-            moments = PrincipalMoments.from_values(*moments_values)
+            i1, i2, i3 = moments_values
+            moments = PrincipalMoments.from_values(i1=i1, i2=i2, i3=i3)
             axes = PrincipalAxes(data=axes_values)
             tensor_from_principal = InertiaTensor.from_principal_moments_and_axes(
                 moments=moments, axes=axes
@@ -119,4 +136,41 @@ def test_a_body_whose_inertia_nobody_described_has_no_inertial():
     A placeholder mass would be taken for a real one, for instance by a physical
     simulation that would otherwise work it out from the body's shapes.
     """
-    assert Body(name=PrefixedName("undescribed")).inertial is None
+    assert Body(name=PrefixedName(name="undescribed")).inertial is None
+
+
+# %% data the inertial properties reject
+
+
+def test_a_3x3_matrix_rejects_an_array_of_another_shape():
+    """
+    A 2x2 array is no 3x3 matrix.
+    """
+    with pytest.raises(ArrayShapeError):
+        NPMatrix3x3(data=np.eye(2))
+
+
+def test_a_vector_of_three_rejects_an_array_of_another_shape():
+    """
+    An array of four elements is no vector of three.
+    """
+    with pytest.raises(ArrayShapeError):
+        NPVector3(data=np.zeros(4))
+
+
+def test_an_inertia_tensor_rejects_a_negative_moment_of_inertia():
+    """
+    A body cannot have a negative moment of inertia about an axis.
+    """
+    with pytest.raises(NegativeMomentOfInertiaError):
+        InertiaTensor.from_values(ixx=-1.0, iyy=1.0, izz=1.0, ixy=0.0, ixz=0.0, iyz=0.0)
+
+
+def test_an_inertia_tensor_rejects_an_asymmetric_matrix():
+    """
+    The products of inertia above and below the diagonal of a tensor are equal.
+    """
+    with pytest.raises(AsymmetricInertiaTensorError):
+        InertiaTensor(
+            data=np.array([[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        )

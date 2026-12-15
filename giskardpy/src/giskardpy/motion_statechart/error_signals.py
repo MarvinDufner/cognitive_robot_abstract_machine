@@ -1,3 +1,7 @@
+"""
+Differentiating expressions with respect to robot joint motion.
+"""
+
 from __future__ import annotations
 
 
@@ -50,4 +54,4 @@ def time_derivative_from_joint_motion(expression: Scalar) -> Scalar:
     )
     if not position_variables:
         return Scalar(0)
-    return expression.total_derivative(position_variables, velocity_variables)[0]
+    return expression.total_derivative(variables=position_variables, variables_dot=velocity_variables)[0]

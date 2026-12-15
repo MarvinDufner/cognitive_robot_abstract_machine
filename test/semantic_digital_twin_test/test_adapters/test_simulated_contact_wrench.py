@@ -26,16 +26,15 @@ from semantic_digital_twin.adapters.sensors.force_torque import (
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from krrood_spatial_math.spatial_types import (
-    HomogeneousTransformationMatrix,
-    Vector3,
+    HomogeneousTransformationMatrix3Dimensional,
+    Vector3Dimensional,
 )
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     FixedConnection,
-    PrismaticConnection,
+    ScrewAxisConnection,
 )
 from semantic_digital_twin.world_description.degree_of_freedom import (
-    DegreeOfFreedom,
     DegreeOfFreedomLimits,
 )
 from semantic_digital_twin.world_description.geometry import Box, Scale
@@ -49,7 +48,7 @@ pytestmark = pytest.mark.skipif(
 # %% a tool that can be lowered onto a floor
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ToolDrop:
     """
     The dimensions of a tool that slides down onto a floor, with a sensor beside it.
@@ -81,7 +80,7 @@ class ToolDrop:
     """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class LoweredToolWorld:
     """
     A world where one tool slides down onto a floor, and the handles a test needs.
@@ -137,42 +136,46 @@ def lowered_tool(tool_drop: ToolDrop) -> Iterator[LoweredToolWorld]:
     world = World()
     with world.modify_world():
         floor = Body(
-            name=PrefixedName("floor"),
+            name=PrefixedName(name="floor"),
             collision=ShapeCollection(
-                [Box(scale=Scale(2.0, 2.0, tool_drop.floor_thickness))]
-            ),
-        )
-        world.add_body(floor)
-        tool = Body(
-            name=PrefixedName("tool"),
-            collision=ShapeCollection(
-                [
+                shapes=[
                     Box(
                         scale=Scale(
-                            tool_drop.tool_width,
-                            tool_drop.tool_width,
-                            tool_drop.tool_width,
+                            x=2.0, y=2.0, z=tool_drop.floor_thickness
                         )
                     )
                 ]
             ),
         )
-        degree_of_freedom = DegreeOfFreedom(
-            name=PrefixedName("lift"),
-            limits=DegreeOfFreedomLimits.from_position_range_and_speed(
-                lower_position=-1.0, upper_position=1.0
+        world.add_body(body=floor)
+        tool = Body(
+            name=PrefixedName(name="tool"),
+            collision=ShapeCollection(
+                shapes=[
+                    Box(
+                        scale=Scale(
+                            x=tool_drop.tool_width,
+                            y=tool_drop.tool_width,
+                            z=tool_drop.tool_width,
+                        )
+                    )
+                ]
             ),
         )
-        world.add_degree_of_freedom(degree_of_freedom)
         world.add_connection(
-            PrismaticConnection(
-                name=PrefixedName("lift"),
+            connection=ScrewAxisConnection.create_with_dofs(
+                name=PrefixedName(name="lift"),
+                world=world,
                 parent=floor,
                 child=tool,
-                raw_dof=degree_of_freedom,
-                axis=Vector3.Z(reference_frame=tool),
+                screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                    axis=Vector3Dimensional.Z(reference_frame=tool)
+                ),
+                dof_limits=DegreeOfFreedomLimits.from_position_range_and_speed(
+                    lower_position=-1.0, upper_position=1.0
+                ),
                 parent_T_connection_expression=(
-                    HomogeneousTransformationMatrix.from_xyz_rpy(
+                    HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                         z=tool_drop.floor_thickness / 2
                         + tool_drop.tool_width / 2
                         + tool_drop.drop_height
@@ -180,22 +183,24 @@ def lowered_tool(tool_drop: ToolDrop) -> Iterator[LoweredToolWorld]:
                 ),
             )
         )
-        sensor_frame = Body(name=PrefixedName(SensorWithoutHardware.frame_name))
+        sensor_frame = Body(
+            name=PrefixedName(name=SensorWithoutHardware.frame_name)
+        )
         world.add_connection(
-            FixedConnection(
+            connection=FixedConnection(
                 parent=tool,
                 child=sensor_frame,
                 parent_T_connection_expression=(
-                    HomogeneousTransformationMatrix.from_xyz_rpy(
+                    HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                         x=tool_drop.sensor_offset, roll=np.pi
                     )
                 ),
             )
         )
         sensor = SensorWithoutHardware(
-            name=PrefixedName("sensor", prefix="test"), root=sensor_frame
+            name=PrefixedName(name="sensor", prefix="test"), root=sensor_frame
         )
-        world.add_semantic_annotations([sensor])
+        world.add_semantic_annotations(semantic_annotations=[sensor])
     simulation = MujocoSim(world=world, headless=True)
     simulation.start_stepped_simulation()
     yield LoweredToolWorld(world=world, tool=tool, sensor=sensor, simulation=simulation)
@@ -226,7 +231,7 @@ def test_a_landed_tool_is_pressed_along_the_sensors_own_axis(
     along its own -z.
     """
     reading = lowered_tool.contact_wrench()
-    lowered_tool.simulation.step_simulation(tool_drop.settling_time)
+    lowered_tool.simulation.step_simulation(duration=tool_drop.settling_time)
     model = lowered_tool.simulation.simulator._mj_model
     weight = float(model.body(lowered_tool.tool.name.name).mass[0]) * abs(
         float(model.opt.gravity[2])
@@ -249,7 +254,7 @@ def test_the_torque_is_the_push_about_the_sensors_own_origin(
     The sensor sits beside the tool, so the push it feels is a torque.
     """
     reading = lowered_tool.contact_wrench()
-    lowered_tool.simulation.step_simulation(tool_drop.settling_time)
+    lowered_tool.simulation.step_simulation(duration=tool_drop.settling_time)
 
     reading.apply()
 
@@ -269,7 +274,7 @@ def test_a_tool_the_simulation_does_not_hold_is_reported(
     """
     A tool the simulation does not know fails the reading instead of writing garbage.
     """
-    stranger = Body(name=PrefixedName("stranger"))
+    stranger = Body(name=PrefixedName(name="stranger"))
     reading = PhysicallySimulatedContactWrench(
         world=lowered_tool.world,
         tool=stranger,

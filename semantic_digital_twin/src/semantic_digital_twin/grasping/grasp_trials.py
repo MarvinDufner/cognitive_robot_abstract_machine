@@ -21,7 +21,7 @@ from semantic_digital_twin.grasping.object_relative_grasp import (
     ObjectRelativeGrasp,
     draw_grasps,
 )
-from semantic_digital_twin.semantic_annotations.mixins import HasGraspCandidates
+from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 
 # %% performing a grasp
 
@@ -33,7 +33,7 @@ class GraspPerformer(ABC):
     """
 
     @abstractmethod
-    def perform(self, grasp: GraspCandidate) -> GraspResult:
+    def perform(self, *, grasp: GraspCandidate) -> GraspResult:
         """
         :param grasp: The grasp to perform.
         :return: What happened to the object.
@@ -43,13 +43,13 @@ class GraspPerformer(ABC):
 # %% the trials
 
 
-@dataclass
+@dataclass(kw_only=True)
 class GraspTrialRecord:
     """
     One tried grasp as it is recorded.
     """
 
-    grasped_part: HasGraspCandidates
+    grasped_part: IsGraspable
     """
     The part the grasp was placed on.
     """
@@ -60,14 +60,14 @@ class GraspTrialRecord:
     """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class GraspTrials:
     """
     Grasps drawn from the statement of where an object's grasped part may be grasped,
     each tried and given its result.
     """
 
-    graspable: HasGraspCandidates
+    graspable: IsGraspable
     """
     The object to grasp.
     """
@@ -100,7 +100,7 @@ class GraspTrials:
     """
 
     @property
-    def grasped_part(self) -> HasGraspCandidates:
+    def grasped_part(self) -> IsGraspable:
         """
         :return: The part of the object the grasps are placed on.
         """
@@ -114,7 +114,7 @@ class GraspTrials:
         part = self.grasped_part
         strategy = self.grasp_strategy or part.grasp_strategy
         return draw_grasps(
-            strategy.statement(part, self.result_pattern),
+            strategy.statement(graspable=part, result_pattern=self.result_pattern),
             self.number_of_trials,
             self.model_registry,
         )
@@ -128,7 +128,9 @@ class GraspTrials:
         """
         part = self.grasped_part
         for grasp in self.drawn_grasps():
-            if not grasp.reaches_surface_of(part):
+            if not grasp.reaches_surface_of(graspable=part):
                 continue
-            grasp.result = self.performer.perform(grasp.grasp_candidate(part))
+            grasp.result = self.performer.perform(
+                grasp=grasp.grasp_candidate(graspable=part)
+            )
             yield GraspTrialRecord(grasped_part=part, grasp=grasp)

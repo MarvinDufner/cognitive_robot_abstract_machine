@@ -15,15 +15,14 @@ from krrood.parametrization.model_registries import (
     RelationalCircuitRegistry,
     UniformPriorRegistry,
 )
-from probabilistic_model.learning.jpt.jpt import JointProbabilityTree
-from probabilistic_model.probabilistic_circuit.relational.relational_probabilistic_circuit import (
+from krrood.probabilistic_models.learning.structure.jpt.jpt import JointProbabilityTree
+from krrood.probabilistic_models.probabilistic_circuit.relational.relational_probabilistic_circuit import (
     RelationalProbabilisticCircuit,
 )
-from krrood.entity_query_language.backends import ProbabilisticBackend
+from krrood.parametrization.probabilistic_backend import ProbabilisticBackend
 from krrood.entity_query_language.factories import a, and_, or_
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.exceptions import GraspNotOnObjectError
-from semantic_digital_twin.orm.ormatic_interface import SurfaceGraspDAO  # noqa: F401
 from semantic_digital_twin.grasping.object_relative_grasp import (
     GraspResult,
     draw_grasps,
@@ -33,9 +32,9 @@ from semantic_digital_twin.grasping.grasp_strategies import GraspFromAnySide
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
 from ._statements import allowed_intervals
 from krrood_spatial_math.spatial_types import (
-    HomogeneousTransformationMatrix,
-    Twist,
-    Vector3,
+    HomogeneousTransformationMatrix3Dimensional,
+    Displacement,
+    Vector3Dimensional,
 )
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import Mesh
@@ -55,12 +54,14 @@ def carton() -> Milk:
     """
     A box-shaped carton standing on its base, its middle at the origin.
     """
-    body = Body(name=PrefixedName("carton", prefix="surface_grasp"))
+    body = Body(name=PrefixedName(name="carton", prefix="surface_grasp"))
     body.collision = ShapeCollection(
-        [
+        shapes=[
             Mesh.from_trimesh(
                 mesh=trimesh.creation.box(extents=CARTON_EXTENTS),
-                origin=HomogeneousTransformationMatrix(reference_frame=body),
+                origin=HomogeneousTransformationMatrix3Dimensional(
+                    reference_frame=body
+                ),
             )
         ],
         reference_frame=body,
@@ -68,8 +69,8 @@ def carton() -> Milk:
     annotation = Milk(root=body)
     world = World()
     with world.modify_world():
-        world.add_kinematic_structure_entity(body)
-        world.add_semantic_annotation(annotation)
+        world.add_kinematic_structure_entity(kinematic_structure_entity=body)
+        world.add_semantic_annotation(semantic_annotation=annotation)
     return annotation
 
 
@@ -77,7 +78,7 @@ def grasp_frame(carton: Milk, surface_grasp: SurfaceGrasp) -> np.ndarray:
     """
     :return: The grasp frame of ``surface_grasp`` in the carton's own frame.
     """
-    return surface_grasp.grasp_candidate(carton).grasp_pose.to_np()
+    return surface_grasp.grasp_candidate(graspable=carton).grasp_pose.to_np()
 
 
 # %% grasps on the surface
@@ -138,11 +139,15 @@ def test_a_rolled_grasp_closes_along_a_turned_direction(carton):
 
 
 def test_a_point_above_the_object_is_not_on_its_surface(carton):
+    """
+    A grasp above the object lies off its surface, so no grasp candidate can be made from
+    it.
+    """
     above = SurfaceGrasp(yaw=0.0, height=1.5, depth=0.0, pitch=0.0, roll=0.0)
 
-    assert not above.reaches_surface_of(carton)
+    assert not above.reaches_surface_of(graspable=carton)
     with pytest.raises(GraspNotOnObjectError):
-        above.grasp_candidate(carton)
+        above.grasp_candidate(graspable=carton)
 
 
 # %% statements of where to grasp
@@ -184,7 +189,7 @@ def test_drawn_grasps_lie_where_the_statement_allows():
 
 
 def test_drawing_no_grasps_draws_none(carton):
-    assert draw_grasps(carton.grasp_strategy.statement(carton), 0) == []
+    assert draw_grasps(carton.grasp_strategy.statement(graspable=carton), 0) == []
 
 
 def test_every_parameter_of_a_surface_grasp_needs_bounds():
@@ -195,14 +200,14 @@ def test_every_parameter_of_a_surface_grasp_needs_bounds():
         list(
             statement.evaluate(
                 backend=ProbabilisticBackend(
-                    UniformPriorRegistry(), number_of_samples=1
+                    model_registry=UniformPriorRegistry(), number_of_samples=1
                 )
             )
         )
 
 
 def test_a_carton_is_grasped_up_to_half_its_narrower_side_deep(carton):
-    allowed = allowed_intervals(carton.grasp_strategy.statement(carton))
+    allowed = allowed_intervals(carton.grasp_strategy.statement(graspable=carton))
 
     assert allowed["depth"].simple_sets[-1].upper == pytest.approx(
         min(CARTON_EXTENTS[:2]) / 2
@@ -211,13 +216,13 @@ def test_a_carton_is_grasped_up_to_half_its_narrower_side_deep(carton):
 
 def test_a_grasp_from_any_side_lies_within_the_bounds_asked(carton):
     strategy = GraspFromAnySide(
-        height=Bounds(0.3, 0.7),
-        depth=Bounds(0.1, 0.4),
-        yaw=Bounds(0.5, 1.5),
-        pitch=Bounds(0.1, 0.3),
-        roll=Bounds(-0.2, 0.1),
+        height=Bounds(lower=0.3, upper=0.7),
+        depth=Bounds(lower=0.1, upper=0.4),
+        yaw=Bounds(lower=0.5, upper=1.5),
+        pitch=Bounds(lower=0.1, upper=0.3),
+        roll=Bounds(lower=-0.2, upper=0.1),
     )
-    allowed = allowed_intervals(strategy.statement(carton))
+    allowed = allowed_intervals(strategy.statement(graspable=carton))
     narrower_extent = min(CARTON_EXTENTS[:2])
 
     assert allowed["height"].simple_sets[0].lower == pytest.approx(
@@ -249,19 +254,15 @@ fraction of the carton's height.
 """
 
 
-def small_twist(rng: np.random.Generator, rise: float) -> Twist:
+def small_displacement(rng: np.random.Generator, rise: float) -> Displacement:
     """
-    :param rise: How far the twist moves upwards, in meters.
-    :return: A twist that moves ``rise`` upwards while turning by a few degrees about a
+    :param rise: How far the displacement moves upwards, in meters.
+    :return: A displacement that moves ``rise`` upwards while turning by a few degrees about a
         random axis.
     """
-    rotation_vector = rng.normal(0.0, 0.05, 3)
-    return Twist.from_transformation(
-        HomogeneousTransformationMatrix.from_xyz_axis_angle(
-            z=rise,
-            axis=Vector3(*rotation_vector),
-            angle=float(np.linalg.norm(rotation_vector)),
-        )
+    return Displacement(
+        translation=Vector3Dimensional(0.0, 0.0, rise),
+        rotation_vector=Vector3Dimensional(*rng.normal(0.0, 0.05, 3)),
     )
 
 
@@ -271,18 +272,18 @@ def learned_carton_model(carton) -> RelationalCircuitRegistry:
     :return: A model learned from synthetic trials on the carton, in which the grasps
         above :data:`LIFTING_HEIGHT` lift it and the others do not.
     """
-    grasps = draw_grasps(carton.grasp_strategy.statement(carton), 300)
+    grasps = draw_grasps(carton.grasp_strategy.statement(graspable=carton), 300)
     rng = np.random.default_rng(0)
     for grasp in grasps:
         raised = grasp.height > LIFTING_HEIGHT
         grasp.result = GraspResult(
             object_raised=raised,
             motion_completed=True,
-            object_displacement=small_twist(rng, 0.2 if raised else 0.0),
-            slip=small_twist(rng, 0.0 if raised else -0.2),
+            object_displacement=small_displacement(rng, 0.2 if raised else 0.0),
+            slip=small_displacement(rng, 0.0 if raised else -0.2),
         )
     return RelationalCircuitRegistry(
-        RelationalProbabilisticCircuit(
+        relational_probabilistic_circuit=RelationalProbabilisticCircuit(
             learning_method=JointProbabilityTree(minimum_samples_per_leaf=20)
         ).fit(grasps, SurfaceGrasp)
     )
@@ -290,7 +291,9 @@ def learned_carton_model(carton) -> RelationalCircuitRegistry:
 
 def test_a_learned_model_answers_with_lifting_grasps(carton, learned_carton_model):
     grasps = draw_grasps(
-        carton.grasp_strategy.statement(carton, GraspResult.lifting_pattern),
+        carton.grasp_strategy.statement(
+            graspable=carton, result_pattern=GraspResult.lifting_pattern
+        ),
         50,
         learned_carton_model,
     )
@@ -299,21 +302,26 @@ def test_a_learned_model_answers_with_lifting_grasps(carton, learned_carton_mode
     for grasp in grasps:
         assert grasp.height > LIFTING_HEIGHT
         assert grasp.result.lifted
-        assert isinstance(grasp.result.slip.translation, Vector3)
-        assert isinstance(grasp.result.slip.rotation_vector, Vector3)
+        assert isinstance(grasp.result.slip.translation, Vector3Dimensional)
+        assert isinstance(grasp.result.slip.rotation_vector, Vector3Dimensional)
 
 
 def test_a_uniform_prior_cannot_answer_for_lifting_grasps(carton):
     with pytest.raises(UnboundedParameterError):
         draw_grasps(
-            carton.grasp_strategy.statement(carton, GraspResult.lifting_pattern), 1
+            carton.grasp_strategy.statement(
+                graspable=carton, result_pattern=GraspResult.lifting_pattern
+            ),
+            1,
         )
 
 
 def test_an_annotation_given_a_model_draws_its_grasps_from_it(
     carton, learned_carton_model
 ):
-    grasps = carton.grasp_candidates(learned_carton_model, GraspResult.lifting_pattern)
+    grasps = carton.grasp_candidates(
+        model_registry=learned_carton_model, result_pattern=GraspResult.lifting_pattern
+    )
     lowest, highest = carton.grasp_surface().bounds
     lifting_height = lowest[2] + LIFTING_HEIGHT * (highest[2] - lowest[2])
 

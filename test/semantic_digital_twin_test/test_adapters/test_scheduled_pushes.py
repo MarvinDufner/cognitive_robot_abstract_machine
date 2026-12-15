@@ -34,9 +34,9 @@ def forces_read_cycle_by_cycle(
     forces = []
     for _ in range(cycles):
         schedule.apply()
-        world_R_sensor = world.compute_forward_kinematics_np(world.root, sensor.root)[
-            :3, :3
-        ]
+        world_R_sensor = world.compute_forward_kinematics_np(
+            root=world.root, tip=sensor.root
+        )[:3, :3]
         forces.append(world_R_sensor @ sensor.measured_wrench.force)
     return forces
 

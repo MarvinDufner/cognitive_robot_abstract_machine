@@ -36,7 +36,7 @@ from semantic_digital_twin.datastructures.definitions import StaticJointState
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.robots.tracy import Tracy
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Sponge
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix3Dimensional
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
 
@@ -66,11 +66,11 @@ def sponge_and_fingertips(
     """
     end_effector = demonstration.wiping_arm(world).end_effector
     tool_frame = end_effector.tool_frame
-    sponge = world.get_body_by_name(demonstration.sponge_name)
+    sponge = world.get_body_by_name(name=demonstration.sponge_name)
     return (
-        sponge.collision.as_bounding_box_collection_in_frame(tool_frame).bounding_box(),
+        sponge.collision.bounding_box_collection_in_frame(tool_frame).bounding_box(),
         [
-            tip.collision.as_bounding_box_collection_in_frame(tool_frame).bounding_box()
+            tip.collision.bounding_box_collection_in_frame(tool_frame).bounding_box()
             for tip in end_effector.fingertips.both
         ],
     )
@@ -163,7 +163,7 @@ def test_the_bench_top_is_the_surface_and_not_the_fixture_standing_on_it() -> No
     """
     demonstration, world = populated_demonstration()
     bench = demonstration.wiped_surface(world)
-    boxes = list(bench.collision.as_bounding_box_collection_in_frame(world.root))
+    boxes = list(bench.collision.bounding_box_collection_in_frame(world.root))
     spot = demonstration.first_patch(world).centre.to_np()[:3, 3]
 
     height = demonstration.surface_height(world)
@@ -185,7 +185,7 @@ def test_the_wiped_patch_lies_on_the_bench_top() -> None:
     demonstration, world = populated_demonstration()
     footprint = (
         demonstration.wiped_surface(world)
-        .collision.as_bounding_box_collection_in_frame(world.root)
+        .collision.bounding_box_collection_in_frame(world.root)
         .bounding_box()
     )
     patch = demonstration.first_patch(world)
@@ -210,7 +210,7 @@ def test_the_wiped_patch_stays_clear_of_what_stands_on_the_bench() -> None:
     hand = [
         box
         for body in end_effector.bodies_with_collision
-        for box in body.collision.as_bounding_box_collection_in_frame(
+        for box in body.collision.bounding_box_collection_in_frame(
             end_effector.tool_frame
         )
     ]
@@ -235,7 +235,7 @@ def test_the_wiped_patch_stays_clear_of_what_stands_on_the_bench() -> None:
         box
         for body in world.bodies_with_collision
         if body not in arm_links
-        for box in body.collision.as_bounding_box_collection_in_frame(world.root)
+        for box in body.collision.bounding_box_collection_in_frame(world.root)
         if top < box.max_z and box.min_z < top + swept_height
     ]
 
@@ -396,7 +396,7 @@ def bench_ridges(
     :return: The box of every ridge, in the world frame.
     """
     return [
-        body.collision.as_bounding_box_collection_in_frame(world.root).bounding_box()
+        body.collision.bounding_box_collection_in_frame(world.root).bounding_box()
         for body in world.bodies
         if body.name.name.startswith(demonstration.ridge_name_prefix)
     ]
@@ -411,7 +411,7 @@ def test_the_ridges_cover_the_patch_along_its_lanes(
     """
     demonstration, world = ridged_bench
     patch = demonstration.first_patch(world)
-    patch_T_world = HomogeneousTransformationMatrix.invert_numeric_matrix(
+    patch_T_world = HomogeneousTransformationMatrix3Dimensional.invert_numeric_matrix(
         patch.centre.to_np()
     )
 
@@ -444,7 +444,7 @@ def test_every_ridge_lies_on_the_bench_top(
     bench_top = max(
         demonstration.wiped_surface(
             world
-        ).collision.as_bounding_box_collection_in_frame(world.root),
+        ).collision.bounding_box_collection_in_frame(world.root),
         key=lambda box: box.max_x - box.min_x,
     )
 
@@ -536,7 +536,7 @@ def test_the_abort_lifts_the_sponge_off_the_bench_before_it_cancels_the_plan() -
         executor.compile(demonstration.build_statechart(executor.context))
         with pytest.raises(ContactForceExceeded):
             executor.execute()
-        sponge = world.get_semantic_annotations_by_type(Sponge)[0]
+        sponge = world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge)[0]
         face_height = (
             sponge.get_tool_frame().global_pose.z
             - sponge.contact_face_distance

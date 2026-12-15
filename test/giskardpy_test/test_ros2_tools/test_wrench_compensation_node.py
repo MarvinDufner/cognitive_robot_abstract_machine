@@ -25,7 +25,7 @@ from giskardpy.ros2_tools.wrench_compensation_node import (
     WrenchCompensationNode,
     WrenchGravityCompensator,
 )
-from krrood.ormatic.utils import classproperty
+from krrood.patterns.classproperty import classproperty
 from krrood_spatial_math.spatial_types import Quaternion, RotationMatrix
 from semantic_digital_twin.datastructures.wrench import Wrench
 from semantic_digital_twin.robots.hsrb import (

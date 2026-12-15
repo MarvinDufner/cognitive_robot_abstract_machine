@@ -1,3 +1,8 @@
+"""
+Tests of motions that keep running while bodies of the world are moved to another
+parent, and of how the robot comes to rest before that happens.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -15,7 +20,7 @@ from cramph.nodes_for_testing import ConstTrueNode
 
 from cramph.composites import Sequence
 from cramph.context import StatechartContext
-from cramph.data_types import LifeCycleValues
+from cramph.data_types import LifeCycleValue
 from cramph.executor import StatechartExecutor
 from cramph.statechart import Statechart
 from cramph.world_modification_nodes import MoveBranch
@@ -23,14 +28,17 @@ from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.graph_node import EndMotion
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     Connection6DoF,
     FixedConnection,
 )
 from semantic_digital_twin.world_description.world_entity import Body
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 
 # %% helpers
 
@@ -39,13 +47,13 @@ def _add_box_next_to_the_robot(world: World) -> Body:
     """
     :return: A box fixed to the root of `world`, half a metre in front of the origin.
     """
-    box = Body(name=PrefixedName("box"))
+    box = Body(name=PrefixedName(name="box"))
     with world.modify_world():
         world.add_connection(
-            FixedConnection(
+            connection=FixedConnection(
                 parent=world.root,
                 child=box,
-                parent_T_connection_expression=HomogeneousTransformationMatrix.from_xyz_rpy(
+                parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                     x=0.5
                 ),
             )
@@ -59,65 +67,74 @@ def _add_box_next_to_the_robot(world: World) -> Body:
 def test_a_motion_built_before_a_body_was_moved_moves_it_with_its_new_parent(
     cylinder_bot_world: World,
 ) -> None:
+    """
+    A motion built while a box stood on its own still brings the box to its goal pose
+    after the box was moved onto the robot.
+    """
     world = cylinder_bot_world
     box = _add_box_next_to_the_robot(world)
-    robot = world.get_kinematic_structure_entity_by_name("bot")
+    robot = world.get_kinematic_structure_entity_by_name(name="bot")
     executor = StatechartExecutor(
         context=StatechartContext(world=world), extensions=[MotionControl()]
     )
     statechart = Statechart(context=executor.context)
-    goal_pose = Pose.from_xyz_rpy(x=1.5, reference_frame=world.root)
+    goal_pose = Pose3Dimensional.from_xyz_rpy(x=1.5, reference_frame=world.root)
     statechart.add_node(
-        carry := Sequence(
-            nodes=[
-                CartesianPose(
-                    root_link=world.root,
-                    tip_link=robot,
-                    goal_pose=Pose.from_xyz_rpy(x=0.2, reference_frame=world.root),
-                    name="approach",
-                ),
-                MoveBranch(branch_root=box, new_parent=robot),
-                CartesianPose(
-                    root_link=world.root,
-                    tip_link=box,
-                    goal_pose=goal_pose,
-                    name="carry",
-                ),
-            ]
+        node=(
+            carry := Sequence(
+                nodes=[
+                    CartesianPose(
+                        kinematic_chain=KinematicChain(root=world.root, tip=robot),
+                        goal_pose=Pose3Dimensional.from_xyz_rpy(
+                            x=0.2, reference_frame=world.root
+                        ),
+                        name="approach",
+                    ),
+                    MoveBranch(branch_root=box, new_parent=robot),
+                    CartesianPose(
+                        kinematic_chain=KinematicChain(root=world.root, tip=box),
+                        goal_pose=goal_pose,
+                        name="carry",
+                    ),
+                ]
+            )
         )
     )
-    statechart.add_node(EndMotion.when_true(carry))
+    statechart.add_node(node=EndMotion.when_true(node=carry))
 
-    executor.compile(statechart)
+    executor.compile(statechart=statechart)
     executor.tick_until_end()
 
-    assert carry.life_cycle_state == LifeCycleValues.SUCCEEDED
+    assert carry.life_cycle_state == LifeCycleValue.SUCCEEDED
     assert np.allclose(
-        world.compute_forward_kinematics(world.root, box), goal_pose, atol=0.02
+        world.compute_forward_kinematics(root=world.root, tip=box), goal_pose, atol=0.02
     )
 
 
 def test_building_the_nodes_again_registers_no_further_variables(
     cylinder_bot_world: World,
 ) -> None:
+    """
+    Building the nodes again after a body was moved reuses the variables already
+    registered.
+    """
     world = cylinder_bot_world
     box = _add_box_next_to_the_robot(world)
-    robot = world.get_kinematic_structure_entity_by_name("bot")
+    robot = world.get_kinematic_structure_entity_by_name(name="bot")
     executor = StatechartExecutor(
         context=StatechartContext(world=world), extensions=[MotionControl()]
     )
     statechart = Statechart(context=executor.context)
     statechart.add_node(
-        CartesianPose(
-            root_link=world.root,
-            tip_link=robot,
-            goal_pose=Pose.from_xyz_rpy(x=0.2, reference_frame=world.root),
+        node=CartesianPose(
+            kinematic_chain=KinematicChain(root=world.root, tip=robot),
+            goal_pose=Pose3Dimensional.from_xyz_rpy(x=0.2, reference_frame=world.root),
         )
     )
-    executor.compile(statechart)
+    executor.compile(statechart=statechart)
     variable_count = len(executor.context.float_variable_data.data)
 
-    world.move_branch(box, robot)
+    world.move_branch(branch_root=box, new_parent=robot)
     executor.tick()
 
     assert len(executor.context.float_variable_data.data) == variable_count
@@ -131,7 +148,7 @@ How many ticks a test waits for the robot to come to rest before it gives up.
 """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ChooserNotingTheSpeed(ChildChooser[CompositeNodeChoosingItsChild]):
     """
     Chooses one prepared child, noting how fast the robot was moving when it was asked.
@@ -153,7 +170,7 @@ class ChooserNotingTheSpeed(ChildChooser[CompositeNodeChoosingItsChild]):
     """
 
     def choose_child(
-        self, node: CompositeNodeChoosingItsChild
+        self, *, node: CompositeNodeChoosingItsChild
     ) -> StatechartNode | None:
         self.speeds_when_asked.append(_fastest_velocity(self.world))
         return self.child
@@ -174,25 +191,26 @@ def test_a_moving_robot_decelerates_to_rest_before_a_child_is_chosen(
     slowing it down rather than by its velocities being cut to zero.
     """
     world = cylinder_bot_world
-    robot = world.get_kinematic_structure_entity_by_name("bot")
+    robot = world.get_kinematic_structure_entity_by_name(name="bot")
     motion_control = MotionControl()
     executor = StatechartExecutor(
         context=StatechartContext(world=world), extensions=[motion_control]
     )
     chooser = ChooserNotingTheSpeed(world=world, child=ConstTrueNode())
-    executor.context.add_extension(ChildChooserAccess(choosers=[chooser]))
+    executor.context.add_extension(extension=ChildChooserAccess(choosers=[chooser]))
     statechart = Statechart(context=executor.context)
     statechart.add_node(
-        CartesianPose(
-            root_link=world.root,
-            tip_link=robot,
-            goal_pose=Pose.from_xyz_rpy(x=5, reference_frame=world.root),
+        node=CartesianPose(
+            kinematic_chain=KinematicChain(root=world.root, tip=robot),
+            goal_pose=Pose3Dimensional.from_xyz_rpy(x=5, reference_frame=world.root),
         )
     )
-    statechart.add_node(driving_a_while := CountTicks(ticks=20))
-    statechart.add_node(choosing := CompositeNodeChoosingItsChild(name="choosing"))
+    statechart.add_node(node=(driving_a_while := CountTicks(ticks=20)))
+    statechart.add_node(
+        node=(choosing := CompositeNodeChoosingItsChild(name="choosing"))
+    )
     choosing.start_condition = driving_a_while.observes_true
-    executor.compile(statechart)
+    executor.compile(statechart=statechart)
 
     speeds_while_holding = []
     for _ in range(MAXIMUM_TICKS):
@@ -200,7 +218,7 @@ def test_a_moving_robot_decelerates_to_rest_before_a_child_is_chosen(
             break
         executor.tick()
         holding_still = (
-            choosing.life_cycle_state == LifeCycleValues.RUNNING
+            choosing.life_cycle_state == LifeCycleValue.RUNNING
             and not chooser.speeds_when_asked
         )
         if holding_still:
@@ -221,12 +239,14 @@ def test_a_degree_of_freedom_the_controller_does_not_command_leaves_the_robot_at
     not the robot moving.
     """
     world = cylinder_bot_world
-    robot = world.get_kinematic_structure_entity_by_name("bot")
-    free_box = Body(name=PrefixedName("free_box"))
+    robot = world.get_kinematic_structure_entity_by_name(name="bot")
+    free_box = Body(name=PrefixedName(name="free_box"))
     with world.modify_world():
         world.add_connection(
-            free_connection := Connection6DoF.create_with_dofs(
-                world=world, parent=world.root, child=free_box
+            connection=(
+                free_connection := Connection6DoF.create_with_dofs(
+                    world=world, parent=world.root, child=free_box
+                )
             )
         )
     motion_control = MotionControl()
@@ -235,40 +255,42 @@ def test_a_degree_of_freedom_the_controller_does_not_command_leaves_the_robot_at
     )
     statechart = Statechart(context=executor.context)
     statechart.add_node(
-        CartesianPose(
-            root_link=world.root,
-            tip_link=robot,
-            goal_pose=Pose.from_xyz_rpy(x=0.2, reference_frame=world.root),
+        node=CartesianPose(
+            kinematic_chain=KinematicChain(root=world.root, tip=robot),
+            goal_pose=Pose3Dimensional.from_xyz_rpy(x=0.2, reference_frame=world.root),
         )
     )
-    executor.compile(statechart)
+    executor.compile(statechart=statechart)
     world.state[free_connection.dofs[0].id].velocity = 1.0
 
-    assert motion_control.before_recompile(executor)
+    assert motion_control.before_recompile(executor=executor)
 
 
 def test_the_speed_at_rest_given_to_a_motion_control_decides_when_the_robot_is_at_rest(
     cylinder_bot_world: World,
 ) -> None:
+    """
+    The robot counts as at rest below the speed at rest given to its motion control, and
+    not above it.
+    """
     world = cylinder_bot_world
-    robot = world.get_kinematic_structure_entity_by_name("bot")
+    robot = world.get_kinematic_structure_entity_by_name(name="bot")
     motion_control = MotionControl(speed_at_rest=0.5)
     executor = StatechartExecutor(
         context=StatechartContext(world=world), extensions=[motion_control]
     )
     statechart = Statechart(context=executor.context)
     statechart.add_node(
-        CartesianPose(
-            root_link=world.root,
-            tip_link=robot,
-            goal_pose=Pose.from_xyz_rpy(x=0.2, reference_frame=world.root),
+        node=CartesianPose(
+            kinematic_chain=KinematicChain(root=world.root, tip=robot),
+            goal_pose=Pose3Dimensional.from_xyz_rpy(x=0.2, reference_frame=world.root),
         )
     )
-    executor.compile(statechart)
+    executor.compile(statechart=statechart)
     commanded = motion_control.qp_controller.active_degrees_of_freedom[0]
 
     world.state[commanded.id].velocity = motion_control.speed_at_rest / 2
-    assert motion_control.before_recompile(executor)
+    assert motion_control.before_recompile(executor=executor)
 
     world.state[commanded.id].velocity = motion_control.speed_at_rest * 2
-    assert not motion_control.before_recompile(executor)
+    assert not motion_control.before_recompile(executor=executor)

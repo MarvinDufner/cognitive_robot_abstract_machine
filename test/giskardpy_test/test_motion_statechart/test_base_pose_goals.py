@@ -13,44 +13,49 @@ from cramph.executor import StatechartExecutor
 from cramph.node import StatechartNode
 from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
-from giskardpy.motion_statechart.goals.base_pose_goals import (
+from giskardpy.motion_statechart.tasks.drive_tasks import (
     MobileBasePoseGoal,
     DifferentialDriveBaseGoal,
     HolonomicBaseGoal,
-)
-from giskardpy.motion_statechart.exceptions import RobotWithoutMobileBaseError
-from giskardpy.motion_statechart.graph_node import EndMotion
-from giskardpy.motion_statechart.monitors.overwrite_state_monitors import SetOdometry
-from giskardpy.motion_statechart.tasks.drive_tasks import (
     BaseOrientation,
     BasePosition,
     DrivenBaseRotation,
 )
+from giskardpy.motion_statechart.exceptions import RobotWithoutMobileBaseError
+from giskardpy.motion_statechart.graph_node import EndMotion
+from giskardpy.motion_statechart.monitors.overwrite_state_monitors import SetOdometry
 from semantic_digital_twin.robots.minimal_robot import MinimalRobot
 from semantic_digital_twin.robots.pr2 import PR2
 from semantic_digital_twin.robots.robot_parts import MobileBase
 from semantic_digital_twin.robots.stretch import Stretch
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Pose
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Pose3Dimensional,
+)
 from semantic_digital_twin.world_description.derivatives import Derivatives
 from semantic_digital_twin.world import World
 
 # %% building a goal for a robot
 
 
-def _target(world: World) -> Pose:
+def _target(world: World) -> Pose3Dimensional:
     """
     :return: A pose for the base, away from the origin of `world` and turned.
     """
-    return Pose.from_xyz_rpy(1, 2, 0, yaw=0.5, reference_frame=world.root)
+    return Pose3Dimensional.from_xyz_rpy(1, 2, 0, yaw=0.5, reference_frame=world.root)
 
 
 def test_a_holonomic_base_goal_moves_the_root_of_the_robot(
     pr2_world_copy: World,
 ) -> None:
-    robot = pr2_world_copy.get_semantic_annotations_by_type(PR2)[0]
+    robot = pr2_world_copy.get_semantic_annotations_by_type(
+        semantic_annotation_type=PR2
+    )[0]
     target = _target(pr2_world_copy)
 
-    goal = HolonomicBaseGoal.moving_base_of(robot, target, threshold=0.05)
+    goal = HolonomicBaseGoal.moving_base_of(
+        robot=robot, goal_pose=target, threshold=0.05
+    )
 
     assert goal.mobile_base is robot.mobile_base
     assert goal.goal_pose is target
@@ -60,10 +65,14 @@ def test_a_holonomic_base_goal_moves_the_root_of_the_robot(
 def test_a_differential_drive_goal_drives_the_drive_of_the_robot(
     stretch_world_copy: World,
 ) -> None:
-    robot = stretch_world_copy.get_semantic_annotations_by_type(Stretch)[0]
+    robot = stretch_world_copy.get_semantic_annotations_by_type(
+        semantic_annotation_type=Stretch
+    )[0]
     target = _target(stretch_world_copy)
 
-    goal = DifferentialDriveBaseGoal.moving_base_of(robot, target, threshold=0.05)
+    goal = DifferentialDriveBaseGoal.moving_base_of(
+        robot=robot, goal_pose=target, threshold=0.05
+    )
 
     assert goal.mobile_base is robot.mobile_base
     assert goal.goal_pose is target
@@ -74,10 +83,14 @@ def test_a_differential_drive_goal_drives_the_drive_of_the_robot(
 def test_a_drive_goal_cannot_move_a_robot_without_a_mobile_base(
     self_collision_bot_world: World, goal_type: type[MobileBasePoseGoal]
 ) -> None:
-    robot = self_collision_bot_world.get_semantic_annotations_by_type(MinimalRobot)[0]
+    robot = self_collision_bot_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=MinimalRobot
+    )[0]
 
     with pytest.raises(RobotWithoutMobileBaseError) as raised:
-        goal_type.moving_base_of(robot, _target(self_collision_bot_world), 0.05)
+        goal_type.moving_base_of(
+            robot=robot, goal_pose=_target(self_collision_bot_world), threshold=0.05
+        )
 
     assert raised.value.robot is robot
 
@@ -85,10 +98,12 @@ def test_a_drive_goal_cannot_move_a_robot_without_a_mobile_base(
 def test_setting_the_odometry_writes_the_connection_above_the_robot(
     pr2_world_copy: World,
 ) -> None:
-    robot = pr2_world_copy.get_semantic_annotations_by_type(PR2)[0]
+    robot = pr2_world_copy.get_semantic_annotations_by_type(
+        semantic_annotation_type=PR2
+    )[0]
     target = _target(pr2_world_copy)
 
-    goal = SetOdometry.moving_base_of(robot, target, threshold=0.05)
+    goal = SetOdometry.moving_base_of(robot=robot, goal_pose=target, threshold=0.05)
 
     assert goal.odom_connection is robot.root.parent_connection
     np.testing.assert_allclose(goal.base_pose.to_np(), target.to_np())
@@ -106,8 +121,8 @@ def _compiled(world: World, goal: StatechartNode) -> StatechartExecutor:
         context=StatechartContext(world=world), extensions=[MotionControl()]
     )
     statechart = Statechart(context=executor.context)
-    statechart.add_node(goal)
-    statechart.add_node(EndMotion.when_true(goal))
+    statechart.add_node(node=goal)
+    statechart.add_node(node=EndMotion.when_true(node=goal))
     executor.compile(statechart=statechart)
     return executor
 
@@ -126,8 +141,12 @@ def _equality_constraint_counts(goal: MobileBasePoseGoal) -> list[int]:
 def test_a_holonomic_base_goal_constrains_only_x_y_and_yaw(
     cylinder_bot_world: World,
 ) -> None:
-    robot = cylinder_bot_world.get_semantic_annotations_by_type(MinimalRobot)[0]
-    goal = HolonomicBaseGoal.moving_base_of(robot, _target(cylinder_bot_world), 0.01)
+    robot = cylinder_bot_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=MinimalRobot
+    )[0]
+    goal = HolonomicBaseGoal.moving_base_of(
+        robot=robot, goal_pose=_target(cylinder_bot_world), threshold=0.01
+    )
 
     _compiled(cylinder_bot_world, goal)
 
@@ -139,7 +158,7 @@ def test_a_differential_drive_goal_constrains_only_x_y_and_yaw(
 ) -> None:
     goal = DifferentialDriveBaseGoal(
         mobile_base=cylinder_bot_diff_world.get_semantic_annotations_by_type(
-            MobileBase
+            semantic_annotation_type=MobileBase
         )[0],
         goal_pose=_target(cylinder_bot_diff_world),
     )
@@ -156,8 +175,10 @@ def test_a_holonomic_base_goal_reaches_the_pose_on_the_floor_below_its_target(
     A target above the floor or tilted is reached once the base stands below it facing
     its way, which the base can do without lifting or tilting.
     """
-    robot = cylinder_bot_world.get_semantic_annotations_by_type(MinimalRobot)[0]
-    target = Pose.from_xyz_rpy(
+    robot = cylinder_bot_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=MinimalRobot
+    )[0]
+    target = Pose3Dimensional.from_xyz_rpy(
         1,
         -0.5,
         0.3,
@@ -166,7 +187,9 @@ def test_a_holonomic_base_goal_reaches_the_pose_on_the_floor_below_its_target(
         yaw=2.0,
         reference_frame=cylinder_bot_world.root,
     )
-    goal = HolonomicBaseGoal.moving_base_of(robot, target, 0.01)
+    goal = HolonomicBaseGoal.moving_base_of(
+        robot=robot, goal_pose=target, threshold=0.01
+    )
     executor = _compiled(cylinder_bot_world, goal)
 
     executor.tick_until_end()
@@ -194,12 +217,14 @@ def _peak_yaw_per_tick_towards(
         the velocity limit of the drive that the limit does not set the speed.
     :return: The largest angle the base turned within one control cycle.
     """
-    base = world.get_semantic_annotations_by_type(MinimalRobot)[0].root
+    base = world.get_semantic_annotations_by_type(
+        semantic_annotation_type=MinimalRobot
+    )[0].root
     turn = BaseOrientation(
-        base=base,
-        goal_pose=Pose.from_xyz_rpy(yaw=yaw, reference_frame=world.root),
-        parent_T_goal_reference_frame=HomogeneousTransformationMatrix(),
-        cruise_velocity=cruise_velocity,
+        driven_body=base,
+        goal_pose=Pose3Dimensional.from_xyz_rpy(yaw=yaw, reference_frame=world.root),
+        parent_T_goal_reference_frame=HomogeneousTransformationMatrix3Dimensional(),
+        cruise_angular_velocity=cruise_velocity,
     )
     executor = _compiled(world, turn)
 
@@ -217,16 +242,18 @@ def test_a_base_turns_as_fast_towards_a_far_away_yaw_as_towards_a_close_one(
     The angular speed towards a yaw goal is set by its cruise velocity, not by how far
     away the goal is.
     """
-    derivatives = Derivatives.range(Derivatives.position, Derivatives.jerk)
+    derivatives = Derivatives.range(start=Derivatives.position, stop=Derivatives.jerk)
     initial_state = {
-        derivative: cylinder_bot_world.state.get_derivative(derivative).copy()
+        derivative: cylinder_bot_world.state.get_derivative(
+            derivative=derivative
+        ).copy()
         for derivative in derivatives
     }
     peak_speeds = []
     for yaw in (np.radians(30), np.radians(150)):
         for derivative in derivatives:
             cylinder_bot_world.state.set_derivative(
-                derivative, initial_state[derivative]
+                derivative=derivative, new_state=initial_state[derivative]
             )
         cylinder_bot_world.notify_state_change()
         peak_speeds.append(_peak_yaw_per_tick_towards(cylinder_bot_world, yaw))

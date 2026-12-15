@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from typing_extensions import TYPE_CHECKING
 
-from giskardpy.data_types.exceptions import SetupException
+from giskardpy.exceptions import SetupException
 
 if TYPE_CHECKING:
     from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor

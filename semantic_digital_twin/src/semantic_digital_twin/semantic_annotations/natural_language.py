@@ -1,12 +1,16 @@
+"""
+Annotations that describe a body in natural language.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
 from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
-from semantic_digital_twin.semantic_annotations.mixins import HasGraspCandidates
+from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class NaturalLanguageDescription(HasRootBody):
     """
     Annotation for descriptions of the root in natural language.
@@ -18,10 +22,8 @@ class NaturalLanguageDescription(HasRootBody):
     """
 
 
-@dataclass(eq=False)
-class NaturalLanguageWithTypeDescription(
-    NaturalLanguageDescription, HasGraspCandidates
-):
+@dataclass(eq=False, kw_only=True)
+class NaturalLanguageWithTypeDescription(NaturalLanguageDescription, IsGraspable):
     """
     A natural language description of a Sage10k object including the type information of the object.
 

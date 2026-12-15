@@ -27,9 +27,11 @@ def sponge_of_scale(scale: Scale | None) -> Sponge:
     """
     world = World()
     shapes = [] if scale is None else [Box(scale=scale)]
-    body = Body(name=PrefixedName("sponge"), collision=ShapeCollection(shapes))
+    body = Body(
+        name=PrefixedName(name="sponge"), collision=ShapeCollection(shapes=shapes)
+    )
     with world.modify_world():
-        world.add_body(body)
+        world.add_body(body=body)
     return Sponge(root=body)
 
 
@@ -41,7 +43,7 @@ def test_the_contact_face_lies_half_the_tool_beyond_its_frame() -> None:
     A box centred on the tool frame meets the surface with its face half its height
     along z.
     """
-    scale = Scale(0.1, 0.06, 0.04)
+    scale = Scale(x=0.1, y=0.06, z=0.04)
 
     sponge = sponge_of_scale(scale)
 
@@ -52,14 +54,14 @@ def test_the_contact_face_span_is_its_narrow_side() -> None:
     """
     The strip a tool covers is the narrower of the two sides of its face.
     """
-    scale = Scale(0.1, 0.06, 0.04)
+    scale = Scale(x=0.1, y=0.06, z=0.04)
 
     sponge = sponge_of_scale(scale)
 
     assert sponge.contact_face_span == pytest.approx(scale.y)
 
 
-@pytest.mark.parametrize("scale", [None, Scale(0.1, 0.0, 0.04)])
+@pytest.mark.parametrize("scale", [None, Scale(x=0.1, y=0.0, z=0.04)])
 def test_a_tool_without_a_face_has_no_span(scale: Scale | None) -> None:
     """
     A tool without a shape, or with a face flat on one axis, covers no strip.

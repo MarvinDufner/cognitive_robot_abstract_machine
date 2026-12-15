@@ -1,14 +1,18 @@
+"""
+Errors raised when building or querying a graph of convex sets.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 from krrood.entity_query_language.core.mapped_variable import CanBehaveLikeAVariable
 from semantic_digital_twin.exceptions import UsageError
-from krrood_spatial_math.spatial_types import Point
+from krrood_spatial_math.point import Point
 from semantic_digital_twin.world_description.geometry import AxisAlignedBox
 
 
-@dataclass
+@dataclass(kw_only=True)
 class EmptyFreeSpaceError(UsageError):
     """
     Raised when an environment leaves no free space to plan in, so there is no graph of
@@ -33,7 +37,7 @@ class EmptyFreeSpaceError(UsageError):
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class UnreachableGoalError(UsageError):
     """
     Raised when the graph of convex sets contains no path between the queried start and
@@ -57,7 +61,7 @@ class UnreachableGoalError(UsageError):
         return ""
 
 
-@dataclass
+@dataclass(kw_only=True)
 class AmbiguousSelectedVariableError(UsageError):
     """
     Raised when constraining an eql variable to a graph of convex sets' free space, but
@@ -85,7 +89,7 @@ class AmbiguousSelectedVariableError(UsageError):
         return "pass the specific variable to constrain instead of its query."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class UnconnectedGraphError(UsageError):
     """
     Raised when no two convex sets of a graph are connected, so there is no pair to pose
@@ -107,7 +111,7 @@ class UnconnectedGraphError(UsageError):
         return ""
 
 
-@dataclass
+@dataclass(kw_only=True)
 class UnboundedSearchSpaceError(UsageError):
     """
     Raised when a
@@ -130,7 +134,7 @@ class UnboundedSearchSpaceError(UsageError):
         return "pass an explicit, finite search_space with a single bounding box."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class PointOutsideSearchSpaceError(UsageError):
     """
     Raised when a queried point lies beyond the region a graph of convex sets was built
@@ -156,4 +160,26 @@ class PointOutsideSearchSpaceError(UsageError):
         return (
             "widen the search space so that it covers the point, or query a point "
             "within it."
+        )
+
+
+@dataclass(kw_only=True)
+class NoFreeSpaceError(UsageError):
+    """
+    Raised when a free point is asked of a graph of convex sets that holds no free space
+    at all.
+    """
+
+    point: Point
+    """
+    The point a free point was asked for.
+    """
+
+    def error_message(self) -> str:
+        return f"The graph holds no free space, so no free point is near {self.point}."
+
+    def suggest_correction(self) -> str:
+        return (
+            "reduce the clearance obstacles are bloated by, or widen the search space "
+            "the graph is built over."
         )

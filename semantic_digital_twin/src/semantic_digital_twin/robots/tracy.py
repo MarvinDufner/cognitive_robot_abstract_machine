@@ -1,3 +1,7 @@
+"""
+The Tracy robot: its topics, controllers, joints, grippers and other robot parts.
+"""
+
 from __future__ import annotations
 
 # %% Imports
@@ -9,7 +13,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing_extensions import Self
 
-from krrood.ormatic.utils import classproperty
+from krrood.patterns.classproperty import classproperty
 
 
 from semantic_digital_twin.collision_checking.collision_rules import (
@@ -39,10 +43,14 @@ from semantic_digital_twin.robots.robot_parts import (
     Finger,
 )
 from semantic_digital_twin.datastructures.camera_model import FieldOfViewCameraModel
-from semantic_digital_twin.robots.robotiq_85_gripper import Robotiq85Gripper
+from semantic_digital_twin.robots.robotiq_85_gripper import (
+    HasParallelGripperCommandServer,
+    Robotiq85Gripper,
+)
 from semantic_digital_twin.robots.ur10e_arm import UR10eArm
 from semantic_digital_twin.datastructures.field_of_view import FieldOfView
-from krrood_spatial_math.spatial_types import Vector3
+from krrood_spatial_math.spatial_types import Vector3Dimensional
+from semantic_digital_twin.world_description.connections import ActiveConnection1DOF
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
 )
@@ -84,6 +92,16 @@ class TracyController(StrEnum):
     """
 
 
+class TracyParallelGripperCommandTopic(StrEnum):
+    """
+    The names the drivers of the Tracy's grippers serve their parallel gripper command
+    actions under, one driver per gripper.
+    """
+
+    LEFT_GRIPPER = "left_gripper/robotiq_gripper_controller/gripper_cmd"
+    RIGHT_GRIPPER = "right_gripper/robotiq_gripper_controller/gripper_cmd"
+
+
 class TracyJoint(JointName):
     """
     Names of the Tracy's commandable connections, as spelled in its URDF.
@@ -114,8 +132,12 @@ class TracyJoint(JointName):
     RIGHT_GRIPPER_RIGHT_KNUCKLE = "right_robotiq_85_right_knuckle_joint"
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyLeftGripperLeftFinger(Finger):
+    """
+    The left finger of Tracy's left gripper.
+    """
+
     @classproperty
     def topic_name(cls) -> str:
         """
@@ -131,20 +153,24 @@ class TracyLeftGripperLeftFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_robotiq_85_left_knuckle_link"
+                branch_root=robot_root, name="left_robotiq_85_left_knuckle_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_robotiq_85_left_finger_tip_link"
+                branch_root=robot_root, name="left_robotiq_85_left_finger_tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyLeftGripperRightFinger(Finger):
+    """
+    The right finger of Tracy's left gripper.
+    """
+
     @classproperty
     def topic_name(cls) -> str:
         """
@@ -160,20 +186,24 @@ class TracyLeftGripperRightFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_robotiq_85_right_knuckle_link"
+                branch_root=robot_root, name="left_robotiq_85_right_knuckle_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_robotiq_85_right_finger_tip_link"
+                branch_root=robot_root, name="left_robotiq_85_right_finger_tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyRightGripperLeftFinger(Finger):
+    """
+    The left finger of Tracy's right gripper.
+    """
+
     @classproperty
     def topic_name(cls) -> str:
         """
@@ -189,20 +219,24 @@ class TracyRightGripperLeftFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_robotiq_85_left_knuckle_link"
+                branch_root=robot_root, name="right_robotiq_85_left_knuckle_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_robotiq_85_left_finger_tip_link"
+                branch_root=robot_root, name="right_robotiq_85_left_finger_tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyRightGripperRightFinger(Finger):
+    """
+    The right finger of Tracy's right gripper.
+    """
+
     @classproperty
     def topic_name(cls) -> str:
         """
@@ -218,39 +252,56 @@ class TracyRightGripperRightFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_robotiq_85_right_knuckle_link"
+                branch_root=robot_root, name="right_robotiq_85_right_knuckle_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_robotiq_85_right_finger_tip_link"
+                branch_root=robot_root, name="right_robotiq_85_right_finger_tip_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyLeftGripper(
-    Robotiq85Gripper[TracyLeftGripperLeftFinger, TracyLeftGripperRightFinger]
+    Robotiq85Gripper[TracyLeftGripperLeftFinger, TracyLeftGripperRightFinger],
+    HasParallelGripperCommandServer,
 ):
+    """
+    The Robotiq 85 gripper on Tracy's left arm.
+    """
+
+    @classproperty
+    def parallel_gripper_command_topic(cls) -> str:
+        return TracyParallelGripperCommandTopic.LEFT_GRIPPER
+
+    @property
+    def commanded_connection(self) -> ActiveConnection1DOF:
+        return self.knuckle_joint
+
     def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
     def setup_joint_states(self) -> list[JointState]:
         left_gripper_joints = [
-            self._world.get_connection_by_name(TracyJoint.LEFT_GRIPPER_LEFT_KNUCKLE),
-            self._world.get_connection_by_name(TracyJoint.LEFT_GRIPPER_RIGHT_KNUCKLE),
+            self._world.get_connection_by_name(
+                name=TracyJoint.LEFT_GRIPPER_LEFT_KNUCKLE
+            ),
+            self._world.get_connection_by_name(
+                name=TracyJoint.LEFT_GRIPPER_RIGHT_KNUCKLE
+            ),
         ]
 
         gripper_open = JointState.from_mapping(
-            name=PrefixedName("left_gripper_open", prefix=self.name.name),
+            name=PrefixedName(name="left_gripper_open", prefix=self.name.name),
             mapping=dict(zip(left_gripper_joints, [0.0, 0.0])),
             state_type=GripperState.OPEN,
         )
 
         gripper_close = JointState.from_mapping(
-            name=PrefixedName("left_gripper_close", prefix=self.name.name),
+            name=PrefixedName(name="left_gripper_close", prefix=self.name.name),
             mapping=dict(
                 zip(
                     left_gripper_joints,
@@ -265,48 +316,65 @@ class TracyLeftGripper(
         return [gripper_open, gripper_close]
 
     @property
-    def approach_axis(self) -> Vector3:
-        return Vector3.Z(reference_frame=self.tool_frame)
+    def approach_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.Z(reference_frame=self.tool_frame)
 
     @property
-    def closing_axis(self) -> Vector3:
-        return Vector3.X(reference_frame=self.tool_frame)
+    def closing_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.X(reference_frame=self.tool_frame)
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_robotiq_85_base_link"
+                branch_root=robot_root, name="left_robotiq_85_base_link"
             ),
             tool_frame=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "l_gripper_tool_frame"
+                branch_root=robot_root, name="l_gripper_tool_frame"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyRightGripper(
-    Robotiq85Gripper[TracyRightGripperLeftFinger, TracyRightGripperRightFinger]
+    Robotiq85Gripper[TracyRightGripperLeftFinger, TracyRightGripperRightFinger],
+    HasParallelGripperCommandServer,
 ):
+    """
+    The Robotiq 85 gripper on Tracy's right arm.
+    """
+
+    @classproperty
+    def parallel_gripper_command_topic(cls) -> str:
+        return TracyParallelGripperCommandTopic.RIGHT_GRIPPER
+
+    @property
+    def commanded_connection(self) -> ActiveConnection1DOF:
+        return self.knuckle_joint
+
     def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
     def setup_joint_states(self) -> list[JointState]:
         right_gripper_joints = [
-            self._world.get_connection_by_name(TracyJoint.RIGHT_GRIPPER_LEFT_KNUCKLE),
-            self._world.get_connection_by_name(TracyJoint.RIGHT_GRIPPER_RIGHT_KNUCKLE),
+            self._world.get_connection_by_name(
+                name=TracyJoint.RIGHT_GRIPPER_LEFT_KNUCKLE
+            ),
+            self._world.get_connection_by_name(
+                name=TracyJoint.RIGHT_GRIPPER_RIGHT_KNUCKLE
+            ),
         ]
 
         gripper_open = JointState.from_mapping(
-            name=PrefixedName("right_gripper_open", prefix=self.name.name),
+            name=PrefixedName(name="right_gripper_open", prefix=self.name.name),
             mapping=dict(zip(right_gripper_joints, [0.0, 0.0])),
             state_type=GripperState.OPEN,
         )
 
         gripper_close = JointState.from_mapping(
-            name=PrefixedName("right_gripper_close", prefix=self.name.name),
+            name=PrefixedName(name="right_gripper_close", prefix=self.name.name),
             mapping=dict(zip(right_gripper_joints, [0.8, -0.8])),
             state_type=GripperState.CLOSE,
         )
@@ -314,23 +382,23 @@ class TracyRightGripper(
         return [gripper_open, gripper_close]
 
     @property
-    def approach_axis(self) -> Vector3:
-        return Vector3.Z(reference_frame=self.tool_frame)
+    def approach_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.Z(reference_frame=self.tool_frame)
 
     @property
-    def closing_axis(self) -> Vector3:
-        return Vector3.X(reference_frame=self.tool_frame)
+    def closing_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.X(reference_frame=self.tool_frame)
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_robotiq_85_base_link"
+                branch_root=robot_root, name="right_robotiq_85_base_link"
             ),
             tool_frame=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "r_gripper_tool_frame"
+                branch_root=robot_root, name="r_gripper_tool_frame"
             ),
         )
 
@@ -369,7 +437,7 @@ class TracyFrame(StrEnum):
     """The right arm's flange, which is the frame its driver stamps readings with."""
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyLeftForceTorqueSensor(ForceTorqueSensor):
     """
     The force/torque sensor in the left wrist, rooted at the flange, which is the frame
@@ -392,7 +460,7 @@ class TracyLeftForceTorqueSensor(ForceTorqueSensor):
         return TracyWrenchTopic.LEFT
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyRightForceTorqueSensor(ForceTorqueSensor):
     """
     The force/torque sensor in the right wrist, rooted and read as for
@@ -411,7 +479,7 @@ class TracyRightForceTorqueSensor(ForceTorqueSensor):
         return TracyWrenchTopic.RIGHT
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyLeftArm(UR10eArm[TracyLeftGripper], HasSensors[TracyLeftForceTorqueSensor]):
     """
     Tracy's left UR10e arm, from the bench to its wrist, with the sensor in its wrist.
@@ -430,7 +498,7 @@ class TracyLeftArm(UR10eArm[TracyLeftGripper], HasSensors[TracyLeftForceTorqueSe
     def setup_joint_states(self) -> list[JointState]:
         connections = self.active_connections
         arm_park = JointState.from_mapping(
-            name=PrefixedName("left_arm_park", prefix=self.name.name),
+            name=PrefixedName(name="left_arm_park", prefix=self.name.name),
             mapping=dict(zip(connections, [2.62, -1.035, 1.13, -0.966, -0.88, 2.07])),
             state_type=StaticJointState.PARK,
         )
@@ -438,19 +506,19 @@ class TracyLeftArm(UR10eArm[TracyLeftGripper], HasSensors[TracyLeftForceTorqueSe
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, TracyFrame.BENCH
+                branch_root=robot_root, name=TracyFrame.BENCH
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "left_wrist_3_link"
+                branch_root=robot_root, name="left_wrist_3_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyRightArm(
     UR10eArm[TracyRightGripper], HasSensors[TracyRightForceTorqueSensor]
 ):
@@ -471,7 +539,7 @@ class TracyRightArm(
     def setup_joint_states(self) -> list[JointState]:
         connections = self.active_connections
         arm_park = JointState.from_mapping(
-            name=PrefixedName("right_arm_park", prefix=self.name.name),
+            name=PrefixedName(name="right_arm_park", prefix=self.name.name),
             mapping=dict(zip(connections, [3.72, -2.07, -1.17, 4.0, 0.82, 0.75])),
             state_type=StaticJointState.PARK,
         )
@@ -479,19 +547,19 @@ class TracyRightArm(
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, TracyFrame.BENCH
+                branch_root=robot_root, name=TracyFrame.BENCH
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "right_wrist_3_link"
+                branch_root=robot_root, name="right_wrist_3_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyCamera(RobotCamera[FieldOfViewCameraModel]):
     """
     Tracy's fixed camera rooted at its calibrated camera link.
@@ -505,11 +573,11 @@ class TracyCamera(RobotCamera[FieldOfViewCameraModel]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "camera_link"
+                branch_root=robot_root, name="camera_link"
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(horizontal_angle=1.047, vertical_angle=0.785)
@@ -520,7 +588,7 @@ class TracyCamera(RobotCamera[FieldOfViewCameraModel]):
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class TracyTable(MountingTable):
     """
     The table Tracy's arms are bolted onto.
@@ -535,7 +603,7 @@ class TracyTable(MountingTable):
             self.root.collision, key=lambda shape: shape.scale.x * shape.scale.y
         )
         root_transform_table = self._world.compute_forward_kinematics_np(
-            self._world.root, self.root
+            root=self._world.root, tip=self.root
         )
         return float(
             root_transform_table[2, 3]
@@ -544,7 +612,7 @@ class TracyTable(MountingTable):
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class Tracy(
     AbstractRobot,
     HasLeftRightArm[TracyLeftArm, TracyRightArm],
@@ -573,11 +641,13 @@ class Tracy(
             "tracy.srdf",
         )
         self._world.collision_manager.add_ignore_collision_rule(
-            SelfCollisionMatrixRule.from_collision_srdf(srdf_path, self._world)
+            rule=SelfCollisionMatrixRule.from_collision_srdf(
+                file_path=srdf_path, world=self._world
+            )
         )
 
         self._world.collision_manager.extend_default_rules(
-            [
+            rules=[
                 AvoidExternalCollisions(
                     buffer_zone_distance=0.05, violated_distance=0.0, robot=self
                 ),
@@ -613,7 +683,7 @@ class Tracy(
         )
         arm_scale = min(1.0, 0.2 / fastest_arm_velocity)
         self.tighten_dof_velocity_limits_of_1dof_connections(
-            {
+            new_limits={
                 connection: connection.raw_dof.limits.upper.velocity
                 * (arm_scale if connection in arm_connections else 1.0)
                 for connection in self._one_dof_connections

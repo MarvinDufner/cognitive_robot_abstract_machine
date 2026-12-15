@@ -1,3 +1,7 @@
+"""
+What motion statechart nodes need from motion control while they are built and run.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -16,7 +20,7 @@ if TYPE_CHECKING:
     from cramph.context import StatechartContext
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MotionControlContext(ContextExtension):
     """
     What motion statechart nodes need from motion control while they are built and
@@ -46,7 +50,7 @@ class MotionControlContext(ContextExtension):
     """
 
     def get_or_create_self_collision_manager(
-        self, context: StatechartContext
+        self, *, context: StatechartContext
     ) -> SelfCollisionVariableManager:
         """
         :param context: The context this extension belongs to.
@@ -54,15 +58,15 @@ class MotionControlContext(ContextExtension):
         """
         if self.self_collision_manager is None:
             self.self_collision_manager = SelfCollisionVariableManager(
-                context.float_variable_data
+                float_variable_data=context.float_variable_data
             )
             context.world.collision_manager.add_collision_consumer(
-                self.self_collision_manager
+                consumer=self.self_collision_manager
             )
         return self.self_collision_manager
 
     def get_or_create_external_collision_manager(
-        self, context: StatechartContext
+        self, *, context: StatechartContext
     ) -> ExternalCollisionVariableManager:
         """
         :param context: The context this extension belongs to.
@@ -71,10 +75,10 @@ class MotionControlContext(ContextExtension):
         """
         if self.external_collision_manager is None:
             self.external_collision_manager = ExternalCollisionVariableManager(
-                context.float_variable_data
+                float_variable_data=context.float_variable_data
             )
             context.world.collision_manager.add_collision_consumer(
-                self.external_collision_manager
+                consumer=self.external_collision_manager
             )
         return self.external_collision_manager
 
@@ -108,6 +112,6 @@ class MotionControlContext(ContextExtension):
         added to.
         """
         for manager in self._registered_collision_variable_managers:
-            manager.collision_manager.remove_collision_consumer(manager)
+            manager.collision_manager.remove_collision_consumer(consumer=manager)
         self.self_collision_manager = None
         self.external_collision_manager = None

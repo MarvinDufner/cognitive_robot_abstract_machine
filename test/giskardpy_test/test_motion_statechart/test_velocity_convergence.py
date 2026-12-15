@@ -42,11 +42,11 @@ def add_degree_of_freedom(
     upper = DerivativeMap()
     upper.velocity = velocity_limit
     degree_of_freedom = DegreeOfFreedom(
-        name=PrefixedName(name),
+        name=PrefixedName(name=name),
         limits=DegreeOfFreedomLimits(lower=DerivativeMap(), upper=upper),
     )
     with world.modify_world():
-        world.add_degree_of_freedom(degree_of_freedom)
+        world.add_degree_of_freedom(dof=degree_of_freedom)
     return degree_of_freedom
 
 
@@ -84,7 +84,7 @@ def convergence_of(
 
 class TestVelocityConvergenceExpression:
     def test_a_degree_of_freedom_without_a_velocity_limit_is_skipped(
-        self, world, context
+        self, *, world, context
     ):
         """
         A joint without a velocity limit is excluded rather than failing the expression.
@@ -99,7 +99,7 @@ class TestVelocityConvergenceExpression:
             context, [limited]
         )
 
-    def test_a_limited_degree_of_freedom_is_checked(self, world, context):
+    def test_a_limited_degree_of_freedom_is_checked(self, *, world, context):
         """
         Skipping the unlimited ones must not skip the limited ones too.
         """

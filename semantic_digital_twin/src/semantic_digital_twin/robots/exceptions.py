@@ -1,3 +1,7 @@
+"""
+Errors raised when a robot or one of its parts is set up inconsistently.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,7 +14,7 @@ from semantic_digital_twin.exceptions import UsageError
 if TYPE_CHECKING:
     from semantic_digital_twin.robots.input_source import InputSource
     from semantic_digital_twin.robots.robot_part_mixins import RobotPartMixin
-    from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
+    from semantic_digital_twin.robots.robot_parts import AbstractRobot, ForceTorqueSensor
     from semantic_digital_twin.world_description.world_entity import (
         KinematicStructureEntity,
     )
@@ -18,7 +22,7 @@ if TYPE_CHECKING:
 # %% assumptions a robot part makes about what is attached to it
 
 
-@dataclass
+@dataclass(kw_only=True)
 class RobotPartValidationError(UsageError):
     """
     Raised when a robot part does not carry what one of its mixins assumes.
@@ -39,7 +43,7 @@ class RobotPartValidationError(UsageError):
 # %% a required child that is not attached
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MissingEndEffectorError(RobotPartValidationError):
     """
     Raised when a robot part has no end effector attached.
@@ -49,7 +53,7 @@ class MissingEndEffectorError(RobotPartValidationError):
         return f"{type(self.robot_part).__name__} has no end effector."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MissingMobileBaseError(RobotPartValidationError):
     """
     Raised when a robot part has no mobile base attached.
@@ -59,7 +63,7 @@ class MissingMobileBaseError(RobotPartValidationError):
         return f"{type(self.robot_part).__name__} has no mobile base."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MissingTorsoError(RobotPartValidationError):
     """
     Raised when a robot part has no torso attached.
@@ -69,7 +73,7 @@ class MissingTorsoError(RobotPartValidationError):
         return f"{type(self.robot_part).__name__} has no torso."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MissingNeckError(RobotPartValidationError):
     """
     Raised when a robot part has no neck attached.
@@ -79,7 +83,7 @@ class MissingNeckError(RobotPartValidationError):
         return f"{type(self.robot_part).__name__} has no neck."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MissingLidarError(RobotPartValidationError):
     """
     Raised when a robot part has no lidar attached.
@@ -89,7 +93,7 @@ class MissingLidarError(RobotPartValidationError):
         return f"{type(self.robot_part).__name__} has no lidar."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MissingSensorsError(RobotPartValidationError):
     """
     Raised when a robot part has no sensors attached.
@@ -102,7 +106,7 @@ class MissingSensorsError(RobotPartValidationError):
 # %% a number of children the mixin does not allow
 
 
-@dataclass
+@dataclass(kw_only=True)
 class TooFewFingersError(RobotPartValidationError):
     """
     Raised when a robot part has fewer fingers than its mixin allows.
@@ -128,7 +132,7 @@ class TooFewFingersError(RobotPartValidationError):
         return "use HasTwoFingers if this part is supposed to have exactly two fingers."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class UnexpectedFingerCountError(RobotPartValidationError):
     """
     Raised when a robot part has a different number of fingers than its mixin allows.
@@ -151,7 +155,7 @@ class UnexpectedFingerCountError(RobotPartValidationError):
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class TooFewArmsError(RobotPartValidationError):
     """
     Raised when a robot part has fewer arms than its mixin allows.
@@ -180,7 +184,7 @@ class TooFewArmsError(RobotPartValidationError):
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class UnexpectedArmCountError(RobotPartValidationError):
     """
     Raised when a robot part has a different number of arms than its mixin allows.
@@ -206,7 +210,7 @@ class UnexpectedArmCountError(RobotPartValidationError):
 # %% where a part is read from
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MissingInputSourceError(RobotPartValidationError):
     """
     Raised when nothing says where a robot part is read from.
@@ -222,7 +226,7 @@ class MissingInputSourceError(RobotPartValidationError):
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class UnexpectedInputSourceError(RobotPartValidationError):
     """
     Raised when a robot part is handed a source of a kind it cannot be read from.
@@ -246,7 +250,7 @@ class UnexpectedInputSourceError(RobotPartValidationError):
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class UndeclaredTopicError(RobotPartValidationError):
     """
     Raised when a robot part is switched onto its robot without naming a topic, and its
@@ -266,7 +270,7 @@ class UndeclaredTopicError(RobotPartValidationError):
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class MissingDriveConnectionError(RobotPartValidationError):
     """
     Raised when the drive of a mobile base is needed, but its robot is not attached to
@@ -278,7 +282,7 @@ class MissingDriveConnectionError(RobotPartValidationError):
 
 
 # %% Robot annotation consistency
-@dataclass
+@dataclass(kw_only=True)
 class InvalidRobotAnnotation(UsageError):
     """
     A robot annotation violates a world or part ownership constraint.
@@ -299,7 +303,7 @@ class InvalidRobotAnnotation(UsageError):
 # %% finding the force/torque sensor that measures for a tip
 
 
-@dataclass
+@dataclass(kw_only=True)
 class NoForceTorqueSensorForTipError(UsageError):
     """
     Raised when no force/torque sensor lies on the kinematic chain to a tip.
@@ -320,7 +324,7 @@ class NoForceTorqueSensorForTipError(UsageError):
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class AmbiguousForceTorqueSensorError(UsageError):
     """
     Raised when several force/torque sensors are equally close to a tip on its kinematic
@@ -346,3 +350,50 @@ class AmbiguousForceTorqueSensorError(UsageError):
 
     def suggest_correction(self) -> str:
         return "Annotate only one ForceTorqueSensor per body of the chain."
+
+
+# %% a robot without a description
+
+
+@dataclass(kw_only=True)
+class RobotDescriptionMissingError(UsageError):
+    """
+    Raised when a robot is read from its description, but its class declares no
+    description file.
+    """
+
+    robot_class: type[AbstractRobot]
+    """
+    The robot class that declares no description file.
+    """
+
+    def error_message(self) -> str:
+        return f"{self.robot_class.__name__} declares no description file."
+
+    def suggest_correction(self) -> str:
+        return (
+            "Give the robot specification a parser of the robot's description, or "
+            "use a robot class that declares its description file."
+        )
+
+
+@dataclass(kw_only=True)
+class StartPoseWithoutMobileBaseError(UsageError):
+    """
+    Raised when a robot without a mobile base is given a start pose relative to an
+    odometry frame it does not have.
+    """
+
+    robot_class: type[AbstractRobot]
+    """
+    The robot class without a mobile base.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"{self.robot_class.__name__} has no mobile base, so it has no odometry "
+            f"frame a start pose could be relative to."
+        )
+
+    def suggest_correction(self) -> str:
+        return "Place the robot with its localization pose instead."

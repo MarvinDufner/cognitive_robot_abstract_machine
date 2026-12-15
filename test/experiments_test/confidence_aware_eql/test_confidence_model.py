@@ -1,7 +1,12 @@
+"""
+Tests of the model scoring how familiar an object's features are.
+"""
+
+from __future__ import annotations
+
 import numpy as np
 import pytest
 
-import semantic_digital_twin.orm.ormatic_interface  # type: ignore  # noqa: F401
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Cup, Pot
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.inertial_properties import Inertial
@@ -14,7 +19,7 @@ def familiar_kitchen_objects():
     """
     Forty light cups and forty heavier pots with familiar masses.
     """
-    world = World.create_with_root_body("map")
+    world = World.create_with_root_body(root_body_name="map")
     generator = np.random.default_rng(0)
     cups = []
     pots = []
@@ -35,7 +40,7 @@ def familiar_kitchen_objects():
 
 
 def _light_cup(mass):
-    world = World.create_with_root_body("map")
+    world = World.create_with_root_body(root_body_name="map")
     with world.modify_world():
         cup = Cup.create_with_new_body_in_world(name="probe_cup", world=world)
     cup.root.inertial = Inertial(mass=mass)

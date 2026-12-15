@@ -1,8 +1,14 @@
+"""
+Tests of running motions in a world fetched over ROS 2.
+"""
+
+from __future__ import annotations
+
 import json
 import time
 
 from giskardpy.motion_statechart.weights import DefaultWeights
-from giskardpy.motion_statechart.goals.collision_avoidance import SelfCollisionAvoidance
+from giskardpy.motion_statechart.tasks.collision_avoidance import SelfCollisionAvoidance
 from cramph.composites import Sequence, Parallel
 from giskardpy.motion_statechart.graph_node import EndMotion
 from giskardpy.motion_statechart.monitors.monitors import LocalMinimumReached
@@ -20,11 +26,14 @@ from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
 )
 from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.robots.pr2 import PR2, PR2Joint
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world import World
 from giskardpy.motion_control import MotionControl
 from cramph.context import StatechartContext
 from cramph.executor import StatechartExecutor
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 
 
 def to_and_from_json(
@@ -37,15 +46,23 @@ def to_and_from_json(
     json_str = json.dumps(json_data)
     new_json_data = json.loads(json_str)
 
-    tracker = WorldEntityWithIDKwargsTracker.from_world(target_executor.context.world)
+    tracker = WorldEntityWithIDKwargsTracker.from_world(
+        world=target_executor.context.world
+    )
     kwargs = tracker.create_kwargs()
     return Statechart.from_json(
-        new_json_data, context=target_executor.context, **kwargs
+        data=new_json_data, context=target_executor.context, **kwargs
     )
 
 
 def test_execute_collision_goal_in_fetched_world(rclpy_node, pr2_world_state_reset):
-    pr2 = pr2_world_state_reset.get_semantic_annotations_by_type(PR2)[0]
+    """
+    A motion avoiding collisions, sent through JSON, runs to its local minimum in a copy
+    of the PR2 world fetched from a world server.
+    """
+    pr2 = pr2_world_state_reset.get_semantic_annotations_by_type(
+        semantic_annotation_type=PR2
+    )[0]
     fetcher = FetchWorldServer(node=rclpy_node, world=pr2_world_state_reset)
 
     pr2_world_copy = fetch_world_from_service(
@@ -54,13 +71,15 @@ def test_execute_collision_goal_in_fetched_world(rclpy_node, pr2_world_state_res
 
     time.sleep(2)
 
-    fetched_pr2 = pr2_world_copy.get_semantic_annotations_by_type(PR2)[0]
+    fetched_pr2 = pr2_world_copy.get_semantic_annotations_by_type(
+        semantic_annotation_type=PR2
+    )[0]
 
     r_tip = pr2_world_state_reset.get_kinematic_structure_entity_by_name(
-        "r_gripper_tool_frame"
+        name="r_gripper_tool_frame"
     )
     base_footprint = pr2_world_state_reset.get_kinematic_structure_entity_by_name(
-        "base_footprint"
+        name="base_footprint"
     )
 
     client_executor = StatechartExecutor(
@@ -69,11 +88,11 @@ def test_execute_collision_goal_in_fetched_world(rclpy_node, pr2_world_state_res
     )
     statechart = Statechart(context=client_executor.context)
     statechart.add_node(
-        Sequence(
+        node=Sequence(
             nodes=[
                 SetSeedConfiguration(
                     seed_configuration=JointState.from_str_dict(
-                        {
+                        mapping={
                             PR2Joint.RIGHT_ELBOW_FLEX: -1.43286344265,
                             PR2Joint.RIGHT_FOREARM_ROLL: -1.26465060073,
                             PR2Joint.RIGHT_SHOULDER_LIFT: 0.47990329056,
@@ -88,9 +107,10 @@ def test_execute_collision_goal_in_fetched_world(rclpy_node, pr2_world_state_res
                 Parallel(
                     nodes=[
                         CartesianPose(
-                            root_link=base_footprint,
-                            tip_link=r_tip,
-                            goal_pose=HomogeneousTransformationMatrix.from_xyz_rpy(
+                            kinematic_chain=KinematicChain(
+                                root=base_footprint, tip=r_tip
+                            ),
+                            goal_pose=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                                 0.2, reference_frame=r_tip
                             ),
                             weight=DefaultWeights.WEIGHT_ABOVE_COLLISION_AVOIDANCE,
@@ -101,8 +121,8 @@ def test_execute_collision_goal_in_fetched_world(rclpy_node, pr2_world_state_res
             ]
         )
     )
-    statechart.add_node(local_min := LocalMinimumReached())
-    statechart.add_node(EndMotion.when_true(local_min))
+    statechart.add_node(node=(local_min := LocalMinimumReached()))
+    statechart.add_node(node=EndMotion.when_true(node=local_min))
 
     executor = StatechartExecutor(
         context=StatechartContext(world=pr2_world_copy), extensions=[MotionControl()]
@@ -111,4 +131,4 @@ def test_execute_collision_goal_in_fetched_world(rclpy_node, pr2_world_state_res
 
     executor.compile(statechart=statechart_copy)
 
-    executor.tick_until_end(500)
+    executor.tick_until_end(timeout=500)

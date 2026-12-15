@@ -1,29 +1,22 @@
-from dataclasses import dataclass, field
+"""
+The robot interface of the HSR.
+"""
 
-from giskardpy.model.world_config import WorldWithMobileRobot
+from __future__ import annotations
+
+from dataclasses import dataclass
+
 from giskardpy.middleware.ros2.robot_interface_config import (
     ClosedLoopRobotInterfaceConfig,
 )
-from semantic_digital_twin.robots.hsrb import HSRB, HSRBJoint
+from semantic_digital_twin.robots.hsrb import HSRBJoint
 from semantic_digital_twin.world_description.connections import (
     OmniDrive,
     Connection6DoF,
 )
 
 
-@dataclass
-class WorldWithHSRConfig(WorldWithMobileRobot):
-    """
-    A world containing only the HSR, which drives on an omnidirectional base.
-    """
-
-    robot_class: type[HSRB] = field(kw_only=True, default=HSRB, init=False)
-    """
-    The robot class that is applied to the parsed description.
-    """
-
-
-@dataclass
+@dataclass(kw_only=True)
 class HSRVelocityInterface(ClosedLoopRobotInterfaceConfig):
     """
     Commands the arm, head and drive of the HSR through their velocity controllers.
@@ -31,14 +24,14 @@ class HSRVelocityInterface(ClosedLoopRobotInterfaceConfig):
 
     def setup(self):
         self.sync_6dof_joint_with_tf_frame(
-            joint=self.world.get_connections_by_type(Connection6DoF)[0],
+            joint=self.world.get_connections_by_type(connection_type=Connection6DoF)[0],
             tf_parent_frame="map",
-            tf_child_frame="odom",
+            tf_child_frame=self.robot.mobile_base.odometry_body_name,
         )
 
         self.sync_robot_parts()
 
-        omni_drive = self.world.get_connections_by_type(OmniDrive)[0]
+        omni_drive = self.world.get_connections_by_type(connection_type=OmniDrive)[0]
         self.add_drive_velocity_command_topic(
             command_topic="/omni_base_controller/cmd_vel", drive=omni_drive
         )

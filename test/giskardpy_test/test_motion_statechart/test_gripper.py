@@ -1,3 +1,9 @@
+"""
+Tests of the nodes that open and close a gripper and move its fingers.
+"""
+
+from __future__ import annotations
+
 from datetime import timedelta
 
 import numpy as np
@@ -8,7 +14,7 @@ from cramph.context import StatechartContext
 from cramph.executor import StatechartExecutor
 from cramph.statechart import Statechart
 from giskardpy.motion_control import MotionControl
-from giskardpy.motion_statechart.goals.gripper import (
+from giskardpy.motion_statechart.tasks.gripper import (
     MoveFingers,
     MoveFingersToJointState,
     MoveGripper,
@@ -35,14 +41,16 @@ def _left_gripper(world: World) -> HasTwoFingers:
     """
     :return: The end effector of the left arm of the robot in ``world``.
     """
-    return world.get_semantic_annotations_by_type(PR2)[0].left_arm.end_effector
+    return world.get_semantic_annotations_by_type(semantic_annotation_type=PR2)[
+        0
+    ].left_arm.end_effector
 
 
 def _expanded_nodes(goal: MoveFingers, world: World):
     """
     :return: The children the goal is made of, once it joined a statechart.
     """
-    Statechart(context=create_context_with_motion_control(world)).add_node(goal)
+    Statechart(context=create_context_with_motion_control(world)).add_node(node=goal)
     return goal.nodes
 
 
@@ -51,7 +59,7 @@ def _half_open(gripper: HasTwoFingers, **parameters) -> MoveGripper:
     :return: A goal standing the fingertips of `gripper` half as wide apart as it opens.
     """
     return MoveGripper(
-        gripper=gripper, width=gripper.separation_when_open / 2, **parameters
+        two_finger_gripper=gripper, width=gripper.separation_when_open / 2, **parameters
     )
 
 
@@ -90,7 +98,7 @@ def test_gripper_is_given_the_width_between_its_facing_points(pr2_world_copy) ->
 
 def test_fingers_driven_to_a_joint_state_are_given_that_state(pr2_world_copy) -> None:
     goal_state = _left_gripper(pr2_world_copy).get_joint_state_by_type(
-        GripperState.CLOSE
+        state_type=GripperState.CLOSE
     )
     goal = MoveFingersToJointState(goal_state=goal_state)
 
@@ -138,7 +146,7 @@ def test_gripper_tolerating_stall_settles_for_either_outcome(pr2_world_copy) -> 
     the finger task and the stall monitor sit under one goal that either of them can
     satisfy.
     """
-    goal = _half_open(_left_gripper(pr2_world_copy), tolerate_stall=True)
+    goal = _half_open(_left_gripper(pr2_world_copy), tolerate_finger_stall=True)
 
     nodes = _expanded_nodes(goal, pr2_world_copy)
 
@@ -152,7 +160,7 @@ def test_gripper_watches_only_the_fingers_for_stalling(pr2_world_copy) -> None:
     The stall monitor judges the finger task, not the whole robot, so the rest of the
     body moving cannot keep it from reporting settled fingers.
     """
-    goal = _half_open(_left_gripper(pr2_world_copy), tolerate_stall=True)
+    goal = _half_open(_left_gripper(pr2_world_copy), tolerate_finger_stall=True)
 
     nodes = _descendants(_expanded_nodes(goal, pr2_world_copy))
 
@@ -168,7 +176,7 @@ def test_gripper_keeps_the_monitors_dwell_time_when_none_is_given(
     Leaving the dwell time unset keeps whatever the monitor itself defaults to, so the
     default lives in one place.
     """
-    goal = _half_open(_left_gripper(pr2_world_copy), tolerate_stall=True)
+    goal = _half_open(_left_gripper(pr2_world_copy), tolerate_finger_stall=True)
 
     nodes = _descendants(_expanded_nodes(goal, pr2_world_copy))
 
@@ -184,13 +192,15 @@ def test_gripper_dwells_as_long_as_asked_before_accepting_a_stall(
     gets that time on the monitor.
     """
     goal = _half_open(
-        _left_gripper(pr2_world_copy), tolerate_stall=True, stall_minimum_time=2.5
+        _left_gripper(pr2_world_copy),
+        tolerate_finger_stall=True,
+        finger_stall_minimum_time=2.5,
     )
 
     nodes = _descendants(_expanded_nodes(goal, pr2_world_copy))
 
     monitor = next(node for node in nodes if isinstance(node, Stalled))
-    assert monitor.timeout == timedelta(seconds=goal.stall_minimum_time)
+    assert monitor.timeout == timedelta(seconds=goal.finger_stall_minimum_time)
 
 
 # %% capping the finger speed
@@ -201,12 +211,12 @@ def test_gripper_speed_cap_limits_the_finger_joints(pr2_world_copy) -> None:
     A finger speed applies to the joints that move the fingers, and to no others.
     """
     gripper = _left_gripper(pr2_world_copy)
-    goal = _half_open(gripper, finger_velocity=0.01)
+    goal = _half_open(gripper, max_joint_velocity=0.01)
 
     nodes = _descendants(_expanded_nodes(goal, pr2_world_copy))
 
     limit = next(node for node in nodes if isinstance(node, JointVelocityLimit))
-    assert limit.max_velocity == goal.finger_velocity
+    assert limit.max_joint_velocity == goal.max_joint_velocity
     assert limit.connections == gripper.finger_connections
 
 
@@ -217,7 +227,9 @@ def test_gripper_speed_cap_holds_whichever_way_the_goal_ends(pr2_world_copy) -> 
     while the fingers move.
     """
     goal = _half_open(
-        _left_gripper(pr2_world_copy), tolerate_stall=True, finger_velocity=0.01
+        _left_gripper(pr2_world_copy),
+        tolerate_finger_stall=True,
+        max_joint_velocity=0.01,
     )
 
     nodes = _expanded_nodes(goal, pr2_world_copy)
@@ -238,10 +250,10 @@ def _run(goal: MoveFingers, world: World) -> None:
         context=StatechartContext(world=world), extensions=[MotionControl()]
     )
     statechart = Statechart(context=executor.context)
-    statechart.add_node(goal)
-    statechart.add_node(EndMotion.when_true(goal))
+    statechart.add_node(node=goal)
+    statechart.add_node(node=EndMotion.when_true(node=goal))
 
-    executor.compile(statechart)
+    executor.compile(statechart=statechart)
     executor.tick_until_end(timeout=500)
 
 
@@ -261,7 +273,7 @@ def test_fingers_reach_the_commanded_joint_state(pr2_world_state_reset) -> None:
     Ticking the goal drives the fingers to the positions the commanded state holds.
     """
     goal_state = _left_gripper(pr2_world_state_reset).get_joint_state_by_type(
-        GripperState.OPEN
+        state_type=GripperState.OPEN
     )
 
     _run(MoveFingersToJointState(goal_state=goal_state), pr2_world_state_reset)

@@ -19,7 +19,7 @@ from coraplex.robot_plans.actions.core.robot_body import ParkArmsAction
 from cramph.context import StatechartContext
 from cramph.statechart import Statechart
 from experiments.wiping_demonstration import WipedPatch, WipingDemonstration
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.adapters.multi_sim import MujocoSim
 from semantic_digital_twin.datastructures.definitions import StaticJointState
 from semantic_digital_twin.robots.tracy import Tracy, TracyFrame
@@ -76,7 +76,7 @@ class TracyWipeTableDemonstration(WipingDemonstration):
 
     patch_on_the_bench: WipedPatch = field(
         default_factory=lambda: WipedPatch(
-            centre=Pose.from_xyz_rpy(x=0.72, y=-0.10),
+            centre=Pose3Dimensional.from_xyz_rpy(x=0.72, y=-0.10),
             length=0.34,
             width=0.44,
         )
@@ -123,7 +123,7 @@ class TracyWipeTableDemonstration(WipingDemonstration):
 
     def build_statechart(self, context: StatechartContext) -> Statechart:
         world = context.world
-        robot = context.require_extension(RobotAccess).robot
+        robot = context.require_extension(extension_type=RobotAccess).robot
         patch = self.first_patch(world)
         return self.sequential_statechart(
             context,
@@ -136,7 +136,7 @@ class TracyWipeTableDemonstration(WipingDemonstration):
         )
 
     def wiped_surface(self, world: World) -> Body:
-        return world.get_body_by_name(self.bench_name)
+        return world.get_body_by_name(name=self.bench_name)
 
     def surface_height(self, world: World) -> float:
         """
@@ -145,7 +145,7 @@ class TracyWipeTableDemonstration(WipingDemonstration):
         rather than the fixture standing on it.
         """
         bench = self.wiped_surface(world)
-        boxes = list(bench.collision.as_bounding_box_collection_in_frame(world.root))
+        boxes = list(bench.collision.bounding_box_collection_in_frame(world.root))
         top = max(boxes, key=lambda box: box.max_x - box.min_x)
         return float(top.max_z)
 
@@ -153,11 +153,11 @@ class TracyWipeTableDemonstration(WipingDemonstration):
         bench = self.wiped_surface(world)
         on_the_bench = self.patch_on_the_bench.centre
         world_P_centre = (
-            world.compute_forward_kinematics_np(world.root, bench)
+            world.compute_forward_kinematics_np(root=world.root, tip=bench)
             @ (on_the_bench.to_np()[:, 3])
         )
         return WipedPatch(
-            centre=Pose.from_xyz_rpy(
+            centre=Pose3Dimensional.from_xyz_rpy(
                 x=float(world_P_centre[0]),
                 y=float(world_P_centre[1]),
                 z=self.surface_height(world),
