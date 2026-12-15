@@ -13,9 +13,7 @@ from dataclasses import dataclass, field
 import mujoco
 
 from coraplex.datastructures.enums import WipingTechnique
-from coraplex.plans.context_extensions import RobotAccess
 from coraplex.plans.executors import PlanExecutor
-from coraplex.robot_plans.actions.core.robot_body import ParkArmsAction
 from cramph.context import StatechartContext
 from cramph.statechart import Statechart
 from experiments.wiping_demonstration import WipedPatch, WipingDemonstration
@@ -123,12 +121,10 @@ class TracyWipeTableDemonstration(WipingDemonstration):
 
     def build_statechart(self, context: StatechartContext) -> Statechart:
         world = context.world
-        robot = context.require_extension(extension_type=RobotAccess).robot
         patch = self.first_patch(world)
         return self.sequential_statechart(
             context,
             [
-                ParkArmsAction(arms=robot.all_arms),
                 *self.build_approach(context, patch.centre),
                 *self.build_touchdown(context, patch.centre),
                 self.build_wipe(world, patch),
