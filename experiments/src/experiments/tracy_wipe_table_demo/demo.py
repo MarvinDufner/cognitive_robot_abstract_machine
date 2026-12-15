@@ -8,18 +8,26 @@ surface really is is measured rather than assumed.
 
 from __future__ import annotations
 
+import argparse
+from copy import deepcopy
 from dataclasses import dataclass, field
+from enum import Enum
 
 import mujoco
 
 from coraplex.datastructures.enums import WipingTechnique
 from coraplex.plans.executors import PlanExecutor
 from cramph.context import StatechartContext
+from cramph.executor import ExecutorExtension
 from cramph.statechart import Statechart
+from experiments.tracy_wipe_table_demo.crossing_logging import (
+    CrossingVelocityLogging,
+)
 from experiments.wiping_demonstration import WipedPatch, WipingDemonstration
 from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.adapters.multi_sim import MujocoSim
 from semantic_digital_twin.datastructures.definitions import StaticJointState
+from semantic_digital_twin.semantic_annotations.semantic_annotations import Sponge
 from semantic_digital_twin.robots.tracy import Tracy, TracyFrame
 from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.specifications.worlds import WorldSpecification
@@ -46,6 +54,19 @@ class BareFloor(WorldSource):
 
     def create_world(self) -> World:
         return World.create_with_root_body(root_body_name=self.floor_name)
+
+
+# %% where the patch lies
+
+
+class LeftShift(Enum):
+    """
+    How far the wiped patch is moved to the left of where it lies by default, in m.
+    """
+
+    NONE = 0.0
+    FIVE_CENTIMETRES = 0.05
+    TEN_CENTIMETRES = 0.10
 
 
 # %% the demonstration
@@ -85,6 +106,12 @@ class TracyWipeTableDemonstration(WipingDemonstration):
 
     .. warning:: Clear of the camera pole's brace (out to x = 0.35) at one end and of
         the far arm at the other, and only as wide as the arm can hold the tool flat.
+    """
+
+    shift_to_the_left: LeftShift = LeftShift.NONE
+    """
+    How far :attr:`patch_on_the_bench` is moved along the bench frame's y axis, which
+    starts the wipe from a different point.
     """
 
     def scene_specification(self) -> WorldSpecification:
@@ -131,6 +158,19 @@ class TracyWipeTableDemonstration(WipingDemonstration):
             ],
         )
 
+    def build_executor_extensions(self, world: World) -> list[ExecutorExtension]:
+        """
+        Adds to :meth:`WipingDemonstration.build_executor_extensions` logging what the
+        controller commands while the tool crosses to the first lane.
+        """
+        sponge = world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge)[0]
+        return [
+            *super().build_executor_extensions(world),
+            CrossingVelocityLogging(
+                arm=self.wiping_arm(world), tool_frame=sponge.get_tool_frame()
+            ),
+        ]
+
     def wiped_surface(self, world: World) -> Body:
         return world.get_body_by_name(name=self.bench_name)
 
@@ -147,7 +187,8 @@ class TracyWipeTableDemonstration(WipingDemonstration):
 
     def first_patch(self, world: World) -> WipedPatch:
         bench = self.wiped_surface(world)
-        on_the_bench = self.patch_on_the_bench.centre
+        on_the_bench = deepcopy(self.patch_on_the_bench.centre)
+        on_the_bench.y = on_the_bench.y + self.shift_to_the_left.value
         world_P_centre = (
             world.compute_forward_kinematics_np(root=world.root, tip=bench)
             @ (on_the_bench.to_np()[:, 3])
@@ -170,17 +211,31 @@ class TracyWipeTableDemonstration(WipingDemonstration):
 def main(
     executor_type: type[PlanExecutor] = TracyWipeTableDemonstration.executor_type,
     technique: WipingTechnique = TracyWipeTableDemonstration.technique,
+    shift_to_the_left: LeftShift = LeftShift.NONE,
 ) -> None:
     """
     Run the demonstration.
 
     :param executor_type: The executor running the plan.
     :param technique: How the tool covers the patch.
+    :param shift_to_the_left: How far the patch is moved to the left.
     """
     TracyWipeTableDemonstration(
-        used_robot=Tracy, executor_type=executor_type, technique=technique
+        used_robot=Tracy,
+        executor_type=executor_type,
+        technique=technique,
+        shift_to_the_left=shift_to_the_left,
     ).run()
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--shift-to-the-left",
+        type=lambda centimetres: LeftShift(int(centimetres) / 100),
+        choices=list(LeftShift),
+        default=LeftShift.NONE,
+        metavar="{0,5,10}",
+        help="How far to move the patch to the left, in cm.",
+    )
+    main(shift_to_the_left=parser.parse_args().shift_to_the_left)
