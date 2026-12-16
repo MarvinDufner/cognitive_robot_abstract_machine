@@ -161,14 +161,14 @@ class HandGuidanceDemonstration(RobotDemonstration):
                 steps.append(
                     MoveManipulatorAction(
                         # Pitched a quarter turn, so the gripper points forward.
-                        target_pose=Pose3Dimensional.from_xyz_rpy(
+                        goal_pose=Pose3Dimensional.from_xyz_rpy(
                             x=self.reach,
                             y=side * self.spread,
                             z=self.height,
                             pitch=math.pi / 2,
                             reference_frame=robot.root,
                         ),
-                        end_effector=end_effector,
+                        arm=robot.all_arms[0],
                         allow_gripper_collision=False,
                     )
                 )

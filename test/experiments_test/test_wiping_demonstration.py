@@ -97,12 +97,12 @@ def test_the_scene_counts_as_populated_once_the_sponge_is_attached(
     """
     demonstration = kind.build()
     world = demonstration.build_scene()
-    demonstration.robot_specification().spawn(world)
+    demonstration.robot_specification().spawn(world=world)
 
-    assert not demonstration.is_scene_populated(world)
-    demonstration.equip_robot(world)
+    assert not demonstration.is_scene_populated(world=world)
+    demonstration.equip_robot(world=world)
 
-    assert demonstration.is_scene_populated(world)
+    assert demonstration.is_scene_populated(world=world)
 
 
 def test_the_sponge_hangs_off_the_wiping_hand(kind: WipingDemonstrationKind) -> None:
@@ -114,7 +114,10 @@ def test_the_sponge_hangs_off_the_wiping_hand(kind: WipingDemonstrationKind) -> 
 
     sponge = world.get_body_by_name(name=demonstration.sponge_name)
 
-    assert len(world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge)) == 1
+    assert (
+        len(world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge))
+        == 1
+    )
     assert sponge.parent_connection.parent is (
         demonstration.wiping_arm(world).end_effector.tool_frame
     )
@@ -169,7 +172,7 @@ def test_position_control_does_not_feel_for_the_surface(
     demonstration = kind.build(contact_control=ContactControl.POSITION)
     world = demonstration.build_simulated_world()
     context = StatechartContext.with_extensions(
-        world, demonstration.build_context_extensions(world)
+        world=world, extensions=demonstration.build_context_extensions(world=world)
     )
 
     assert (
@@ -226,7 +229,9 @@ def test_a_wipe_given_an_abort_force_is_cancelled_above_it(
     assert isinstance(guarded.monitored_node, WipingAction)
     assert isinstance(guarded.monitor, ContactForceReached)
     assert guarded.monitor.threshold == abort_force
-    assert guarded.monitor.tip_link is world.get_body_by_name(name=demonstration.sponge_name)
+    assert guarded.monitor.tip_link is world.get_body_by_name(
+        name=demonstration.sponge_name
+    )
     assert isinstance(guarded.exception, ContactForceExceeded)
 
 
@@ -312,9 +317,9 @@ def test_a_run_without_physics_writes_no_reading(
     demonstration = kind.build(executor_type=executor_type, headless=True)
     world = demonstration.build_simulated_world()
 
-    demonstration.start_simulation(world)
+    demonstration.start_simulation(world=world)
 
-    assert demonstration.build_executor_extensions(world) == []
+    assert demonstration.build_executor_extensions(world=world) == []
     assert demonstration.wrench_inputs(world).synchronizers == []
 
 
@@ -330,7 +335,7 @@ def physically_simulated(
         executor_type=PhysicallySimulatedPlanExecutor, headless=True
     )
     world = demonstration.build_simulated_world()
-    demonstration.start_simulation(world)
+    demonstration.start_simulation(world=world)
     yield demonstration, world
     demonstration.tear_down()
 

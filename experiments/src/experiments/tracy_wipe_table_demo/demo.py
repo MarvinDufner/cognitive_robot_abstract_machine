@@ -68,6 +68,21 @@ class LeftShift(Enum):
     FIVE_CENTIMETRES = 0.05
     TEN_CENTIMETRES = 0.10
 
+    @classmethod
+    def add_command_line_option(cls, *, parser: argparse.ArgumentParser) -> None:
+        """
+        Add ``--shift-to-the-left``, which takes the shift in whole centimetres, to
+        ``parser``; it parses to :attr:`NONE` when left out.
+        """
+        parser.add_argument(
+            "--shift-to-the-left",
+            type=lambda centimetres: cls(int(centimetres) / 100),
+            choices=list(cls),
+            default=cls.NONE,
+            metavar="{0,5,10}",
+            help="How far to move the patch to the left, in cm.",
+        )
+
 
 # %% the demonstration
 
@@ -143,7 +158,9 @@ class TracyWipeTableDemonstration(WipingDemonstration):
         # Parking from the pose every joint at zero would swing the right hand through
         # the bench, which only physics notices.
         for arm in self.robot(world).all_arms:
-            arm.get_joint_state_by_type(StaticJointState.PARK).apply_to(world)
+            arm.get_joint_state_by_type(state_type=StaticJointState.PARK).apply_to(
+                world=world
+            )
         return world
 
     def build_statechart(self, context: StatechartContext) -> Statechart:
@@ -163,9 +180,11 @@ class TracyWipeTableDemonstration(WipingDemonstration):
         Adds to :meth:`WipingDemonstration.build_executor_extensions` logging what the
         controller commands while the tool crosses to the first lane.
         """
-        sponge = world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge)[0]
+        sponge = world.get_semantic_annotations_by_type(
+            semantic_annotation_type=Sponge
+        )[0]
         return [
-            *super().build_executor_extensions(world),
+            *super().build_executor_extensions(world=world),
             CrossingVelocityLogging(
                 arm=self.wiping_arm(world), tool_frame=sponge.get_tool_frame()
             ),
@@ -181,7 +200,9 @@ class TracyWipeTableDemonstration(WipingDemonstration):
         rather than the fixture standing on it.
         """
         bench = self.wiped_surface(world)
-        boxes = list(bench.collision.bounding_box_collection_in_frame(world.root))
+        boxes = list(
+            bench.collision.bounding_box_collection_in_frame(reference_frame=world.root)
+        )
         top = max(boxes, key=lambda box: box.max_x - box.min_x)
         return float(top.max_z)
 
@@ -230,12 +251,5 @@ def main(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--shift-to-the-left",
-        type=lambda centimetres: LeftShift(int(centimetres) / 100),
-        choices=list(LeftShift),
-        default=LeftShift.NONE,
-        metavar="{0,5,10}",
-        help="How far to move the patch to the left, in cm.",
-    )
+    LeftShift.add_command_line_option(parser=parser)
     main(shift_to_the_left=parser.parse_args().shift_to_the_left)

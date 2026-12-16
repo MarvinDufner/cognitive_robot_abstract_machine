@@ -19,7 +19,10 @@ from experiments.wipe_table_demo.demo import WipeTableDemonstration
 from experiments.wipe_table_demo.exceptions import TableOutOfReachError
 from experiments.wipe_table_demo.wavy_demo import WipeWavyTableDemonstration
 from experiments.wiping_demonstration import WipingDemonstration
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix3Dimensional, Pose3Dimensional
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Pose3Dimensional,
+)
 from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     DiningTable,
@@ -56,9 +59,9 @@ def wiping_actions(
     :return: The wipes of the plan, in the order they run.
     """
     context = StatechartContext.with_extensions(
-        world, demonstration.build_context_extensions(world)
+        world=world, extensions=demonstration.build_context_extensions(world=world)
     )
-    statechart = demonstration.build_statechart(context)
+    statechart = demonstration.build_statechart(context=context)
     return [node for node in statechart.nodes if isinstance(node, WipingAction)]
 
 
@@ -72,7 +75,7 @@ def table_footprint(
     """
     return (
         demonstration.wiped_surface(world)
-        .collision.bounding_box_collection_in_frame(world.root)
+        .collision.bounding_box_collection_in_frame(reference_frame=world.root)
         .bounding_box()
     )
 
@@ -86,7 +89,12 @@ def test_the_scene_holds_one_table_and_the_sponge() -> None:
     """
     demonstration, world = populated_demonstration()
 
-    assert len(world.get_semantic_annotations_by_type(semantic_annotation_type=DiningTable)) == 1
+    assert (
+        len(
+            world.get_semantic_annotations_by_type(semantic_annotation_type=DiningTable)
+        )
+        == 1
+    )
     assert world.get_body_by_name(name=demonstration.sponge_name).has_collision()
 
 
@@ -130,10 +138,10 @@ def test_no_place_the_base_does_not_fit_is_offered() -> None:
     blocked = [
         side
         for side in demonstration.side_standings(world)
-        if not room.allows(side.pose)
+        if not room.allows(pose=side.pose)
     ]
 
-    assert all(room.allows(pose) for pose in poses)
+    assert all(room.allows(pose=pose) for pose in poses)
     assert blocked
     assert not any(
         np.allclose(pose.to_np(), side.pose.to_np())
@@ -150,7 +158,7 @@ def test_the_shallow_side_is_wiped_from_first() -> None:
     usable = [
         side
         for side in demonstration.side_standings(world)
-        if demonstration.room_for_the_base(world).allows(side.pose)
+        if demonstration.room_for_the_base(world).allows(pose=side.pose)
     ]
     first = demonstration.standing_poses(world)[0]
 
@@ -171,7 +179,7 @@ def test_the_base_stands_clear_of_the_table_edge() -> None:
     demonstration, world = populated_demonstration()
     surface = demonstration.wiped_surface(world)
     extent = surface.collision.bounding_box_collection_in_frame(
-        surface
+        reference_frame=surface
     ).bounding_box()
     expected = (
         demonstration.robot(world).mobile_base.base_radius
@@ -179,7 +187,11 @@ def test_the_base_stands_clear_of_the_table_edge() -> None:
     )
 
     for pose in demonstration.standing_poses(world):
-        table_P_base = world.transform(spatial_object=pose.position, target_frame=surface).to_np().flatten()
+        table_P_base = (
+            world.transform(spatial_object=pose.position, target_frame=surface)
+            .to_np()
+            .flatten()
+        )
         outside_x = max(table_P_base[0] - extent.max_x, extent.min_x - table_P_base[0])
         outside_y = max(table_P_base[1] - extent.max_y, extent.min_y - table_P_base[1])
         assert max(outside_x, outside_y) == pytest.approx(expected, abs=1e-6)
@@ -211,8 +223,10 @@ def test_every_patch_is_covered_in_lanes_rather_than_in_one_line() -> None:
     demonstration, world = populated_demonstration()
 
     for action in wiping_actions(demonstration, world):
-        patch_T_world = HomogeneousTransformationMatrix3Dimensional.invert_numeric_matrix(
-            action.target_pose.to_np()
+        patch_T_world = (
+            HomogeneousTransformationMatrix3Dimensional.invert_numeric_matrix(
+                action.target_pose.to_np()
+            )
         )
         points = np.array(
             [
@@ -358,7 +372,9 @@ def ridge_boxes(
     :return: The box of every ridge, in the world frame.
     """
     return [
-        body.collision.bounding_box_collection_in_frame(world.root).bounding_box()
+        body.collision.bounding_box_collection_in_frame(
+            reference_frame=world.root
+        ).bounding_box()
         for body in world.bodies
         if body.name.name.startswith(demonstration.ridge_name_prefix)
     ]

@@ -117,10 +117,10 @@ class ToolResponseMeasurement(WipingDemonstration, ABC):
         )
         # The tool frame's z axis points out of the gripper, into the surface.
         lift = MoveManipulatorAction(
-            target_pose=Pose3Dimensional.from_xyz_rpy(
+            goal_pose=Pose3Dimensional.from_xyz_rpy(
                 z=-self.clearance, reference_frame=arm.end_effector.tool_frame
             ),
-            end_effector=arm.end_effector,
+            arm=arm,
             allow_gripper_collision=True,
         )
         return self.sequential_statechart(

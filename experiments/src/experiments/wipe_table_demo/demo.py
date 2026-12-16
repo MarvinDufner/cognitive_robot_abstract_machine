@@ -23,7 +23,10 @@ from cramph.context import StatechartContext
 from cramph.statechart import Statechart
 from experiments.wipe_table_demo.exceptions import TableOutOfReachError
 from experiments.wiping_demonstration import WipedPatch, WipingDemonstration
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix3Dimensional, Pose3Dimensional
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Pose3Dimensional,
+)
 from semantic_digital_twin.predefined_maps.kitchen_environment import (
     KitchenEnvironment,
 )
@@ -121,8 +124,10 @@ class WipeTableDemonstration(WipingDemonstration):
     """
 
     approach_pose: HomogeneousTransformationMatrix3Dimensional = field(
-        default_factory=lambda: HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
-            x=3.45, y=5.705, z=0.0, yaw=math.pi
+        default_factory=lambda: (
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                x=3.45, y=5.705, z=0.0, yaw=math.pi
+            )
         )
     )
     """
@@ -181,7 +186,9 @@ class WipeTableDemonstration(WipingDemonstration):
         :param world: World holding the kitchen.
         :return: The table that is wiped.
         """
-        return world.get_semantic_annotations_by_type(semantic_annotation_type=DiningTable)[0]
+        return world.get_semantic_annotations_by_type(
+            semantic_annotation_type=DiningTable
+        )[0]
 
     def wiped_surface(self, world: World) -> Body:
         return self.table(world).root
@@ -201,9 +208,11 @@ class WipeTableDemonstration(WipingDemonstration):
         """
         surface = self.wiped_surface(world)
         extent = surface.collision.bounding_box_collection_in_frame(
-            surface
+            reference_frame=surface
         ).bounding_box()
-        world_T_table = world.compute_forward_kinematics_np(root=world.root, tip=surface)
+        world_T_table = world.compute_forward_kinematics_np(
+            root=world.root, tip=surface
+        )
         table_P_corners = np.array(
             [
                 [x, y, 0.0, 1.0]
@@ -260,7 +269,9 @@ class WipeTableDemonstration(WipingDemonstration):
             the table, nearest side first.
         """
         room = self.room_for_the_base(world)
-        usable = [side for side in self.side_standings(world) if room.allows(side.pose)]
+        usable = [
+            side for side in self.side_standings(world) if room.allows(pose=side.pose)
+        ]
         robot_position = world.compute_forward_kinematics_np(
             root=world.root, tip=self.robot(world).root
         )[:2, 3]
@@ -301,7 +312,7 @@ class WipeTableDemonstration(WipingDemonstration):
                 for index in range(stops)
             )
         ]
-        return [stop for stop in spaced if room.allows(stop)]
+        return [stop for stop in spaced if room.allows(pose=stop)]
 
     def side_standings(self, world: World) -> list[TableSideStanding]:
         """
@@ -310,7 +321,7 @@ class WipeTableDemonstration(WipingDemonstration):
         """
         surface = self.wiped_surface(world)
         extent = surface.collision.bounding_box_collection_in_frame(
-            surface
+            reference_frame=surface
         ).bounding_box()
         table_pose = surface.global_pose
         world_T_table = table_pose.to_np()

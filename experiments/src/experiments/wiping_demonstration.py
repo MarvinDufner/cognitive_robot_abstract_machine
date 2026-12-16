@@ -67,6 +67,7 @@ from semantic_digital_twin.world_description.contact import (
     ContactStiffness,
 )
 from semantic_digital_twin.world_description.geometry import Box, Cylinder, Scale
+from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection
 from semantic_digital_twin.world_description.world_entity import Body
 
@@ -292,7 +293,9 @@ class WipingDemonstration(RobotDemonstration, ABC):
         :param world: World holding the robot.
         :return: The robot of :attr:`used_robot` in that world.
         """
-        return world.get_semantic_annotations_by_type(semantic_annotation_type=self.used_robot)[0]
+        return world.get_semantic_annotations_by_type(
+            semantic_annotation_type=self.used_robot
+        )[0]
 
     def wiping_arm(self, world: World) -> Arm:
         """
@@ -302,10 +305,12 @@ class WipingDemonstration(RobotDemonstration, ABC):
         robot = self.robot(world)
         return robot.get_left_arm_if_specified() or robot.all_arms[0]
 
-    def is_scene_populated(self, world: World) -> bool:
-        return world.is_kinematic_structure_entity_in_world_by_name(self.sponge_name)
+    def is_scene_populated(self, *, world: World) -> bool:
+        return world.is_kinematic_structure_entity_in_world_by_name(
+            name=self.sponge_name
+        )
 
-    def equip_robot(self, world: World) -> None:
+    def equip_robot(self, *, world: World) -> None:
         """
         Bolt the sponge into the gripper's fingers and annotate it as a tool, see
         :meth:`~coraplex.demonstrations.RobotDemonstration.equip_robot`.
@@ -320,7 +325,7 @@ class WipingDemonstration(RobotDemonstration, ABC):
             friction=ContactFriction(sliding=self.sponge_friction),
             stiffness=ContactStiffness(time_constant=self.sponge_resolution_time),
             impedance=self.sponge_impedance,
-        ).apply_to([sponge_body])
+        ).apply_to(bodies=[sponge_body])
         sponge = Sponge(root=sponge_body)
         with world.modify_world():
             world.add_connection(
@@ -345,7 +350,9 @@ class WipingDemonstration(RobotDemonstration, ABC):
         grasp = fingertips.tool_P_grasp.to_np().flatten()
         closing_axis = fingertips.closing_axis.to_np().flatten()
         tips_end_at = max(
-            tip.collision.bounding_box_collection_in_frame(end_effector.tool_frame)
+            tip.collision.bounding_box_collection_in_frame(
+                reference_frame=end_effector.tool_frame
+            )
             .bounding_box()
             .max_z
             for tip in fingertips.both
@@ -382,7 +389,7 @@ class WipingDemonstration(RobotDemonstration, ABC):
         """
         return float(
             self.wiped_surface(world)
-            .collision.bounding_box_collection_in_frame(world.root)
+            .collision.bounding_box_collection_in_frame(reference_frame=world.root)
             .bounding_box()
             .max_z
         )
@@ -396,17 +403,17 @@ class WipingDemonstration(RobotDemonstration, ABC):
         :return: Turning the tool onto the patch at :attr:`turning_height`, then coming
             straight down to :attr:`approach_height`, pointing the tool down.
         """
-        end_effector = self.wiping_arm(context.world).end_effector
+        arm = self.wiping_arm(context.world)
         return [
             MoveManipulatorAction(
-                target_pose=Pose3Dimensional.from_xyz_rpy(
+                goal_pose=Pose3Dimensional.from_xyz_rpy(
                     x=float(patch.x),
                     y=float(patch.y),
                     z=float(patch.z) + height,
                     roll=math.pi,
                     reference_frame=context.world.root,
                 ),
-                end_effector=end_effector,
+                arm=arm,
                 # The approach holds the tool over the surface without touching it;
                 # only the descent may touch.
                 allow_gripper_collision=False,
@@ -433,7 +440,9 @@ class WipingDemonstration(RobotDemonstration, ABC):
             LowerUntilContactAction(
                 goal_pose=below_the_surface,
                 arm=self.wiping_arm(world),
-                tool=world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge)[0],
+                tool=world.get_semantic_annotations_by_type(
+                    semantic_annotation_type=Sponge
+                )[0],
                 contact_force=self.touchdown_force,
                 descent_velocity=self.descent_velocity,
             )
@@ -449,7 +458,9 @@ class WipingDemonstration(RobotDemonstration, ABC):
             :attr:`surface_lost_depth` below its path, where they are given, after
             lifting the tool by :attr:`abort_retreat` where there is one.
         """
-        sponge = world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge)[0]
+        sponge = world.get_semantic_annotations_by_type(
+            semantic_annotation_type=Sponge
+        )[0]
         target_pose = patch.centre
         if self.contact_control is ContactControl.POSITION:
             # The path is followed by the sponge's centre, which sits behind its face.
@@ -476,15 +487,18 @@ class WipingDemonstration(RobotDemonstration, ABC):
             guards.append(
                 (
                     HeightMonitor(
-                        root_link=world.root,
-                        tip_link=sponge.get_tool_frame(),
+                        kinematic_chain=KinematicChain(
+                            root=world.root, tip=sponge.get_tool_frame()
+                        ),
                         reference_point=Point3Dimensional(
                             x=patch.centre.x,
                             y=patch.centre.y,
                             z=patch.centre.z + sponge.contact_face_distance,
                             reference_frame=patch.centre.reference_frame,
                         ),
-                        tip_point=Point3Dimensional(reference_frame=sponge.get_tool_frame()),
+                        tip_point=Point3Dimensional(
+                            reference_frame=sponge.get_tool_frame()
+                        ),
                         lower_limit=-math.inf,
                         upper_limit=-self.surface_lost_depth,
                     ),
@@ -528,14 +542,14 @@ class WipingDemonstration(RobotDemonstration, ABC):
         :return: Lifting the tool by :attr:`abort_retreat` along its axis, away from the
             surface, from wherever it was stopped.
         """
-        end_effector = self.wiping_arm(world).end_effector
+        arm = self.wiping_arm(world)
         # Stopping only freezes the arm, which keeps pressing as hard as it was stopped.
         # The tool frame's z axis points away from the arm.
         return MoveManipulatorAction(
-            target_pose=Pose3Dimensional.from_xyz_rpy(
-                z=-self.abort_retreat, reference_frame=end_effector.tool_frame
+            goal_pose=Pose3Dimensional.from_xyz_rpy(
+                z=-self.abort_retreat, reference_frame=arm.end_effector.tool_frame
             ),
-            end_effector=end_effector,
+            arm=arm,
             allow_gripper_collision=True,
         )
 
@@ -553,7 +567,7 @@ class WipingDemonstration(RobotDemonstration, ABC):
         return statechart
 
     def build_context_extensions(self, world: World) -> list[ContextExtension]:
-        return [RobotAccess(self.robot(world))]
+        return [RobotAccess(robot=self.robot(world))]
 
     def build_executor_extensions(self, world: World) -> list[ExecutorExtension]:
         """
@@ -633,30 +647,34 @@ class RidgedSurface(WipingDemonstration, ABC):
     What the name of every ridge body starts with.
     """
 
-    def equip_robot(self, world: World) -> None:
+    def equip_robot(self, *, world: World) -> None:
         """
         Differs from :meth:`WipingDemonstration.equip_robot` in also laying the ridges
         across the patch wiped first, crests across its lanes.
         """
-        super().equip_robot(world)
+        super().equip_robot(world=world)
         patch = self.first_patch(world)
         span = patch.length if self.ridged_span is None else self.ridged_span
         # Rounded up, so the crests cover the span rather than stopping short of it.
         crests = math.ceil(0.5 * span / self.wave_length)
         # Bolted to the surface, as a bump on it that travels with it.
         surface = self.wiped_surface(world)
-        surface_T_world = HomogeneousTransformationMatrix3Dimensional.invert_numeric_matrix(
-            world.compute_forward_kinematics_np(root=world.root, tip=surface)
+        surface_T_world = (
+            HomogeneousTransformationMatrix3Dimensional.invert_numeric_matrix(
+                world.compute_forward_kinematics_np(root=world.root, tip=surface)
+            )
         )
         world_T_patch = patch.centre.to_np()
         with world.modify_world():
             for index in range(-crests, crests + 1):
-                patch_T_ridge = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
-                    x=index * self.wave_length,
-                    # Sunk into the surface, so only the crest stands out of it.
-                    z=self.wave_amplitude - self.wave_radius,
-                    roll=np.pi / 2.0,
-                ).to_np()
+                patch_T_ridge = (
+                    HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                        x=index * self.wave_length,
+                        # Sunk into the surface, so only the crest stands out of it.
+                        z=self.wave_amplitude - self.wave_radius,
+                        roll=np.pi / 2.0,
+                    ).to_np()
+                )
                 world.add_connection(
                     connection=FixedConnection(
                         parent=surface,
@@ -677,9 +695,13 @@ class RidgedSurface(WipingDemonstration, ABC):
         return Body(
             name=PrefixedName(name=name),
             collision=ShapeCollection(
-                shapes=[Cylinder(width=2.0 * self.wave_radius, height=self.ridge_length)]
+                shapes=[
+                    Cylinder(width=2.0 * self.wave_radius, height=self.ridge_length)
+                ]
             ),
             visual=ShapeCollection(
-                shapes=[Cylinder(width=2.0 * self.wave_radius, height=self.ridge_length)]
+                shapes=[
+                    Cylinder(width=2.0 * self.wave_radius, height=self.ridge_length)
+                ]
             ),
         )

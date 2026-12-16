@@ -15,7 +15,10 @@ from dataclasses import dataclass, field
 
 from coraplex.demonstrations import ExecutionChoice
 from coraplex.plans.executors import PlanExecutor
-from experiments.tracy_wipe_table_demo.demo import TracyWipeTableDemonstration
+from experiments.tracy_wipe_table_demo.demo import (
+    LeftShift,
+    TracyWipeTableDemonstration,
+)
 from experiments.wiping_demonstration import ContactControl
 from giskardpy.motion_statechart.tasks.admittance_tasks import NormalForce
 from krrood_spatial_math.spatial_types import Vector3Dimensional
@@ -53,7 +56,8 @@ class TracyWipeMisjudgedBench(TracyWipeTableDemonstration):
     # bare fingers only reached the bench after it had sunk 4.9 cm.
     surface_lost_depth: float | None = 0.03
     """
-    See :attr:`~experiments.wiping_demonstration.WipingDemonstration.surface_lost_depth`.
+    See
+    :attr:`~experiments.wiping_demonstration.WipingDemonstration.surface_lost_depth`.
     """
 
     normal_force: NormalForce = field(
@@ -63,7 +67,7 @@ class TracyWipeMisjudgedBench(TracyWipeTableDemonstration):
             force=Vector3Dimensional(z=8.0),
             # At 300 every 30-50 N stick-slip spike on the real bench lifted the tool
             # at up to 14 cm/s and dropped the force to -10 N.
-            damping=500.0,
+            damping=300.0,
         )
     )
     """
@@ -82,10 +86,12 @@ class TracyWipeMisjudgedBench(TracyWipeTableDemonstration):
 
 
 def main(
+    *,
     executor_type: type[PlanExecutor],
     contact_control: ContactControl,
     height_error: float,
     abort_force: float,
+    shift_to_the_left: LeftShift = LeftShift.NONE,
 ) -> None:
     """
     Run one wipe.
@@ -94,6 +100,7 @@ def main(
     :param contact_control: How the wipe controls the contact force.
     :param height_error: How far above the real bench top the plan believes it is, in m.
     :param abort_force: Force magnitude above which the wipe cancels the plan, in N.
+    :param shift_to_the_left: How far the patch is moved to the left.
     """
     demonstration = TracyWipeMisjudgedBench(
         used_robot=Tracy,
@@ -101,6 +108,7 @@ def main(
         contact_control=contact_control,
         height_error=height_error,
         abort_force=abort_force,
+        shift_to_the_left=shift_to_the_left,
     )
     # The descent has to reach the real bench however high the plan believes it is, and
     # the tool may sink that much further below its path.
@@ -140,12 +148,14 @@ def run_from_command_line() -> None:
         default=TracyWipeMisjudgedBench.abort_force,
         help="Force magnitude above which the wipe cancels the plan, in N.",
     )
+    LeftShift.add_command_line_option(parser=parser)
     arguments = parser.parse_args()
     main(
         executor_type=arguments.execution.executor_type,
         contact_control=arguments.control,
         height_error=arguments.height_error,
         abort_force=arguments.abort_force,
+        shift_to_the_left=arguments.shift_to_the_left,
     )
 
 

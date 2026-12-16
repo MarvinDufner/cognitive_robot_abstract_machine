@@ -661,12 +661,10 @@ def hsr_holding_a_sponge(
     world.state[lift.raw_dof.id].position = 0.3
     world.notify_state_change()
     tool_frame = robot.all_arms[0].end_effector.tool_frame
-    shapes = ShapeCollection(
-        shapes=[Box(scale=Scale(x=0.08, y=0.05, z=0.03))]
-    )
+    shapes = ShapeCollection(shapes=[Box(scale=Scale(x=0.08, y=0.05, z=0.03))])
     body = Body(name=PrefixedName(name="held_sponge"), collision=shapes, visual=shapes)
     with world.modify_world():
-        world.add_kinematic_structure_entity(body)
+        world.add_kinematic_structure_entity(kinematic_structure_entity=body)
         world.add_connection(connection=FixedConnection(parent=tool_frame, child=body))
     return robot, Sponge(root=body), extensions
 
@@ -678,7 +676,9 @@ def test_a_descent_that_never_touches_fails_the_plan(hsr_holding_a_sponge) -> No
     """
     robot, sponge, extensions = hsr_holding_a_sponge
     world = robot._world
-    world_T_sponge = world.compute_forward_kinematics_np(root=world.root, tip=sponge.root)
+    world_T_sponge = world.compute_forward_kinematics_np(
+        root=world.root, tip=sponge.root
+    )
     # Turned half a turn about x, so its z axis is the sponge's -z, which is what the
     # sponge is aligned with: the descent only has to go down.
     world_T_goal = world_T_sponge @ np.diag([1.0, -1.0, -1.0, 1.0])
@@ -706,7 +706,9 @@ def test_a_descent_that_touches_ends_before_its_goal(hsr_holding_a_sponge) -> No
     """
     robot, sponge, extensions = hsr_holding_a_sponge
     world = robot._world
-    world_T_sponge = world.compute_forward_kinematics_np(root=world.root, tip=sponge.root)
+    world_T_sponge = world.compute_forward_kinematics_np(
+        root=world.root, tip=sponge.root
+    )
     world_T_goal = world_T_sponge @ np.diag([1.0, -1.0, -1.0, 1.0])
     world_T_goal[2, 3] -= 0.05
     descent = LowerUntilContactAction(
@@ -742,7 +744,9 @@ def test_a_descent_that_touches_ends_before_its_goal(hsr_holding_a_sponge) -> No
     executor.compile(statechart_of(executor, descent))
     executor.execute()
 
-    sponge_height = world.compute_forward_kinematics_np(root=world.root, tip=sponge.root)[2, 3]
+    sponge_height = world.compute_forward_kinematics_np(
+        root=world.root, tip=sponge.root
+    )[2, 3]
     assert descent.life_cycle_state == LifeCycleValue.SUCCEEDED
     assert sponge_height > world_T_goal[2, 3] + descent.position_threshold
 
@@ -763,7 +767,9 @@ def wipe_around_a_target_pose(
     return WipingAction(
         arm=robot.right_arm,
         tool=Sponge(root=tool_body),
-        target_pose=Pose3Dimensional.from_xyz_rpy(x=2.4, y=2.2, z=1.0, reference_frame=world.root),
+        target_pose=Pose3Dimensional.from_xyz_rpy(
+            x=2.4, y=2.2, z=1.0, reference_frame=world.root
+        ),
         **arguments,
     )
 
@@ -861,7 +867,9 @@ def test_a_target_pose_given_in_another_frame_is_wiped_where_it_lies(
     press = Press(force=Vector3Dimensional(z=10.0))
     in_world = wipe_around_a_target_pose(tool_action_world, press=press)
     container_T_target = (
-        np.linalg.inv(world.compute_forward_kinematics_np(root=world.root, tip=container))
+        np.linalg.inv(
+            world.compute_forward_kinematics_np(root=world.root, tip=container)
+        )
         @ in_world.target_pose.to_np()
     )
     in_container = WipingAction(
@@ -1009,7 +1017,9 @@ def test_a_tool_motion_keeps_its_force_window_along_the_surface_normal(
     world, robot, extensions, container, tool_body = tool_action_world
     window = ForceWindow(minimum_force=3.0, maximum_force=40.0)
     wipe = wipe_around_a_target_pose(
-        tool_action_world, press=Press(force=Vector3Dimensional(z=10.0)), force_window=window
+        tool_action_world,
+        press=Press(force=Vector3Dimensional(z=10.0)),
+        force_window=window,
     )
 
     expand(wipe, extensions)
@@ -1046,7 +1056,9 @@ def test_a_descent_holds_a_base_the_robot_may_otherwise_drive(
     descent = LowerUntilContactAction(
         arm=robot.right_arm,
         tool=Sponge(root=tool_body),
-        goal_pose=Pose3Dimensional.from_xyz_rpy(x=2.4, y=2.2, z=1.0, reference_frame=world.root),
+        goal_pose=Pose3Dimensional.from_xyz_rpy(
+            x=2.4, y=2.2, z=1.0, reference_frame=world.root
+        ),
     )
 
     expand(descent, extensions)
@@ -1083,7 +1095,10 @@ def test_a_tool_motion_response_is_measured_along_the_surface_normal(
     )
     np.testing.assert_allclose(
         [alignment.reference_normal.to_np() for alignment in _alignments_of(action)],
-        [pair.reference_normal.to_np() for pair in action.tool.tool_alignment(target=surface_pose)],
+        [
+            pair.reference_normal.to_np()
+            for pair in action.tool.tool_alignment(target=surface_pose)
+        ],
     )
 
 
@@ -1119,7 +1134,9 @@ def test_a_tool_contact_response_is_measured_at_its_target_force(
     action = MeasureContactResponseAction(
         arm=robot.right_arm,
         tool=Sponge(root=tool_body),
-        surface_pose=Pose3Dimensional.from_xyz_rpy(x=2.4, y=2.2, z=1.0, reference_frame=world.root),
+        surface_pose=Pose3Dimensional.from_xyz_rpy(
+            x=2.4, y=2.2, z=1.0, reference_frame=world.root
+        ),
         target_force=7.0,
     )
 

@@ -43,9 +43,9 @@ def measurement_steps(measurement: ToolResponseMeasurement) -> list[StatechartNo
     """
     world = measurement.build_simulated_world()
     context = StatechartContext.with_extensions(
-        world, measurement.build_context_extensions(world)
+        world=world, extensions=measurement.build_context_extensions(world=world)
     )
-    return measurement.build_statechart(context).nodes[0].nodes
+    return measurement.build_statechart(context=context).nodes[0].nodes
 
 
 @pytest.mark.parametrize(

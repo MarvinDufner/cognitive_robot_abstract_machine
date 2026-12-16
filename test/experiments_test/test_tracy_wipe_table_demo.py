@@ -5,6 +5,8 @@ the plan that lowers the sponge onto the bench and wipes it.
 
 from __future__ import annotations
 
+import argparse
+
 import numpy as np
 import pytest
 from typing_extensions import Any
@@ -21,7 +23,10 @@ from experiments.exceptions import ContactForceExceeded
 from experiments.tracy_wipe_table_demo.control_comparison import (
     TracyWipeMisjudgedBench,
 )
-from experiments.tracy_wipe_table_demo.demo import TracyWipeTableDemonstration
+from experiments.tracy_wipe_table_demo.demo import (
+    LeftShift,
+    TracyWipeTableDemonstration,
+)
 from experiments.wiping_demonstration import ContactControl
 from experiments.tracy_wipe_table_demo.wavy_demo import (
     TracyWipeWavyBenchDemonstration,
@@ -36,7 +41,9 @@ from semantic_digital_twin.datastructures.definitions import StaticJointState
 from semantic_digital_twin.robots.robot_parts import ForceTorqueSensor
 from semantic_digital_twin.robots.tracy import Tracy
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Sponge
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix3Dimensional
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
 
@@ -68,9 +75,13 @@ def sponge_and_fingertips(
     tool_frame = end_effector.tool_frame
     sponge = world.get_body_by_name(name=demonstration.sponge_name)
     return (
-        sponge.collision.bounding_box_collection_in_frame(tool_frame).bounding_box(),
+        sponge.collision.bounding_box_collection_in_frame(
+            reference_frame=tool_frame
+        ).bounding_box(),
         [
-            tip.collision.bounding_box_collection_in_frame(tool_frame).bounding_box()
+            tip.collision.bounding_box_collection_in_frame(
+                reference_frame=tool_frame
+            ).bounding_box()
             for tip in end_effector.fingertips.both
         ],
     )
@@ -85,9 +96,9 @@ def plan_steps(
     :return: The plan's steps in the order they run.
     """
     context = StatechartContext.with_extensions(
-        world, demonstration.build_context_extensions(world)
+        world=world, extensions=demonstration.build_context_extensions(world=world)
     )
-    statechart = demonstration.build_statechart(context)
+    statechart = demonstration.build_statechart(context=context)
     return statechart.nodes[0].nodes
 
 
@@ -119,7 +130,9 @@ def test_tracy_starts_with_its_arms_parked() -> None:
     demonstration, world = populated_demonstration()
 
     for arm in demonstration.robot(world).all_arms:
-        assert arm.get_joint_state_by_type(StaticJointState.PARK).is_achieved()
+        assert arm.get_joint_state_by_type(
+            state_type=StaticJointState.PARK
+        ).is_achieved()
 
 
 def test_the_sponge_sticks_out_past_the_fingers_that_hold_it() -> None:
@@ -163,7 +176,9 @@ def test_the_bench_top_is_the_surface_and_not_the_fixture_standing_on_it() -> No
     """
     demonstration, world = populated_demonstration()
     bench = demonstration.wiped_surface(world)
-    boxes = list(bench.collision.bounding_box_collection_in_frame(world.root))
+    boxes = list(
+        bench.collision.bounding_box_collection_in_frame(reference_frame=world.root)
+    )
     spot = demonstration.first_patch(world).centre.to_np()[:3, 3]
 
     height = demonstration.surface_height(world)
@@ -185,7 +200,7 @@ def test_the_wiped_patch_lies_on_the_bench_top() -> None:
     demonstration, world = populated_demonstration()
     footprint = (
         demonstration.wiped_surface(world)
-        .collision.bounding_box_collection_in_frame(world.root)
+        .collision.bounding_box_collection_in_frame(reference_frame=world.root)
         .bounding_box()
     )
     patch = demonstration.first_patch(world)
@@ -211,7 +226,7 @@ def test_the_wiped_patch_stays_clear_of_what_stands_on_the_bench() -> None:
         box
         for body in end_effector.bodies_with_collision
         for box in body.collision.bounding_box_collection_in_frame(
-            end_effector.tool_frame
+            reference_frame=end_effector.tool_frame
         )
     ]
     reach = max(
@@ -235,7 +250,9 @@ def test_the_wiped_patch_stays_clear_of_what_stands_on_the_bench() -> None:
         box
         for body in world.bodies_with_collision
         if body not in arm_links
-        for box in body.collision.bounding_box_collection_in_frame(world.root)
+        for box in body.collision.bounding_box_collection_in_frame(
+            reference_frame=world.root
+        )
         if top < box.max_z and box.min_z < top + swept_height
     ]
 
@@ -396,7 +413,9 @@ def bench_ridges(
     :return: The box of every ridge, in the world frame.
     """
     return [
-        body.collision.bounding_box_collection_in_frame(world.root).bounding_box()
+        body.collision.bounding_box_collection_in_frame(
+            reference_frame=world.root
+        ).bounding_box()
         for body in world.bodies
         if body.name.name.startswith(demonstration.ridge_name_prefix)
     ]
@@ -442,9 +461,9 @@ def test_every_ridge_lies_on_the_bench_top(
     """
     demonstration, world = ridged_bench
     bench_top = max(
-        demonstration.wiped_surface(
-            world
-        ).collision.bounding_box_collection_in_frame(world.root),
+        demonstration.wiped_surface(world).collision.bounding_box_collection_in_frame(
+            reference_frame=world.root
+        ),
         key=lambda box: box.max_x - box.min_x,
     )
 
@@ -467,15 +486,45 @@ def test_the_whole_plan_compiles() -> None:
     demonstration, world = populated_demonstration()
     executor = KinematicallySimulatedPlanExecutor(
         StatechartContext.with_extensions(
-            world, demonstration.build_context_extensions(world)
+            world=world, extensions=demonstration.build_context_extensions(world=world)
         )
     )
 
-    executor.compile(demonstration.build_statechart(executor.context))
+    executor.compile(demonstration.build_statechart(context=executor.context))
 
     compiled = executor.statechart.nodes
     assert any(isinstance(node, AdmittanceCartesianTrajectory) for node in compiled)
     assert any(isinstance(node, LowerUntilContactAction) for node in compiled)
+
+
+# %% moving the patch to the left from the command line
+
+
+@pytest.mark.parametrize("left_shift", list(LeftShift))
+def test_the_command_line_option_reads_the_left_shift_in_centimetres(
+    left_shift: LeftShift,
+) -> None:
+    """
+    The option reads each left shift from its value given in whole centimetres.
+    """
+    parser = argparse.ArgumentParser()
+    LeftShift.add_command_line_option(parser=parser)
+
+    arguments = parser.parse_args(
+        ["--shift-to-the-left", str(round(left_shift.value * 100))]
+    )
+
+    assert arguments.shift_to_the_left is left_shift
+
+
+def test_the_command_line_option_leaves_the_patch_in_place_by_default() -> None:
+    """
+    Without the option the patch lies where it does by default.
+    """
+    parser = argparse.ArgumentParser()
+    LeftShift.add_command_line_option(parser=parser)
+
+    assert parser.parse_args([]).shift_to_the_left is LeftShift.NONE
 
 
 # %% comparing position and force control on a misjudged bench
@@ -520,8 +569,8 @@ def test_position_control_below_the_bench_is_cancelled_by_the_abort_force() -> N
 )
 def test_the_abort_lifts_the_sponge_off_the_bench_before_it_cancels_the_plan() -> None:
     """
-    A position-controlled wipe driven into the bench is stopped by the abort force,
-    and the sponge is lifted clear of the bench before the plan is cancelled.
+    A position-controlled wipe driven into the bench is stopped by the abort force, and
+    the sponge is lifted clear of the bench before the plan is cancelled.
     """
     demonstration = TracyWipeMisjudgedBench(
         used_robot=Tracy,
@@ -536,10 +585,11 @@ def test_the_abort_lifts_the_sponge_off_the_bench_before_it_cancels_the_plan() -
         executor.compile(demonstration.build_statechart(executor.context))
         with pytest.raises(ContactForceExceeded):
             executor.execute()
-        sponge = world.get_semantic_annotations_by_type(semantic_annotation_type=Sponge)[0]
+        sponge = world.get_semantic_annotations_by_type(
+            semantic_annotation_type=Sponge
+        )[0]
         face_height = (
-            sponge.get_tool_frame().global_pose.z
-            - sponge.contact_face_distance
+            sponge.get_tool_frame().global_pose.z - sponge.contact_face_distance
         )
         bench_top = demonstration.surface_height(world) - demonstration.height_error
         assert float(face_height) > bench_top

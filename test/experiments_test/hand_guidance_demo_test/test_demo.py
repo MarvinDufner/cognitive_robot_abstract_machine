@@ -33,9 +33,9 @@ def plan_steps(executor_type: type[PlanExecutor]) -> list[StatechartNode]:
     demonstration = HandGuidanceDemonstration(executor_type=executor_type)
     world = demonstration.build_simulated_world()
     context = StatechartContext.with_extensions(
-        world, demonstration.build_context_extensions(world)
+        world=world, extensions=demonstration.build_context_extensions(world=world)
     )
-    [plan] = demonstration.build_statechart(context).top_level_nodes
+    [plan] = demonstration.build_statechart(context=context).top_level_nodes
     return plan.nodes
 
 
@@ -68,8 +68,8 @@ def simulated_run_time(demonstration: HandGuidanceDemonstration) -> timedelta:
     """
     world = demonstration.acquire_world()
     try:
-        executor = demonstration.create_executor(world)
-        statechart = demonstration.build_statechart(executor.context)
+        executor = demonstration.create_executor(world=world)
+        statechart = demonstration.build_statechart(context=executor.context)
         executor.compile(statechart)
         executor.execute()
         assert executor.statechart.get_nodes_by_type(node_type=HandGuidance)
