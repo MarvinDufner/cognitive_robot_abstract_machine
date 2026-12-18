@@ -73,7 +73,11 @@ from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 from semantic_digital_twin.robots.robot_part_mixins import HasTwoFingers
 from semantic_digital_twin.robots.robot_parts import Arm
-from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
+from semantic_digital_twin.world_description.connections import Connection6DoF
+from semantic_digital_twin.semantic_annotations.mixins import (
+    HasCaseAsRootBody,
+    HasRootBody,
+)
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cloth,
     Drawer,
@@ -481,16 +485,11 @@ class ParkArmsBeforeFirstAction(SequentialInsertion[Action]):
 @dataclass
 class CloseFingersToObjectWidth(PlanTransformation[GraspingAction]):
     """
-    Closes a grasp onto the width of the object it takes hold of, instead of shutting
-    the gripper onto it, where the object pushes back.
+    Closes a grasp onto the width of the object it takes hold of instead of shutting the
+    gripper, which would wedge an object off-centre between the fingers sideways.
 
-    Shutting the gripper all the way onto an object that is not centred between the
-    fingers wedges it sideways instead of holding it, so a robot whose grasp holds by
-    contact alone meets the object at its own width, measured on the object. A gripper
-    whose fingers are not modelled like the real ones keeps shutting, since a width
-    reached on its model need not hold on the real gripper, and so does a gripper the
-    grasp does not move by goals for its fingers. Cloth has no width of its own to meet,
-    so a grasp on it shuts the gripper too.
+    The gripper still shuts where no width holds: on a gripper unlike the real one or not
+    moved by finger goals, on cloth, and on a case, which it holds by one of its walls.
     """
 
     squeeze: float = 0.0
@@ -506,7 +505,9 @@ class CloseFingersToObjectWidth(PlanTransformation[GraspingAction]):
             and gripper.fingers_are_modelled_like_the_real_ones
             and issubclass(plan_node.gripper_goal_type, MoveFingers)
             and plan_node.grasp_candidate.graspable.root.has_collision()
-            and not isinstance(plan_node.grasp_candidate.graspable, Cloth)
+            and not isinstance(
+                plan_node.grasp_candidate.graspable, (Cloth, HasCaseAsRootBody)
+            )
         )
 
     def apply(self, plan_node: GraspingAction) -> None:
@@ -636,10 +637,11 @@ class SimulationWeld(SucceedsOnObservingTrue, StatechartNode):
 @dataclass(kw_only=True)
 class WeldWhatTheGripperTakes(SequentialInsertion[GraspingAction]):
     """
-    Welds the object a gripper closed on to the gripper's tool frame in a running
-    physics simulation, right after it closed, so the object is held whether or not
-    friction holds it, as where the simulated object is a rigid stand-in for a
-    deformable one.
+    Welds a free object a gripper closed on to its tool frame in a running physics
+    simulation right after it closed, so friction need not hold it.
+
+    A handle, moving only on a joint, is left to the fingers, which let go of it without
+    a gripper action.
     """
 
     simulation: MujocoSim
@@ -651,8 +653,11 @@ class WeldWhatTheGripperTakes(SequentialInsertion[GraspingAction]):
     def position(self) -> InsertionPosition:
         return InsertionPosition.AFTER
 
+    @called_positionally
     def is_applicable(self, plan_node: GraspingAction) -> bool:
-        return True
+        return isinstance(
+            plan_node.grasp_candidate.graspable.root.parent_connection, Connection6DoF
+        )
 
     def anchor(self, plan_node: GraspingAction) -> StatechartNode:
         return plan_node
@@ -697,7 +702,8 @@ class SimulationWeldRelease(SucceedsOnObservingTrue, StatechartNode):
 class ReleaseWhatTheGripperLetsGo(SequentialInsertion[SetGripperAction]):
     """
     Releases whatever :class:`WeldWhatTheGripperTakes` welded to a gripper's tool frame
-    right after the gripper opened, so what it held falls once the fingers let go.
+    right before the gripper opens, so the fingers open freely around what it held,
+    which then falls.
     """
 
     simulation: MujocoSim
@@ -707,7 +713,7 @@ class ReleaseWhatTheGripperLetsGo(SequentialInsertion[SetGripperAction]):
 
     @property
     def position(self) -> InsertionPosition:
-        return InsertionPosition.AFTER
+        return InsertionPosition.BEFORE
 
     def is_applicable(self, plan_node: SetGripperAction) -> bool:
         return (

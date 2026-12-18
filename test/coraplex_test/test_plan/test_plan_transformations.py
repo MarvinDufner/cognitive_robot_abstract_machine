@@ -93,6 +93,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cloth,
     Drawer,
     Handle,
+    LaundryBasket,
     Milk,
     Spoon,
 )
@@ -816,11 +817,35 @@ def test_the_gripper_welds_what_it_closed_on_right_after_closing(
     assert simulation.welds == [(view.right_arm.end_effector.tool_frame, milk.root)]
 
 
-def test_the_gripper_releases_what_is_welded_to_it_right_after_opening_only(
+def test_a_handle_the_gripper_closes_on_is_left_unwelded(pr2_apartment_context):
+    """
+    A handle moves only on its drawer's joint, so closing the gripper on it welds
+    nothing.
+    """
+    world, view, extensions = pr2_apartment_context
+    handle = world.get_semantic_annotations_by_type(Handle)[0]
+    simulation = WeldRecordingSimulation()
+
+    plan = rewritten(
+        Sequence(
+            nodes=[
+                GraspingAction(
+                    grasp_candidate=handle.grasp_candidates()[0], arm=view.right_arm
+                )
+            ]
+        ),
+        extensions,
+        [WeldWhatTheGripperTakes(simulation=simulation)],
+    )
+
+    assert [type(step) for step in steps_of(plan)] == [GraspingAction]
+
+
+def test_the_gripper_releases_what_is_welded_to_it_right_before_opening_only(
     pr2_apartment_context,
 ):
     """
-    Right after the gripper opens, the welds on its tool frame are released; closing it
+    Right before the gripper opens, the welds on its tool frame are released; closing it
     releases nothing.
     """
     world, view, extensions = pr2_apartment_context
@@ -839,7 +864,7 @@ def test_the_gripper_releases_what_is_welded_to_it_right_after_opening_only(
         [ReleaseWhatTheGripperLetsGo(simulation=simulation)],
     )
 
-    [opened, release, closed] = steps_of(plan)
+    [release, opened, closed] = steps_of(plan)
     assert (opened, closed) == (opening, closing)
     assert isinstance(release, SimulationWeldRelease)
     release.on_tick()
@@ -1882,6 +1907,35 @@ def test_cloth_is_held_by_shutting_the_gripper(pr2_apartment_context):
     plan = rewritten(
         GraspingAction(
             grasp_candidate=GraspCandidate.from_body_origin(graspable=cloth),
+            arm=left_or_only_arm(view),
+        ),
+        extensions,
+        executor_for=physically_simulated_executor,
+    )
+
+    assert width_actions_of(plan) == []
+    assert len(shutting_goals_of(plan)) == 1
+
+
+def test_a_case_is_held_by_its_wall_by_shutting_the_gripper(pr2_apartment_context):
+    """
+    A case is taken hold of by one of its walls, which the width of the whole case does
+    not show, so a grasp on it shuts the gripper.
+    """
+    world, view, extensions = pr2_apartment_context
+    with world.modify_world():
+        basket = LaundryBasket.create_with_new_body_in_world(
+            name="laundry_basket", world=world, scale=Scale(0.35, 0.5, 0.25)
+        )
+
+    plan = rewritten(
+        GraspingAction(
+            grasp_candidate=GraspCandidate(
+                graspable=basket,
+                grasp_pose=Pose.from_xyz_rpy(
+                    x=0.175, z=0.105, pitch=np.pi / 2, reference_frame=basket.root
+                ),
+            ),
             arm=left_or_only_arm(view),
         ),
         extensions,
