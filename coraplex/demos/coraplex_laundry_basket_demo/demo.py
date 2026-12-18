@@ -1,8 +1,8 @@
 """
-The HSR searches the floor in front of the washing machine for the laundry basket, lifts
-a T-shirt out of it and drops it on the desk beside the washing machine. Run it from this
-folder in MuJoCo, or on the real HSR with its Giskard, the lab's Pumas navigation,
-RoboKudo's doing-laundry engine and the wrist's wrench compensation running::
+The HSR takes a T-shirt out of the washing machine into the laundry basket beside it,
+drags the basket to the desk, lifts a T-shirt out of it and drops it on the desk. Run it
+from this folder in MuJoCo, or on the real HSR with its Giskard, the lab's Pumas
+navigation, RoboKudo's doing-laundry engine and the wrist's wrench compensation running::
 
     python demo.py
 
@@ -30,8 +30,9 @@ from coraplex.plans.executors import (
     SimulatedPlanExecutor,
 )
 from coraplex.pumas_navigation import PumasNavigateAction
+from coraplex.robot_plans.actions.core.container import OpenAction
 from coraplex.robot_plans.actions.core.navigation import LookAtAction, NavigateAction
-from coraplex.robot_plans.actions.core.pick_up import PickUpAction
+from coraplex.robot_plans.actions.core.pick_up import GraspingAction, PickUpAction
 from coraplex.robot_plans.plan_transformations import (
     ReleaseWhatTheGripperLetsGo,
     WeldWhatTheGripperTakes,
@@ -61,6 +62,8 @@ from krrood_spatial_math.spatial_types import (
     Point3,
     Pose,
     Pose2D,
+    RotationMatrix,
+    Vector3,
 )
 from robokudo.analysis_engine_process import (
     AnalysisEngineModule,
@@ -75,11 +78,13 @@ from semantic_digital_twin.pipeline.mesh_decomposition.vhacd import (
 )
 from semantic_digital_twin.predefined_maps.kitchen_environment import (
     KitchenEnvironment,
+    WashingMachineLink,
 )
 from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.robots.robot_parts import AbstractRobot, Arm
 from semantic_digital_twin.collision_checking.collision_rules import (
     AllowCollisionBetweenGroups,
+    AvoidCollisionBetweenGroups,
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cloth,
@@ -87,6 +92,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Floor,
     LaundryBasket,
     TShirt,
+    WashingMachine,
 )
 from semantic_digital_twin.specifications.connections import (
     Connection6DoFSpecification,
@@ -104,6 +110,9 @@ from semantic_digital_twin.world_description.inertial_properties import (
     Inertial,
 )
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection
+from semantic_digital_twin.world_description.world_entity import (
+    KinematicStructureEntity,
+)
 
 logger = logging.getLogger("coraplex.laundry_basket_demo")
 
@@ -359,7 +368,7 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
     Statechart node that records on a T-shirt a pinch from above on its highest point,
     where RoboKudo's doing-laundry engine grasps the laundry, in place of
     :class:`~coraplex.perception.LaundryGraspPerception` in a simulated run without a
-    simulated perception.
+    simulated perception. The hand is turned a quarter turn short of the robot's heading.
     """
 
     t_shirt: TShirt
@@ -378,6 +387,9 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
             surface.mesh_in_frame(world.root).vertices.tolist(),
             key=lambda vertex: vertex[2],
         )
+        robot = self.context.require_extension(extension_type=RobotAccess).robot
+        world_T_robot = world.compute_forward_kinematics_np(world.root, robot.root)
+        heading = math.atan2(world_T_robot[1, 0], world_T_robot[0, 0])
         with world.modify_world():
             self.t_shirt.update_pinch_pose(
                 pinch_pose=Pose.from_xyz_rpy(
@@ -385,6 +397,7 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
                     y=y,
                     z=z,
                     pitch=math.pi / 2,
+                    yaw=heading - math.pi / 2,
                     reference_frame=world.root,
                 )
             )
@@ -399,8 +412,9 @@ class GraspWeldingPlanExecutor(PhysicallySimulatedPlanExecutor):
     """
     Performs a plan in MuJoCo like :class:`PhysicallySimulatedPlanExecutor`, holding what
     the hand closes on welded to it until the hand opens again, see
-    :class:`WeldWhatTheGripperTakes` and :class:`ReleaseWhatTheGripperLetsGo`, since the
-    rigid stand-ins of the T-shirts are held by friction only at their narrow peak.
+    :class:`WeldWhatTheGripperTakes` and :class:`ReleaseWhatTheGripperLetsGo`: friction
+    holds neither a rigid T-shirt stand-in away from its narrow peak nor the thin wall of
+    the basket.
     """
 
     def __post_init__(self) -> None:
@@ -426,11 +440,21 @@ class SceneBody(StrEnum):
     LAUNDRY_BASKET = "laundry_basket"
     BOTTOM_LEFT_T_SHIRT = "bottom_left_t_shirt"
     BOTTOM_RIGHT_T_SHIRT = "bottom_right_t_shirt"
-    TOP_T_SHIRT = "top_t_shirt"
+    WASHED_T_SHIRT = "washed_t_shirt"
+    """
+    The T-shirt lying in the drum of the washing machine, which ends up on top of the
+    laundry in the basket.
+    """
     LAUNDRY = "laundry"
     """
     A cloth without collision geometry lying on the basket's bottom, standing for the
     laundry whose shape perception does not know, which a real run takes hold of.
+    """
+    WASHED_LAUNDRY = "washed_laundry"
+    """
+    A cloth without collision geometry lying on the bottom of the drum of the washing
+    machine, standing for the laundry in it, which a real run takes hold of without
+    seeing it.
     """
 
 
@@ -447,10 +471,10 @@ class CrumpledTShirt:
     The name of the T-shirt's body.
     """
 
-    basket_T_t_shirt: HomogeneousTransformationMatrix
+    support_T_t_shirt: HomogeneousTransformationMatrix
     """
-    Where the middle of the T-shirt's underside lies, relative to the middle of the
-    basket's underside.
+    Where the middle of the T-shirt's underside lies, relative to the middle of what it
+    lies on: the basket's underside or :attr:`LaundryBasketDemonstration.drum_T_laundry`.
     """
 
     crumpling: Crumpling
@@ -528,9 +552,10 @@ class CrumpledTShirt:
 @dataclass(kw_only=True)
 class LaundryBasketDemonstration(RobotDemonstration):
     """
-    The robot drives to the laundry basket in front of the washing machine, looks into it,
-    lifts the top T-shirt out of the basket by a grasp on the highest point of the
-    laundry and drops it on the desk next to the washing machine.
+    The robot opens the washing machine, takes a T-shirt out of its drum blindly, drops
+    it into the laundry basket beside the machine and drags the basket over to the
+    desk. There it lifts a T-shirt out of the basket by a grasp on the highest point of
+    the laundry and drops it on the desk.
     """
 
     used_robot: type[AbstractRobot] = HSRB
@@ -543,36 +568,89 @@ class LaundryBasketDemonstration(RobotDemonstration):
     The name of the demonstration's ROS node.
     """
 
-    executor_type: type[PlanExecutor] = PhysicallySimulatedPlanExecutor
+    executor_type: type[PlanExecutor] = GraspWeldingPlanExecutor
     """
-    Performs the plan in MuJoCo by default, where friction alone holds the lifted
-    T-shirt, or welded to the hand by a :class:`GraspWeldingPlanExecutor`. A
-    :class:`~coraplex.plans.executors.RealRobotPlanExecutor` performs it on the real
-    HSR, whose hand moves through the trajectory server of its gripper controller.
+    Performs the plan in MuJoCo by default, holding what the hand closes on welded to
+    it. A :class:`~coraplex.plans.executors.RealRobotPlanExecutor` performs it on the
+    real HSR, whose hand moves through the trajectory server of its gripper controller.
     """
 
     collision_avoidance: bool = True
     """
     On, since the HSR moves its whole body with its arm and has to keep it clear of the
-    basket.
+    washing machine and the basket.
     """
 
-    washing_machine_pose: HomogeneousTransformationMatrix = field(
+    door_crack_angle: float = 0.2
+    """
+    How far the door of the washing machine stands open when the run starts, in radians:
+    wide enough for a finger to fit behind the door at its grip recess.
+    """
+
+    door_opening_angle: float = 1.75
+    """
+    How far the robot opens the door of the washing machine by its handle, in radians:
+    short of where the HSR's wrist runs out of range following the handle around.
+    """
+
+    washing_machine_standing_distance: float = 0.9
+    """
+    How far in front of the middle of the washing machine the robot's base stands to
+    open its door and take the laundry out of its drum, facing it, in metres.
+    """
+
+    porthole_position_on_drum_axis: float = -0.215
+    """
+    Where the porthole in the front of the washing machine lies on the axis of its drum,
+    from the middle of the drum towards its back, in metres.
+    """
+
+    porthole_clearance: float = 0.1
+    """
+    How far in front of the porthole the hand stops, pointing down, before it moves in
+    and after it came out, in metres.
+    """
+
+    porthole_passing_height: float = -0.117
+    """
+    How high the tool frame passes through the porthole, the hand pointing down below
+    the level arm, in the frame of the drum, whose axis runs through the porthole's
+    middle: the arm above and the laundry hanging from the hand both keep
+    :attr:`porthole_arm_clearance` from its rim.
+    """
+
+    drum_T_laundry: HomogeneousTransformationMatrix = field(
         default_factory=lambda: HomogeneousTransformationMatrix.from_xyz_rpy(
-            x=0.09175, y=2.073, yaw=math.pi
+            x=-0.095, z=-0.195
         )
     )
     """
-    Where the washing machine stands in the lab, against the living room's wall beside
-    the desk, as the kitchen environment of ``suturo_dev`` places it. The room lies
-    along the negative x-axis of this frame.
+    Where the hand comes down onto the laundry on the inside of the drum's lowest slat,
+    in the frame of the drum, whose x-axis runs along its axis to its back.
     """
 
-    basket_distance_from_washing_machine: float = 0.8
+    porthole_arm_clearance: float = 0.008
     """
-    How far in front of the washing machine the middle of the basket stands, in metres:
-    where a simulated run puts it, and where a real run assumes it until RoboKudo finds
-    where it actually stands.
+    How close the arm and the laundry it holds may come to the housing and the drum of
+    the washing machine, in metres: less than elsewhere, since both pass the porthole.
+    """
+
+    drum_grasp_height: float = 0.03
+    """
+    How far above the bottom of the drum the fingers close on the laundry they cannot
+    see, in metres.
+    """
+
+    washing_machine_T_basket: HomogeneousTransformationMatrix = field(
+        default_factory=lambda: HomogeneousTransformationMatrix.from_xyz_rpy(
+            y=-0.95, yaw=math.pi
+        )
+    )
+    """
+    Where the middle of the basket's underside stands, in the frame of the washing
+    machine: beside it, on its right seen from the front, the side the robot takes the
+    laundry out from facing the room. A real run assumes it there until RoboKudo finds
+    it.
     """
 
     basket_search_standing_distance: float = 2.0
@@ -582,11 +660,15 @@ class LaundryBasketDemonstration(RobotDemonstration):
     """
 
     basket_search_spots: list[Point3] = field(
-        default_factory=lambda: [Point3(x=-0.8, y=y) for y in (0.0, 0.35, -0.35)]
+        default_factory=lambda: [
+            Point3(y=-0.95),
+            Point3(x=-0.3, y=-0.95),
+            Point3(y=-1.25),
+        ]
     )
     """
-    The spots on the floor in front of the washing machine a real run looks at for the
-    basket, one after another, in the frame of :attr:`washing_machine_pose`.
+    The spots on the floor beside the washing machine a real run looks at for the
+    basket, one after another, in the frame of the washing machine.
     """
 
     basket_scale: Scale = field(default_factory=lambda: Scale(0.35, 0.5, 0.25))
@@ -627,8 +709,9 @@ class LaundryBasketDemonstration(RobotDemonstration):
 
     standing_distance: float = 0.65
     """
-    How far in front of the middle of the basket the robot's base stands to take the
-    laundry out, in metres, leaving room for a real basket the found one is off from.
+    How far in front of the middle of the basket the robot's base stands to put laundry
+    in, take hold of it and take laundry out, in metres, leaving room for a real basket
+    the found one is off from.
     """
 
     pinch_depth: float = 0.02
@@ -654,10 +737,67 @@ class LaundryBasketDemonstration(RobotDemonstration):
     count as arrived.
     """
 
+    basket_drop_height: float = 0.15
+    """
+    How far above the basket's rim the hand lets go of the T-shirt from the washing
+    machine, in metres.
+    """
+
+    basket_drop_standing_distance: float = 0.55
+    """
+    How far in front of the middle of the basket the robot's base stands to drop the
+    T-shirt from the washing machine into it, in metres, nearer than
+    :attr:`standing_distance` for the hand pointing down to reach over the basket.
+    """
+
+    basket_drop_distance_from_middle: float = 0.1
+    """
+    How far from the middle of the basket towards the robot the hand lets go of the
+    T-shirt from the washing machine, in metres, within reach of the hand pointing down.
+    """
+
+    basket_base_clearance: float = 0.04
+    """
+    How close the robot, apart from its arm, may come to the basket, in metres: less
+    than elsewhere, so the arm reaches laundry lying away from it in the basket.
+    """
+
+    basket_grip_depth: float = 0.02
+    """
+    How far below the rim the fingers close on the basket's wall nearest the robot to
+    drag the basket, in metres: no deeper, since the wrist keeps its distance from the
+    rim.
+    """
+
+    basket_pull_out_distance: float = 1.2
+    """
+    How much farther than :attr:`standing_distance` from the basket the robot comes in
+    from to drop the T-shirt into it and backs away to holding it, in metres, so that
+    neither it nor the basket meets the open door of the washing machine.
+    """
+
+    basket_drag_standing_distance: float = 1.3
+    """
+    How far in front of the middle of the desk the robot's base stops, facing it, once
+    it dragged the basket over, in metres, the basket between them.
+    """
+
+    basket_drag_offset_along_desk: float = 0.35
+    """
+    How far along the desk from its middle, towards the washing machine, the robot drags
+    the basket to, in metres.
+    """
+
     desk_standing_distance: float = 0.75
     """
     How far in front of the middle of the desk the robot's base stands to drop the
     T-shirt on it, in metres.
+    """
+
+    drop_offset_along_desk: float = -0.3
+    """
+    How far along the desk from its middle, towards the washing machine, the robot
+    stands and drops the T-shirt, in metres: negative, beside the dragged basket.
     """
 
     drop_distance_into_desk: float = 0.1
@@ -672,49 +812,48 @@ class LaundryBasketDemonstration(RobotDemonstration):
     the T-shirt hanging from it to clear the desk.
     """
 
-    friction_cone: mujoco.mjtCone = mujoco.mjtCone.mjCONE_ELLIPTIC
-    """
-    The friction cone the contacts use: the elliptic cone is the exact one, where the
-    default pyramid only approximates it and lets a held T-shirt creep between the
-    fingers.
-    """
-
-    impedance_ratio: float = 10.0
-    """
-    How much harder sliding is than pressing in: MuJoCo's own guidance for grasping with
-    an elliptic cone.
-    """
-
-    no_slip_iterations: int = 10
-    """
-    Passes spent removing the slip soft contacts leave, so a held T-shirt stays where
-    the fingers hold it.
-    """
-
-    t_shirts: list[CrumpledTShirt] = field(
+    basket_t_shirts: list[CrumpledTShirt] = field(
         default_factory=lambda: [
             CrumpledTShirt(
                 name=SceneBody.BOTTOM_LEFT_T_SHIRT,
-                basket_T_t_shirt=HomogeneousTransformationMatrix.from_xyz_rpy(y=0.115),
+                support_T_t_shirt=HomogeneousTransformationMatrix.from_xyz_rpy(y=0.115),
                 crumpling=Crumpling(seed=7, largest_extent=0.21, tuft_height=0.0),
             ),
             CrumpledTShirt(
                 name=SceneBody.BOTTOM_RIGHT_T_SHIRT,
-                basket_T_t_shirt=HomogeneousTransformationMatrix.from_xyz_rpy(y=-0.115),
+                support_T_t_shirt=HomogeneousTransformationMatrix.from_xyz_rpy(
+                    y=-0.115
+                ),
                 crumpling=Crumpling(seed=8, largest_extent=0.21, tuft_height=0.0),
                 color=Color.GREEN(),
-            ),
-            CrumpledTShirt(
-                name=SceneBody.TOP_T_SHIRT,
-                basket_T_t_shirt=HomogeneousTransformationMatrix.from_xyz_rpy(z=0.065),
-                crumpling=Crumpling(seed=9, largest_extent=0.3),
-                color=Color.RED(),
             ),
         ]
     )
     """
-    The T-shirts a simulated run puts into the basket: two side by side on its bottom
-    and one lying across both, whose tuft is the highest point of the laundry.
+    The T-shirts a simulated run puts into the basket, side by side on its bottom.
+    """
+
+    washed_t_shirt: CrumpledTShirt = field(
+        default_factory=lambda: CrumpledTShirt(
+            name=SceneBody.WASHED_T_SHIRT,
+            support_T_t_shirt=HomogeneousTransformationMatrix.from_xyz_rpy(
+                z=0.01, yaw=math.pi / 2
+            ),
+            crumpling=Crumpling(
+                seed=9,
+                largest_extent=0.21,
+                largest_bend_radius=0.01,
+                fold_clearance=0.004,
+                settled_height_ratio=0.3,
+                tuft_height=0.03,
+            ),
+            color=Color.RED(),
+        )
+    )
+    """
+    The T-shirt a simulated run puts into the drum, under where the hand comes down, its
+    narrow side across the drum and its edges resting on the curved bottom: small enough
+    to come out through the porthole held by its tuft, and lying as flat as wet laundry.
     """
 
     def scene_specification(self) -> WorldSpecification:
@@ -730,63 +869,82 @@ class LaundryBasketDemonstration(RobotDemonstration):
             SceneBody.LAUNDRY_BASKET
         )
 
-    @property
-    def basket_pose(self) -> HomogeneousTransformationMatrix:
+    def basket_root_pose(self, *, world: World) -> HomogeneousTransformationMatrix:
         """
-        :return: Where the middle of the basket's underside stands,
-            :attr:`basket_distance_from_washing_machine` in front of the washing
-            machine, its open side up and the side the robot takes the laundry out from
-            facing the room.
-        """
-        return self.washing_machine_pose @ HomogeneousTransformationMatrix.from_xyz_rpy(
-            x=-self.basket_distance_from_washing_machine, yaw=math.pi
-        )
-
-    @property
-    def basket_root_pose(self) -> HomogeneousTransformationMatrix:
-        """
+        :param world: The world holding the washing machine.
         :return: Where the basket's body frame, in the middle of the basket, lies when
-            the middle of its underside stands at :attr:`basket_pose`.
+            the middle of its underside stands at :attr:`washing_machine_T_basket`, in
+            the world's root frame.
         """
-        return self.basket_pose @ HomogeneousTransformationMatrix.from_xyz_rpy(
-            z=self.basket_scale.z / 2
+        [washing_machine] = world.get_semantic_annotations_by_type(WashingMachine)
+        world_T_basket = (
+            washing_machine.root.global_transform
+            @ self.washing_machine_T_basket
+            @ HomogeneousTransformationMatrix.from_xyz_rpy(z=self.basket_scale.z / 2)
         )
+        world_T_basket.reference_frame = world.root
+        return world_T_basket
 
     def populate_scene(self, world: World) -> None:
         """
-        Stand the laundry basket in front of the washing machine, see
-        :attr:`basket_pose`, with the laundry of unknown shape in it, see
-        :attr:`SceneBody.LAUNDRY`.
+        Crack the door of the washing machine open by :attr:`door_crack_angle`, lay the
+        laundry of unknown shape into its drum, see :attr:`SceneBody.WASHED_LAUNDRY`, and
+        stand the laundry basket beside it, see :attr:`washing_machine_T_basket`, with
+        the laundry of unknown shape in it.
         """
+        [washing_machine] = world.get_semantic_annotations_by_type(WashingMachine)
+        [door] = washing_machine.doors
+        door.root.parent_connection.position = self.door_crack_angle
         with world.modify_world():
             basket = LaundryBasket.create_with_new_body_in_world(
                 name=SceneBody.LAUNDRY_BASKET.value,
                 world=world,
-                world_root_T_self=self.basket_root_pose,
+                world_root_T_self=self.basket_root_pose(world=world),
                 parent_connection_specification=Connection6DoFSpecification(),
                 scale=self.basket_scale,
             )
-        laundry = BodySpecification(name=SceneBody.LAUNDRY.value).spawn(
-            world,
-            parent=basket.root,
-            parent_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(
-                z=-self.basket_scale.z / 2
+        for name, support, support_T_laundry in [
+            (
+                SceneBody.LAUNDRY,
+                basket.root,
+                HomogeneousTransformationMatrix.from_xyz_rpy(
+                    z=-self.basket_scale.z / 2
+                ),
             ),
-        )
-        with world.modify_world():
-            world.add_semantic_annotation(
-                Cloth(root=laundry, pinch_depth=self.pinch_depth)
+            (
+                SceneBody.WASHED_LAUNDRY,
+                world.get_body_by_name(WashingMachineLink.DRUM),
+                self.drum_T_laundry,
+            ),
+        ]:
+            laundry = BodySpecification(name=name.value).spawn(
+                world, parent=support, parent_T_self=support_T_laundry
             )
+            with world.modify_world():
+                world.add_semantic_annotation(
+                    Cloth(root=laundry, pinch_depth=self.pinch_depth)
+                )
 
     def build_simulated_world(self) -> World:
         """
-        :meth:`RobotDemonstration.build_simulated_world`, with :attr:`t_shirts` lying in
-        the basket, since a real run perceives the laundry instead.
+        :meth:`RobotDemonstration.build_simulated_world`, with :attr:`basket_t_shirts`
+        lying in the basket and :attr:`washed_t_shirt` in the drum, since a real run
+        perceives the laundry instead.
         """
         world = super().build_simulated_world()
-        for t_shirt in self.t_shirts:
+        world_T_basket_underside = self.basket_root_pose(
+            world=world
+        ) @ HomogeneousTransformationMatrix.from_xyz_rpy(z=-self.basket_scale.z / 2)
+        world_T_drum_laundry = (
+            world.get_body_by_name(WashingMachineLink.DRUM).global_transform
+            @ self.drum_T_laundry
+        )
+        for t_shirt, world_T_support in [
+            *[(t_shirt, world_T_basket_underside) for t_shirt in self.basket_t_shirts],
+            (self.washed_t_shirt, world_T_drum_laundry),
+        ]:
             body = t_shirt.body_specification().spawn(world)
-            world_T_t_shirt = self.basket_pose @ t_shirt.basket_T_t_shirt
+            world_T_t_shirt = world_T_support @ t_shirt.support_T_t_shirt
             world_T_t_shirt.reference_frame = world.root
             body.parent_connection.origin = world_T_t_shirt
             with world.modify_world():
@@ -797,19 +955,74 @@ class LaundryBasketDemonstration(RobotDemonstration):
 
     def acquire_world(self) -> World:
         """
-        :meth:`RobotDemonstration.acquire_world`, with the robot's base allowed to touch
-        the floors it rolls on, which its collision avoidance would keep it away from.
+        :meth:`RobotDemonstration.acquire_world`, with the base and the dragged basket
+        allowed to touch the floors, the arm the basket and the T-shirts, which a run in
+        physics holds without attaching them, and the wrist the detergent drawer,
+        which it passes below. The arm and the T-shirts keep
+        :attr:`porthole_arm_clearance` from the washing machine, and the rest of the
+        robot keeps :attr:`basket_base_clearance` from the basket.
         """
         world = super().acquire_world()
         [robot] = world.get_semantic_annotations_by_type(self.used_robot)
+        [arm] = robot.all_arms
+        [basket] = world.get_semantic_annotations_by_type(LaundryBasket)
+        [washing_machine] = world.get_semantic_annotations_by_type(WashingMachine)
+        floors = [floor.root for floor in world.get_semantic_annotations_by_type(Floor)]
         with world.modify_world():
-            world.collision_manager.add_ignore_collision_rule(
-                AllowCollisionBetweenGroups(
-                    body_group_a=[robot.mobile_base.root],
-                    body_group_b=[
-                        floor.root
-                        for floor in world.get_semantic_annotations_by_type(Floor)
+            for body_group_a, body_group_b in [
+                ([robot.mobile_base.root, basket.root], floors),
+                (
+                    list(set(arm.bodies_with_collision)),
+                    [
+                        basket.root,
+                        *[
+                            t_shirt.root
+                            for t_shirt in world.get_semantic_annotations_by_type(
+                                TShirt
+                            )
+                        ],
                     ],
+                ),
+                (
+                    [arm.end_effector.root.parent_kinematic_structure_entity],
+                    [
+                        body
+                        for drawer in washing_machine.drawers
+                        for body in (drawer.root, drawer.handle.root)
+                    ],
+                ),
+            ]:
+                world.collision_manager.add_ignore_collision_rule(
+                    AllowCollisionBetweenGroups(
+                        body_group_a=body_group_a, body_group_b=body_group_b
+                    )
+                )
+            world.collision_manager.add_default_rule(
+                AvoidCollisionBetweenGroups(
+                    body_group_a=list(
+                        set(robot.mobile_base.bodies_with_collision)
+                        - set(arm.bodies_with_collision)
+                    ),
+                    body_group_b=[basket.root],
+                    buffer_zone_distance=self.basket_base_clearance,
+                )
+            )
+            world.collision_manager.add_default_rule(
+                AvoidCollisionBetweenGroups(
+                    body_group_a=[
+                        *set(arm.bodies_with_collision),
+                        *[
+                            t_shirt.root
+                            for t_shirt in world.get_semantic_annotations_by_type(
+                                TShirt
+                            )
+                        ],
+                    ],
+                    body_group_b=[
+                        washing_machine.root,
+                        world.get_body_by_name(WashingMachineLink.DRUM),
+                    ],
+                    buffer_zone_distance=self.porthole_arm_clearance,
                 )
             )
         return world
@@ -823,42 +1036,43 @@ class LaundryBasketDemonstration(RobotDemonstration):
 
     def build_statechart(self, context: StatechartContext) -> Statechart:
         """
-        Park the arm, lower the torso, drive to the basket, lift a T-shirt out of it and
-        drop it on the desk, see :meth:`build_drop_on_desk`. A simulated run lifts the top
-        T-shirt; a real run searches for the basket first, see :meth:`build_basket_search`,
-        and lifts a single T-shirt, see :meth:`build_single_t_shirt_lift`.
+        Open the washing machine, take its laundry out, see :meth:`build_drum_pick`, drop
+        it into the basket and drag the basket to the desk, see :meth:`build_basket_drag`.
+        Then lift a T-shirt out of the basket and drop it on the desk. A real run searches
+        for the basket first and lifts a single T-shirt, see :meth:`build_single_t_shirt_lift`.
         """
+        world = context.world
         hsrb = context.require_extension(extension_type=RobotAccess).robot
-        [basket] = context.world.get_semantic_annotations_by_type(LaundryBasket)
+        [basket] = world.get_semantic_annotations_by_type(LaundryBasket)
         [arm] = hsrb.all_arms
-        if issubclass(self.executor_type, SimulatedPlanExecutor):
+        simulated = issubclass(self.executor_type, SimulatedPlanExecutor)
+        washed_laundry_name = (
+            SceneBody.WASHED_T_SHIRT if simulated else SceneBody.WASHED_LAUNDRY
+        )
+        [washed_laundry] = [
+            cloth
+            for cloth in world.get_semantic_annotations_by_type(Cloth)
+            if cloth.root.name.name == washed_laundry_name
+        ]
+        if simulated:
             finding_the_basket = []
-            [top_t_shirt] = [
-                t_shirt
-                for t_shirt in context.world.get_semantic_annotations_by_type(TShirt)
-                if t_shirt.root.name.name == SceneBody.TOP_T_SHIRT
-            ]
+            lifted_laundry = washed_laundry
             lifting_a_t_shirt = [
                 (
-                    AssumedLaundryGrasp(t_shirt=top_t_shirt)
+                    AssumedLaundryGrasp(t_shirt=washed_laundry)
                     if self.simulated_perception is None
-                    else LaundryGraspPerception(laundry=top_t_shirt)
+                    else LaundryGraspPerception(laundry=washed_laundry)
                 ),
-                self.build_pick_up(laundry=top_t_shirt, arm=arm),
+                self.build_pick_up(laundry=washed_laundry, arm=arm),
             ]
-            letting_go_in_the_world_model = []
         else:
             finding_the_basket = [self.build_basket_search(basket=basket)]
+            lifted_laundry = basket.laundry
             lifting_a_t_shirt = [
                 RetareForceTorqueSensor(
                     retare_service=HSRB.wrist_wrench_compensation.retare_service
                 ),
                 self.build_single_t_shirt_lift(basket=basket, arm=arm),
-            ]
-            letting_go_in_the_world_model = [
-                MoveBranch(
-                    branch_root=basket.laundry.root, new_parent=context.world.root
-                )
             ]
         statechart = Statechart(context=context)
         statechart.add_node(
@@ -867,6 +1081,12 @@ class LaundryBasketDemonstration(RobotDemonstration):
                     ParkArmsAction(arms=hsrb.all_arms),
                     MoveTorsoAction(torso_state=TorsoState.LOW),
                     *finding_the_basket,
+                    self.build_washing_machine_opening(world=world, arm=arm),
+                    self.build_drum_pick(laundry=washed_laundry, arm=arm),
+                    self.build_drop_into_basket(
+                        basket=basket, laundry=washed_laundry, arm=arm
+                    ),
+                    self.build_basket_drag(basket=basket, arm=arm),
                     NavigateAction(
                         planar_goal_pose=Pose2D.from_xy_yaw(
                             x=self.standing_distance,
@@ -877,21 +1097,239 @@ class LaundryBasketDemonstration(RobotDemonstration):
                     ),
                     LookAtAction(look_target=Pose(reference_frame=basket.root)),
                     *lifting_a_t_shirt,
-                    self.build_drop_on_desk(world=context.world, arm=arm),
-                    *letting_go_in_the_world_model,
+                    self.build_drop_on_desk(world=world, arm=arm),
+                    *self.build_reattachment(
+                        branch_root=lifted_laundry.root, new_parent=world.root
+                    ),
                     ParkArmsAction(arms=[arm]),
                 ]
             )
         )
         return statechart
 
+    def build_washing_machine_opening(self, *, world: World, arm: Arm) -> Sequence:
+        """
+        :param world: The world holding the washing machine.
+        :param arm: The arm opening it.
+        :return: A node driving in front of the washing machine, see
+            :meth:`build_drive_across_room`, opening its cracked open door to
+            :attr:`door_opening_angle` by reaching over the rim of the door ring at its
+            grip recess, and parking the arm.
+        """
+        [washing_machine] = world.get_semantic_annotations_by_type(WashingMachine)
+        [door] = washing_machine.doors
+        handle = door.handle.root
+        return Sequence(
+            nodes=[
+                self.build_drive_across_room(
+                    planar_goal_pose=Pose2D.from_xy_yaw(
+                        x=-self.washing_machine_standing_distance,
+                        reference_frame=washing_machine.root,
+                    )
+                ),
+                OpenAction(
+                    grasp_candidate=GraspCandidate(
+                        graspable=door.handle,
+                        grasp_pose=Pose(
+                            orientation=RotationMatrix.from_vectors(
+                                x=Vector3(0, 0, -1, reference_frame=handle),
+                                y=Vector3(1, 0, 0, reference_frame=handle),
+                            ).quaternion,
+                            reference_frame=handle,
+                        ),
+                    ),
+                    arm=arm,
+                    opened_joint_position=self.door_opening_angle,
+                ),
+                ParkArmsAction(arms=[arm]),
+            ]
+        )
+
+    def build_drum_pick(self, *, laundry: Cloth, arm: Arm) -> Sequence:
+        """
+        :param laundry: The laundry lying on the bottom of the drum.
+        :param arm: The arm taking it out.
+        :return: A node moving the hand, pointing down, straight in through the porthole
+            at :attr:`porthole_passing_height`, straight down to close blindly
+            :attr:`drum_grasp_height` above the drum's bottom, straight back up the same
+            way and straight out, so the arm stays level and never turns in the drum. The
+            fingers close across the drum, clear of the porthole's rim.
+        """
+        world = laundry._world
+        drum = world.get_body_by_name(WashingMachineLink.DRUM)
+        drum_T_grasp = (
+            self.drum_T_laundry
+            @ HomogeneousTransformationMatrix.from_xyz_rpy(
+                z=self.drum_grasp_height, pitch=math.pi / 2
+            )
+        )
+        drum_T_grasp.reference_frame = drum
+        descent = self.porthole_passing_height - float(drum_T_grasp.position.z)
+        in_front_of_the_porthole = (
+            self.porthole_position_on_drum_axis
+            - self.porthole_clearance
+            - float(drum_T_grasp.position.x)
+        )
+        hand_poses_at_the_porthole_height = []
+        for offset_from_the_grasp in (
+            in_front_of_the_porthole,
+            0.0,
+            in_front_of_the_porthole,
+        ):
+            drum_T_hand = (
+                HomogeneousTransformationMatrix.from_xyz_rpy(
+                    x=offset_from_the_grasp, z=descent
+                )
+                @ drum_T_grasp
+            )
+            drum_T_hand.reference_frame = drum
+            hand_poses_at_the_porthole_height.append(drum_T_hand.pose)
+        reaching_in, going_in, coming_out = [
+            MoveManipulatorAction(
+                arm=arm, goal_pose=arm.end_effector.tool_frame_goal_for_grasp(hand_pose)
+            )
+            for hand_pose in hand_poses_at_the_porthole_height
+        ]
+        return Sequence(
+            nodes=[
+                reaching_in,
+                going_in,
+                PickUpAction(
+                    grasp_candidate=GraspCandidate(
+                        graspable=laundry,
+                        grasp_pose=world.transform(drum_T_grasp.pose, laundry.root),
+                    ),
+                    arm=arm,
+                    approach_clearance=descent,
+                    retreat_distance=descent,
+                    tolerate_finger_stall=True,
+                ),
+                coming_out,
+            ]
+        )
+
+    def build_drop_into_basket(
+        self, *, basket: LaundryBasket, laundry: Cloth, arm: Arm
+    ) -> Sequence:
+        """
+        :param basket: The basket to drop `laundry` into.
+        :param laundry: The laundry the hand holds.
+        :param arm: The arm holding it.
+        :return: A node coming in to the basket from farther out, see
+            :attr:`basket_pull_out_distance`, to :attr:`basket_drop_standing_distance`,
+            holding the hand :attr:`basket_drop_height` above its rim and
+            :attr:`basket_drop_distance_from_middle` off its middle, pointing down with the
+            fingers closing towards the robot, and opening it.
+        """
+        return Sequence(
+            nodes=[
+                *[
+                    NavigateAction(
+                        planar_goal_pose=Pose2D.from_xy_yaw(
+                            x=distance,
+                            yaw=math.pi,
+                            reference_frame=basket.root,
+                        ),
+                        threshold=self.arrival_threshold,
+                    )
+                    for distance in (
+                        self.standing_distance + self.basket_pull_out_distance,
+                        self.basket_drop_standing_distance,
+                    )
+                ],
+                MoveManipulatorAction(
+                    arm=arm,
+                    goal_pose=arm.end_effector.tool_frame_goal_for_grasp(
+                        Pose.from_xyz_rpy(
+                            x=self.basket_drop_distance_from_middle,
+                            z=self.basket_scale.z / 2 + self.basket_drop_height,
+                            pitch=math.pi / 2,
+                            yaw=math.pi / 2,
+                            reference_frame=basket.root,
+                        )
+                    ),
+                ),
+                SetGripperAction(
+                    gripper_configuration=arm.end_effector.default_configuration(
+                        GripperState.OPEN
+                    )
+                ),
+                *self.build_reattachment(
+                    branch_root=laundry.root, new_parent=basket._world.root
+                ),
+            ]
+        )
+
+    def build_basket_drag(self, *, basket: LaundryBasket, arm: Arm) -> Sequence:
+        """
+        :param basket: The basket to drag.
+        :param arm: The arm dragging it.
+        :return: A node taking hold of the top of the basket's wall nearest the robot,
+            backing away :attr:`basket_pull_out_distance`, driving in front of the desk,
+            see :meth:`build_drive_across_room`, letting go and parking the arm.
+        """
+        world = basket._world
+        [desk] = world.get_semantic_annotations_by_type(Desk)
+        return Sequence(
+            nodes=[
+                GraspingAction(
+                    grasp_candidate=GraspCandidate(
+                        graspable=basket,
+                        grasp_pose=Pose(
+                            position=Point3(
+                                x=self.basket_scale.x / 2,
+                                z=self.basket_scale.z / 2 - self.basket_grip_depth,
+                                reference_frame=basket.root,
+                            ),
+                            orientation=RotationMatrix.from_vectors(
+                                x=Vector3(0, 0, -1, reference_frame=basket.root),
+                                y=Vector3(1, 0, 0, reference_frame=basket.root),
+                            ).quaternion,
+                            reference_frame=basket.root,
+                        ),
+                    ),
+                    arm=arm,
+                    tolerate_finger_stall=True,
+                ),
+                *self.build_reattachment(
+                    branch_root=basket.root, new_parent=arm.end_effector.tool_frame
+                ),
+                NavigateAction(
+                    planar_goal_pose=Pose2D.from_xy_yaw(
+                        x=self.standing_distance + self.basket_pull_out_distance,
+                        yaw=math.pi,
+                        reference_frame=basket.root,
+                    ),
+                    threshold=self.arrival_threshold,
+                ),
+                self.build_drive_across_room(
+                    planar_goal_pose=Pose2D.from_xy_yaw(
+                        x=self.basket_drag_standing_distance,
+                        y=self.basket_drag_offset_along_desk,
+                        yaw=math.pi,
+                        reference_frame=desk.root,
+                    )
+                ),
+                SetGripperAction(
+                    gripper_configuration=arm.end_effector.default_configuration(
+                        GripperState.OPEN
+                    )
+                ),
+                *self.build_reattachment(
+                    branch_root=basket.root, new_parent=world.root
+                ),
+                ParkArmsAction(arms=[arm]),
+            ]
+        )
+
     def build_drop_on_desk(self, *, world: World, arm: Arm) -> Sequence:
         """
         :param world: The world holding the desk.
         :param arm: The arm holding the T-shirt.
         :return: A node driving in front of the desk, see :meth:`build_drive_across_room`,
-            holding the T-shirt :attr:`drop_height` above it, the hand pointing down, and
-            opening the hand.
+            holding the T-shirt :attr:`drop_height` above it, the hand pointing down with
+            the fingers closing towards the robot, and opening the hand, both
+            :attr:`drop_offset_along_desk` along it.
         """
         [desk] = world.get_semantic_annotations_by_type(Desk)
         return Sequence(
@@ -899,6 +1337,7 @@ class LaundryBasketDemonstration(RobotDemonstration):
                 self.build_drive_across_room(
                     planar_goal_pose=Pose2D.from_xy_yaw(
                         x=self.desk_standing_distance,
+                        y=self.drop_offset_along_desk,
                         yaw=math.pi,
                         reference_frame=desk.root,
                     )
@@ -908,8 +1347,10 @@ class LaundryBasketDemonstration(RobotDemonstration):
                     goal_pose=arm.end_effector.tool_frame_goal_for_grasp(
                         Pose.from_xyz_rpy(
                             x=self.drop_distance_into_desk,
+                            y=self.drop_offset_along_desk,
                             z=self.drop_height,
                             pitch=math.pi / 2,
+                            yaw=math.pi / 2,
                             reference_frame=desk.root,
                         )
                     ),
@@ -987,21 +1428,16 @@ class LaundryBasketDemonstration(RobotDemonstration):
             basket at each, until it was found, at most :attr:`basket_search_attempts`
             times through all spots.
         """
-        world = basket._world
-        world_T_search_stand = (
-            self.washing_machine_pose
-            @ HomogeneousTransformationMatrix.from_xyz_rpy(
-                x=-self.basket_search_standing_distance
-            )
-        ).pose
+        [washing_machine] = basket._world.get_semantic_annotations_by_type(
+            WashingMachine
+        )
         sweep = TryInOrder(
             nodes=[
                 Sequence(
                     nodes=[
                         LookAtAction(
                             look_target=Pose(
-                                position=self.washing_machine_pose @ spot,
-                                reference_frame=world.root,
+                                position=spot, reference_frame=washing_machine.root
                             )
                         ),
                         LaundryBasketPerception(basket=basket),
@@ -1014,10 +1450,8 @@ class LaundryBasketDemonstration(RobotDemonstration):
             nodes=[
                 self.build_drive_across_room(
                     planar_goal_pose=Pose2D.from_xy_yaw(
-                        x=float(world_T_search_stand.x),
-                        y=float(world_T_search_stand.y),
-                        yaw=float(world_T_search_stand.yaw),
-                        reference_frame=world.root,
+                        x=-self.basket_search_standing_distance,
+                        reference_frame=washing_machine.root,
                     )
                 ),
                 RepeatUntil(
@@ -1044,13 +1478,33 @@ class LaundryBasketDemonstration(RobotDemonstration):
             )
         return PumasNavigateAction(planar_goal_pose=planar_goal_pose)
 
+    def build_reattachment(
+        self,
+        *,
+        branch_root: KinematicStructureEntity,
+        new_parent: KinematicStructureEntity,
+    ) -> list[MoveBranch]:
+        """
+        :param branch_root: The root of what the hand took hold of or let go of.
+        :param new_parent: Where it hangs now.
+        :return: A node moving `branch_root` under `new_parent` in the world model, none
+            where a physics moves the world, see
+            :class:`~coraplex.robot_plans.plan_transformations.LetContactCarryTheBodies`.
+        """
+        if issubclass(self.executor_type, PhysicallySimulatedPlanExecutor):
+            return []
+        return [MoveBranch(branch_root=branch_root, new_parent=new_parent)]
+
     def build_simulation(self, world: World) -> MujocoSim:
+        """
+        :meth:`RobotDemonstration.build_simulation`, integrated with MuJoCo's implicit
+        fast integrator and with a sparse constraint Jacobian.
+        """
         return MujocoSim(
             world=world,
             headless=self.headless,
-            cone=self.friction_cone,
-            impratio=self.impedance_ratio,
-            noslip_iterations=self.no_slip_iterations,
+            integrator=mujoco.mjtIntegrator.mjINT_IMPLICITFAST,
+            jacobian=mujoco.mjtJacobian.mjJAC_SPARSE,
         )
 
 
@@ -1060,14 +1514,11 @@ def main(headless: bool = False, perceives: bool = True) -> World:
 
     :param headless: Whether the physics steps without a viewer.
     :param perceives: Whether RoboKudo's doing-laundry engine is started and finds the
-        grasp through the simulated head camera, which the hand then holds welded to it.
+        grasp through the simulated head camera.
     :return: The world the T-shirt was lifted in.
     """
     return LaundryBasketDemonstration(
         headless=headless,
-        executor_type=(
-            GraspWeldingPlanExecutor if perceives else PhysicallySimulatedPlanExecutor
-        ),
         simulated_perception=(
             RoboKudoSimulatedPerception(
                 analysis_engine=AnalysisEngineProcess(
