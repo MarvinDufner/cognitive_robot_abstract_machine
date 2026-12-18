@@ -160,14 +160,24 @@ class MovesContainerByItsHandle(
 @dataclass(eq=False, repr=False, kw_only=True)
 class OpenAction(MovesContainerByItsHandle):
     """
-    Opens a container like object, driving its mechanism to its upper limit.
+    Opens a container like object, driving its mechanism to
+    :attr:`opened_joint_position`.
+    """
+
+    opened_joint_position: float | None = None
+    """
+    The joint position, in meters or radians, the container's mechanism is driven to, or
+    the upper limit of its joint if none is given.
     """
 
     def _create_mechanism_goal(self) -> MotionStatechartNode:
+        goal_position = self.opened_joint_position
+        if goal_position is None:
+            goal_position = self.mechanism.dof.limits.upper.position
         return ArticulateGraspedMechanism(
             tip_link=self.arm.end_effector.tool_frame,
             environment_link=self.grasp_candidate.graspable.root,
-            goal_position=self.mechanism.dof.limits.upper.position,
+            goal_position=goal_position,
         )
 
 

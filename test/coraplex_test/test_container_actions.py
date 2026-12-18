@@ -13,9 +13,13 @@ from coraplex.robot_plans.actions.core.container import CloseAction, OpenAction
 from cramph.node import StatechartNode
 from giskardpy.motion_statechart.tasks.gripper import MoveGripper
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
+from giskardpy.motion_statechart.tasks.grasped_mechanism import (
+    ArticulateGraspedMechanism,
+)
 from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Handle
+from semantic_digital_twin.world_description.connections import ActiveConnection1DOF
 from krrood_spatial_math.spatial_types import Pose, RotationMatrix, Vector3
 from .conftest import left_or_only_arm
 from ..plan_running import simulated_executor, statechart_of
@@ -160,3 +164,33 @@ def test_back_off_pose_clears_the_drawer_of_a_grasp_from_above(pr2_at_drawer):
     assert back_off.to_np()[2, 3] - tool_goal.to_np()[2, 3] == pytest.approx(
         drawer_top - grasp_height + action.release_clearance, abs=1e-3
     )
+
+
+# %% how far a container opens
+
+
+def test_opening_drives_the_mechanism_to_the_opened_joint_position_when_given(
+    pr2_at_drawer,
+):
+    """
+    Opening drives the mechanism to the opened joint position the action was given,
+    short of the upper limit of its joint.
+    """
+    world, robot, extensions, handle = pr2_at_drawer
+    action = OpenAction(
+        grasp_candidate=GraspCandidate.from_body_origin(graspable=handle),
+        arm=left_or_only_arm(robot),
+        opened_joint_position=handle.root.get_first_parent_connection_of_type(
+            ActiveConnection1DOF
+        ).dof.limits.upper.position
+        / 2,
+    )
+    statechart_of(simulated_executor(extensions), action)
+
+    [opening] = [
+        node
+        for step in action.nodes
+        for node in goals_of(step)
+        if isinstance(node, ArticulateGraspedMechanism)
+    ]
+    assert opening.goal_position == action.opened_joint_position
