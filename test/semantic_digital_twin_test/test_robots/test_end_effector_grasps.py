@@ -1,3 +1,8 @@
+"""
+Tests of what end effectors state about grasping: their axes, the grasps they hold, and
+where and how wide their fingers meet.
+"""
+
 from __future__ import annotations
 
 from copy import deepcopy
@@ -15,7 +20,7 @@ from semantic_digital_twin.exceptions import (
     MoreThanOneBodyHeld,
     NothingHeld,
 )
-from semantic_digital_twin.robots.hsrb import HSRB, HSRBJoint
+from semantic_digital_twin.robots.hsrb import HSRB, HSRBGripper, HSRBJoint
 from semantic_digital_twin.robots.pr2 import PR2
 from semantic_digital_twin.robots.robot_part_mixins import HasTwoFingers
 from semantic_digital_twin.robots.robot_parts import Camera, EndEffector
@@ -628,6 +633,32 @@ def test_an_hsr_opens_with_its_motor_and_springs_at_their_upper_limits(
         connection: connection.raw_dof.limits.upper.position
         for connection in connections
     }
+
+
+def test_an_hsr_hand_closes_only_as_far_as_its_fingertips_keep_narrowing(
+    hsr_world_copy,
+) -> None:
+    """
+    Down to the lowest position its motor is allowed, every step closing the hand brings
+    its fingertips nearer together, so a goal on their separation always knows which way
+    opens the hand.
+    """
+    [hsr] = hsr_world_copy.get_semantic_annotations_by_type(HSRB)
+    gripper = hsr.all_arms[0].end_effector
+    motor = hsr_world_copy.get_connection_by_name(HSRBJoint.HAND_MOTOR)
+    limits = motor.raw_dof.limits
+    separations = []
+    with hsr_world_copy.reset_state_context():
+        for position in np.linspace(
+            limits.upper.position, limits.lower.position, num=20
+        ):
+            with hsr_world_copy.modify_world():
+                motor.position = position
+            hsr_world_copy.update_forward_kinematics()
+            separations.append(gripper.fingertips.separation)
+
+    assert limits.lower.position == HSRBGripper.lowest_motor_position
+    assert all(np.diff(separations) < 0)
 
 
 def test_every_two_finger_gripper_stands_narrower_closed_than_open(

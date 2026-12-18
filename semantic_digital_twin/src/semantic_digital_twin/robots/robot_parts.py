@@ -1397,6 +1397,7 @@ class AbstractRobot(Agent, HasRobotParts, ABC):
                 robot_part._setup_servos()
             self._setup_collision_rules()
             self._setup_velocity_limits()
+            self._setup_position_limits()
             return self
 
     @property
@@ -1473,6 +1474,12 @@ class AbstractRobot(Agent, HasRobotParts, ABC):
             lambda: 1.0,
         )
         self.tighten_dof_velocity_limits_proportionally(maximum_velocity=1)
+
+    def _setup_position_limits(self) -> None:
+        """
+        Narrows the position limits of connections whose described range reaches where
+        the robot cannot be controlled; none by default.
+        """
 
     @property
     def drive(self) -> WheeledDrive | None:

@@ -69,6 +69,7 @@ from semantic_digital_twin.world_description.connection_properties import (
     ServoGains,
     VelocityServoGains,
 )
+from semantic_digital_twin.world_description.derivatives import DerivativeMap
 from semantic_digital_twin.world_description.connections import (
     ActiveConnection1DOF,
     OmniDrive,
@@ -255,6 +256,15 @@ class HSRBGripper(
         The widest the hand opens, between its fingertips, in metres.
         """
         return 0.137
+
+    @classproperty
+    def lowest_motor_position(cls) -> float:
+        """
+        The most closed position of :attr:`HSRBJoint.HAND_MOTOR` the hand is driven to, in
+        radians: its fingertips meet before it, and beyond about -0.28 rad they cross and
+        stand ever wider apart, so the hand could not be opened by their separation.
+        """
+        return -0.2
 
     @classproperty
     def squeeze(cls) -> float:
@@ -839,6 +849,20 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
     def _setup_velocity_limits(self):
         vel_limits = defaultdict(lambda: 1.0)
         self.tighten_dof_velocity_limits_of_1dof_connections(new_limits=vel_limits)
+
+    def _setup_position_limits(self) -> None:
+        """
+        Differs from :meth:`AbstractRobot._setup_position_limits` in closing the hand no
+        further than :attr:`HSRBGripper.lowest_motor_position`.
+        """
+        self._world.get_connection_by_name(
+            HSRBJoint.HAND_MOTOR
+        ).raw_dof._overwrite_dof_limits(
+            new_lower_limits=DerivativeMap(
+                HSRBGripper.lowest_motor_position, None, None, None
+            ),
+            new_upper_limits=DerivativeMap(None, None, None, None),
+        )
 
     @property
     def end_effector(self) -> HSRBGripper:
