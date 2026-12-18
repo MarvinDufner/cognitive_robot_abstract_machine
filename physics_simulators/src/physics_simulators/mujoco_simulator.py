@@ -163,6 +163,9 @@ class MujocoSimulator(BaseSimulator):
         self._mj_spec.option.solver = self.config.get(
             "solver", mujoco.mjtSolver.mjSOL_NEWTON
         )
+        self._mj_spec.option.jacobian = self.config.get(
+            "jacobian", mujoco.mjtJacobian.mjJAC_AUTO
+        )
         self._mj_spec.option.noslip_iterations = int(
             self.config.get("noslip_iterations", 0)
         )

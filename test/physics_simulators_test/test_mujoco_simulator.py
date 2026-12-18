@@ -1,3 +1,9 @@
+"""
+Tests of the MuJoCo simulator: its model, callbacks, cloth, welds and viewer.
+"""
+
+from __future__ import annotations
+
 import os
 import subprocess
 import sys
@@ -899,6 +905,24 @@ class TestOffscreenRenderingAvailability:
         monkeypatch.setenv(MujocoEnvironmentVariable.DISPLAY, ":1")
 
         assert MujocoSimulator.offscreen_rendering_available()
+
+
+# %% the options the model is compiled with
+
+
+def test_the_configured_jacobian_is_the_one_the_compiled_model_uses() -> None:
+    """
+    The constraint Jacobian named in the configuration, dense or sparse, is the one the
+    compiled model uses.
+    """
+    simulator = MujocoSimulator(
+        _headless=True,
+        file_path=os.path.join(resources_path, "cloth_grid.xml"),
+        config={"jacobian": mujoco.mjtJacobian.mjJAC_SPARSE},
+    )
+
+    assert simulator._mj_model.opt.jacobian == mujoco.mjtJacobian.mjJAC_SPARSE
+    simulator.stop()
 
 
 # %% closing the viewer
