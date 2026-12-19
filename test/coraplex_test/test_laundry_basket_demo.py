@@ -21,6 +21,7 @@ from coraplex.robot_plans.actions.core.navigation import LookAtAction, NavigateA
 from coraplex.robot_plans.actions.core.pick_up import GraspingAction, PickUpAction
 from coraplex.robot_plans.actions.core.robot_body import (
     MoveManipulatorAction,
+    MoveTorsoAction,
     ParkArmsAction,
     SetGripperAction,
 )
@@ -32,7 +33,7 @@ from giskardpy.motion_statechart.ros2_nodes.force_torque_monitor import (
     AverageForceLimit,
 )
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
-from semantic_digital_twin.datastructures.definitions import GripperState
+from semantic_digital_twin.datastructures.definitions import GripperState, TorsoState
 from semantic_digital_twin.predefined_maps.kitchen_environment import (
     WashingMachineLink,
 )
@@ -159,42 +160,52 @@ def test_the_simulated_camera_finds_the_grasp_on_the_washed_t_shirt(
     )
 
 
-def test_the_assumed_pinch_turns_the_hand_down_as_the_robot_faces(
+def test_the_assumed_pinch_closes_the_fingers_along_the_nearest_basket_wall(
     laundry_basket_demo,
 ):
     """
-    Without a simulated perception, the pinch is assumed from above, the hand turned
-    about the vertical as the robot faces, a quarter turn short of its heading.
+    Without a simulated perception, the pinch is assumed from above, the fingers closing
+    along the basket wall nearest it, so neither finger opens towards that wall, here a
+    long wall the T-shirt lies beside.
     """
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(headless=True)
-    world = demonstration.build_simulated_world()
-    [robot] = world.get_semantic_annotations_by_type(HSRB)
-    [washed_t_shirt] = [
+    simulated_world = demonstration.build_simulated_world()
+    [basket] = simulated_world.get_semantic_annotations_by_type(LaundryBasket)
+    [t_shirt] = [
         cloth
-        for cloth in world.get_semantic_annotations_by_type(Cloth)
-        if cloth.root.name.name == laundry_basket_demo.SceneBody.WASHED_T_SHIRT
+        for cloth in simulated_world.get_semantic_annotations_by_type(Cloth)
+        if cloth.root.name.name == laundry_basket_demo.SceneBody.BOTTOM_LEFT_T_SHIRT
     ]
-    robot.root.parent_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
-        yaw=2.0, reference_frame=world.root
+    world_T_beside_a_long_wall = (
+        simulated_world.compute_forward_kinematics_np(simulated_world.root, basket.root)
+        @ HomogeneousTransformationMatrix.from_xyz_rpy(
+            y=demonstration.basket_scale.y / 2 - 0.1,
+            z=-demonstration.basket_scale.z / 2,
+        ).to_np()
     )
-    world_T_robot = world.compute_forward_kinematics_np(world.root, robot.root)
-    heading = math.atan2(world_T_robot[1, 0], world_T_robot[0, 0])
-    assuming = laundry_basket_demo.AssumedLaundryGrasp(t_shirt=washed_t_shirt)
+    t_shirt.root.parent_connection.origin = HomogeneousTransformationMatrix(
+        world_T_beside_a_long_wall, reference_frame=simulated_world.root
+    )
+    assuming = laundry_basket_demo.AssumedLaundryGrasp(t_shirt=t_shirt, basket=basket)
     Statechart(
         context=StatechartContext.with_extensions(
-            world=world, extensions=demonstration.build_context_extensions(world)
+            world=simulated_world,
+            extensions=demonstration.build_context_extensions(simulated_world),
         )
     ).add_node(node=assuming)
 
     assuming.on_tick()
 
-    assert world.transform(washed_t_shirt.pinch_pose, world.root).to_np()[
-        :3, :3
-    ] == pytest.approx(
-        HomogeneousTransformationMatrix.from_xyz_rpy(
-            pitch=math.pi / 2, yaw=heading - math.pi / 2
-        ).to_np()[:3, :3]
-    )
+    basket_T_pinch = simulated_world.transform(t_shirt.pinch_pose, basket.root).to_np()
+    box = basket.root.collision.as_bounding_box_collection_in_frame(
+        basket.root
+    ).bounding_box()
+    x, y = basket_T_pinch[:2, 3]
+    distance_to_the_x_walls = min(box.max_x - x, x - box.min_x)
+    distance_to_the_y_walls = min(box.max_y - y, y - box.min_y)
+    assert distance_to_the_y_walls < distance_to_the_x_walls
+    assert abs(basket_T_pinch[0, 1]) == pytest.approx(1.0)
+    assert basket_T_pinch[:3, 0] == pytest.approx([0.0, 0.0, -1.0], abs=1e-9)
 
 
 # %% the washing machine and the basket beside it
@@ -537,8 +548,9 @@ def test_the_t_shirt_is_held_over_the_desk_beside_the_basket_before_the_hand_ope
     laundry_basket_demo, simulated_world
 ):
     """
-    In front of the half of the desk the basket is not dragged to, the hand moves over
-    the desk and only then opens.
+    With the torso raised, so the T-shirt hangs clear of the basket, the robot drives in
+    front of the half of the desk the basket is not dragged to, the hand moves over the
+    desk and only then opens.
     """
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(headless=True)
     [robot] = simulated_world.get_semantic_annotations_by_type(HSRB)
@@ -547,8 +559,10 @@ def test_the_t_shirt_is_held_over_the_desk_beside_the_basket_before_the_hand_ope
 
     drop = demonstration.build_drop_on_desk(world=simulated_world, arm=arm)
 
-    driving, holding_over, opening = drop.nodes
+    raising, driving, holding_over, opening = drop.nodes
     assert driving.planar_goal_pose.reference_frame == desk.root
+    assert isinstance(raising, MoveTorsoAction)
+    assert raising.torso_state == TorsoState.HIGH
     assert float(driving.planar_goal_pose.y) == pytest.approx(
         demonstration.drop_offset_along_desk
     )

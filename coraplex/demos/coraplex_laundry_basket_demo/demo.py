@@ -19,6 +19,7 @@ from enum import StrEnum
 from random import Random
 
 import mujoco
+import numpy as np
 import trimesh
 
 from coraplex.demonstrations import RobotDemonstration
@@ -368,12 +369,17 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
     Statechart node that records on a T-shirt a pinch from above on its highest point,
     where RoboKudo's doing-laundry engine grasps the laundry, in place of
     :class:`~coraplex.perception.LaundryGraspPerception` in a simulated run without a
-    simulated perception. The hand is turned a quarter turn short of the robot's heading.
+    simulated perception. The fingers close along the basket wall nearest the pinch.
     """
 
     t_shirt: TShirt
     """
     The T-shirt on top of the laundry in the basket.
+    """
+
+    basket: LaundryBasket
+    """
+    The basket the T-shirt lies in, whose walls the fingers keep clear of.
     """
 
     def on_tick(self) -> ObservationStateValue:
@@ -387,9 +393,17 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
             surface.mesh_in_frame(world.root).vertices.tolist(),
             key=lambda vertex: vertex[2],
         )
-        robot = self.context.require_extension(extension_type=RobotAccess).robot
-        world_T_robot = world.compute_forward_kinematics_np(world.root, robot.root)
-        heading = math.atan2(world_T_robot[1, 0], world_T_robot[0, 0])
+        world_T_basket = world.compute_forward_kinematics_np(
+            world.root, self.basket.root
+        )
+        basket_x, basket_y, _ = (np.linalg.inv(world_T_basket) @ [x, y, z, 1.0])[:3]
+        box = self.basket.root.collision.as_bounding_box_collection_in_frame(
+            self.basket.root
+        ).bounding_box()
+        nearest_wall_runs_along_y = min(
+            box.max_x - basket_x, basket_x - box.min_x
+        ) < min(box.max_y - basket_y, basket_y - box.min_y)
+        basket_yaw = math.atan2(world_T_basket[1, 0], world_T_basket[0, 0])
         with world.modify_world():
             self.t_shirt.update_pinch_pose(
                 pinch_pose=Pose.from_xyz_rpy(
@@ -397,7 +411,11 @@ class AssumedLaundryGrasp(SucceedsOnObservingTrue, StatechartNode):
                     y=y,
                     z=z,
                     pitch=math.pi / 2,
-                    yaw=heading - math.pi / 2,
+                    yaw=(
+                        basket_yaw
+                        if nearest_wall_runs_along_y
+                        else basket_yaw + math.pi / 2
+                    ),
                     reference_frame=world.root,
                 )
             )
@@ -750,7 +768,7 @@ class LaundryBasketDemonstration(RobotDemonstration):
     :attr:`standing_distance` for the hand pointing down to reach over the basket.
     """
 
-    basket_drop_distance_from_middle: float = 0.1
+    basket_drop_distance_from_middle: float = 0.0
     """
     How far from the middle of the basket towards the robot the hand lets go of the
     T-shirt from the washing machine, in metres, within reach of the hand pointing down.
@@ -800,16 +818,17 @@ class LaundryBasketDemonstration(RobotDemonstration):
     stands and drops the T-shirt, in metres: negative, beside the dragged basket.
     """
 
-    drop_distance_into_desk: float = 0.1
+    drop_distance_into_desk: float = 0.2
     """
     How far from the middle of the desk towards the robot the hand lets go of the
     T-shirt, in metres.
     """
 
-    drop_height: float = 0.25
+    drop_height: float = 0.12
     """
-    How far above the desk's top the hand lets go of the T-shirt, in metres, enough for
-    the T-shirt hanging from it to clear the desk.
+    How far above the desk's top the hand lets go of the T-shirt, in metres: enough for
+    the T-shirt hanging from it to clear the desk, low enough for the HSR to point its
+    hand down there with the torso raised.
     """
 
     basket_t_shirts: list[CrumpledTShirt] = field(
@@ -935,23 +954,50 @@ class LaundryBasketDemonstration(RobotDemonstration):
         world_T_basket_underside = self.basket_root_pose(
             world=world
         ) @ HomogeneousTransformationMatrix.from_xyz_rpy(z=-self.basket_scale.z / 2)
-        world_T_drum_laundry = (
+        for t_shirt in self.basket_t_shirts:
+            self.add_t_shirt(
+                world=world, t_shirt=t_shirt, world_T_support=world_T_basket_underside
+            )
+        self.add_t_shirt(
+            world=world,
+            t_shirt=self.washed_t_shirt,
+            world_T_support=self.washed_t_shirt_support_pose(world=world),
+        )
+        return world
+
+    def add_t_shirt(
+        self,
+        *,
+        world: World,
+        t_shirt: CrumpledTShirt,
+        world_T_support: HomogeneousTransformationMatrix,
+    ) -> None:
+        """
+        :param world: The world to add `t_shirt` to.
+        :param t_shirt: The T-shirt to add, annotated as a :class:`TShirt`.
+        :param world_T_support: The middle of what `t_shirt` lies on.
+        """
+        body = t_shirt.body_specification().spawn(world)
+        world_T_t_shirt = world_T_support @ t_shirt.support_T_t_shirt
+        world_T_t_shirt.reference_frame = world.root
+        body.parent_connection.origin = world_T_t_shirt
+        with world.modify_world():
+            world.add_semantic_annotation(
+                TShirt(root=body, pinch_depth=self.pinch_depth)
+            )
+
+    def washed_t_shirt_support_pose(
+        self, *, world: World
+    ) -> HomogeneousTransformationMatrix:
+        """
+        :param world: The world holding the washing machine and the basket T-shirts.
+        :return: The middle of what :attr:`washed_t_shirt` lies on when a simulated run
+            starts: :attr:`drum_T_laundry`, in the world's root frame.
+        """
+        return (
             world.get_body_by_name(WashingMachineLink.DRUM).global_transform
             @ self.drum_T_laundry
         )
-        for t_shirt, world_T_support in [
-            *[(t_shirt, world_T_basket_underside) for t_shirt in self.basket_t_shirts],
-            (self.washed_t_shirt, world_T_drum_laundry),
-        ]:
-            body = t_shirt.body_specification().spawn(world)
-            world_T_t_shirt = world_T_support @ t_shirt.support_T_t_shirt
-            world_T_t_shirt.reference_frame = world.root
-            body.parent_connection.origin = world_T_t_shirt
-            with world.modify_world():
-                world.add_semantic_annotation(
-                    TShirt(root=body, pinch_depth=self.pinch_depth)
-                )
-        return world
 
     def acquire_world(self) -> World:
         """
@@ -1055,18 +1101,16 @@ class LaundryBasketDemonstration(RobotDemonstration):
             if cloth.root.name.name == washed_laundry_name
         ]
         if simulated:
-            finding_the_basket = []
             lifted_laundry = washed_laundry
             lifting_a_t_shirt = [
                 (
-                    AssumedLaundryGrasp(t_shirt=washed_laundry)
+                    AssumedLaundryGrasp(t_shirt=washed_laundry, basket=basket)
                     if self.simulated_perception is None
                     else LaundryGraspPerception(laundry=washed_laundry)
                 ),
                 self.build_pick_up(laundry=washed_laundry, arm=arm),
             ]
         else:
-            finding_the_basket = [self.build_basket_search(basket=basket)]
             lifted_laundry = basket.laundry
             lifting_a_t_shirt = [
                 RetareForceTorqueSensor(
@@ -1080,13 +1124,9 @@ class LaundryBasketDemonstration(RobotDemonstration):
                 nodes=[
                     ParkArmsAction(arms=hsrb.all_arms),
                     MoveTorsoAction(torso_state=TorsoState.LOW),
-                    *finding_the_basket,
-                    self.build_washing_machine_opening(world=world, arm=arm),
-                    self.build_drum_pick(laundry=washed_laundry, arm=arm),
-                    self.build_drop_into_basket(
-                        basket=basket, laundry=washed_laundry, arm=arm
+                    *self.build_basket_delivery(
+                        basket=basket, washed_laundry=washed_laundry, arm=arm
                     ),
-                    self.build_basket_drag(basket=basket, arm=arm),
                     NavigateAction(
                         planar_goal_pose=Pose2D.from_xy_yaw(
                             x=self.standing_distance,
@@ -1106,6 +1146,31 @@ class LaundryBasketDemonstration(RobotDemonstration):
             )
         )
         return statechart
+
+    def build_basket_delivery(
+        self, *, basket: LaundryBasket, washed_laundry: Cloth, arm: Arm
+    ) -> list[StatechartNode]:
+        """
+        :param basket: The basket beside the washing machine.
+        :param washed_laundry: The laundry in the drum of the washing machine.
+        :param arm: The arm taking it out and dragging the basket.
+        :return: The nodes bringing the basket, with `washed_laundry` dropped into it, in
+            front of the desk: a real run searches for the basket first, see
+            :meth:`build_basket_search`.
+        """
+        world = basket._world
+        finding_the_basket = (
+            []
+            if issubclass(self.executor_type, SimulatedPlanExecutor)
+            else [self.build_basket_search(basket=basket)]
+        )
+        return [
+            *finding_the_basket,
+            self.build_washing_machine_opening(world=world, arm=arm),
+            self.build_drum_pick(laundry=washed_laundry, arm=arm),
+            self.build_drop_into_basket(basket=basket, laundry=washed_laundry, arm=arm),
+            self.build_basket_drag(basket=basket, arm=arm),
+        ]
 
     def build_washing_machine_opening(self, *, world: World, arm: Arm) -> Sequence:
         """
@@ -1326,14 +1391,16 @@ class LaundryBasketDemonstration(RobotDemonstration):
         """
         :param world: The world holding the desk.
         :param arm: The arm holding the T-shirt.
-        :return: A node driving in front of the desk, see :meth:`build_drive_across_room`,
-            holding the T-shirt :attr:`drop_height` above it, the hand pointing down with
+        :return: A node raising the torso, so the T-shirt hangs clear of the basket,
+            driving in front of the desk, see :meth:`build_drive_across_room`, holding
+            the T-shirt :attr:`drop_height` above the desk, the hand pointing down with
             the fingers closing towards the robot, and opening the hand, both
             :attr:`drop_offset_along_desk` along it.
         """
         [desk] = world.get_semantic_annotations_by_type(Desk)
         return Sequence(
             nodes=[
+                MoveTorsoAction(torso_state=TorsoState.HIGH),
                 self.build_drive_across_room(
                     planar_goal_pose=Pose2D.from_xy_yaw(
                         x=self.desk_standing_distance,
@@ -1508,16 +1575,107 @@ class LaundryBasketDemonstration(RobotDemonstration):
         )
 
 
-def main(headless: bool = False, perceives: bool = True) -> World:
+# %% the basket already standing at the desk
+
+
+@dataclass(kw_only=True)
+class LaundryBasketAtDeskDemonstration(LaundryBasketDemonstration):
+    """
+    The second half of :class:`LaundryBasketDemonstration`: the basket stands in front of
+    the desk already, the washed T-shirt on top of its laundry, and the robot lifts a
+    T-shirt out of it and drops it on the desk. A real run assumes the basket at
+    :attr:`desk_T_basket`.
+    """
+
+    desk_T_basket: HomogeneousTransformationMatrix = field(
+        default_factory=lambda: HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=0.6, y=0.35
+        )
+    )
+    """
+    Where the middle of the basket's underside stands, in the frame of the desk: in front
+    of it, where :class:`LaundryBasketDemonstration` drags it to.
+    """
+
+    robot_start_pose: HomogeneousTransformationMatrix = field(
+        default_factory=lambda: HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=1.285, y=1.425, yaw=math.pi
+        )
+    )
+    """
+    Where the robot starts in a simulated run: :attr:`standing_distance` in front of the
+    basket, facing it.
+    """
+
+    def basket_root_pose(self, *, world: World) -> HomogeneousTransformationMatrix:
+        """
+        :meth:`LaundryBasketDemonstration.basket_root_pose`, with the middle of the
+        basket's underside at :attr:`desk_T_basket`.
+        """
+        [desk] = world.get_semantic_annotations_by_type(Desk)
+        world_T_desk = world.compute_forward_kinematics_np(world.root, desk.root)
+        world_T_desk_on_the_floor = HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=world_T_desk[0, 3],
+            y=world_T_desk[1, 3],
+            yaw=math.atan2(world_T_desk[1, 0], world_T_desk[0, 0]),
+        )
+        world_T_basket = (
+            world_T_desk_on_the_floor
+            @ self.desk_T_basket
+            @ HomogeneousTransformationMatrix.from_xyz_rpy(z=self.basket_scale.z / 2)
+        )
+        world_T_basket.reference_frame = world.root
+        return world_T_basket
+
+    def washed_t_shirt_support_pose(
+        self, *, world: World
+    ) -> HomogeneousTransformationMatrix:
+        """
+        :meth:`LaundryBasketDemonstration.washed_t_shirt_support_pose`, on top of the
+        basket's T-shirts, above the middle of the basket.
+        """
+        top_of_the_laundry = max(
+            world.get_body_by_name(t_shirt.name)
+            .collision.as_bounding_box_collection_in_frame(world.root)
+            .bounding_box()
+            .max_z
+            for t_shirt in self.basket_t_shirts
+        )
+        world_T_basket = self.basket_root_pose(world=world).to_np()
+        return HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=world_T_basket[0, 3],
+            y=world_T_basket[1, 3],
+            z=float(top_of_the_laundry),
+            yaw=math.atan2(world_T_basket[1, 0], world_T_basket[0, 0]),
+            reference_frame=world.root,
+        )
+
+    def build_basket_delivery(
+        self, *, basket: LaundryBasket, washed_laundry: Cloth, arm: Arm
+    ) -> list[StatechartNode]:
+        """
+        :meth:`LaundryBasketDemonstration.build_basket_delivery`, nothing: the basket
+        stands in front of the desk already.
+        """
+        return []
+
+
+def main(
+    headless: bool = False,
+    perceives: bool = True,
+    demonstration_type: type[LaundryBasketDemonstration] = LaundryBasketDemonstration,
+) -> World:
     """
     Run the demonstration in MuJoCo.
 
     :param headless: Whether the physics steps without a viewer.
     :param perceives: Whether RoboKudo's doing-laundry engine is started and finds the
         grasp through the simulated head camera.
+    :param demonstration_type: The demonstration to run: the whole of it, or only its
+        second half, see :class:`LaundryBasketAtDeskDemonstration`.
     :return: The world the T-shirt was lifted in.
     """
-    return LaundryBasketDemonstration(
+    return demonstration_type(
         headless=headless,
         simulated_perception=(
             RoboKudoSimulatedPerception(
