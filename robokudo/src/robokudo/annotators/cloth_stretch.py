@@ -5,6 +5,10 @@ them.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from robokudo.datastructures.annotator_parameters import AnnotatorParameters
+from robokudo.datastructures.annotator_descriptor import AnnotatorDescriptor
+
 import cv2
 import numpy as np
 import numpy.typing as npt
@@ -21,7 +25,56 @@ from robokudo.types.cloth import (
 # %% annotator
 
 
-class ClothStretchAnnotator(BaseAnnotator):
+# %% ClothStretch parameters
+
+
+@dataclass(kw_only=True)
+class ClothStretchParameters(AnnotatorParameters):
+    """
+    Parameters of :class:`ClothStretchAnnotator`.
+    """
+
+    gripper_clearance: int = 100
+    """
+    How many pixels inwards from the grasp points the edge is measured from,
+    so that the grippers holding the cloth are left out.
+
+    """
+
+    outline_simplification: float = 0.01
+    """
+    How far the simplified outline may stray from the traced one, as a
+    fraction of the outline's length.
+
+    """
+
+    maximum_deviation: float = 5.0
+    """
+    How many pixels the edge may stray from a straight line for the cloth to
+    count as stretched.
+
+    """
+
+
+# %% ClothStretch descriptor
+
+
+@dataclass(kw_only=True)
+class ClothStretchDescriptor(AnnotatorDescriptor[ClothStretchParameters]):
+    """
+    Configuration of :class:`ClothStretchAnnotator`.
+    """
+
+    parameters: ClothStretchParameters = field(
+        default_factory=ClothStretchParameters.from_defaults
+    )
+    """
+    The settings of the annotator.
+    """
+
+
+@dataclass(kw_only=True, eq=False)
+class ClothStretchAnnotator(BaseAnnotator[ClothStretchDescriptor]):
     """
     Annotates each cloth hypothesis held at its grasp points with how far the edge
     between the grippers strays from a straight line.
@@ -29,49 +82,18 @@ class ClothStretchAnnotator(BaseAnnotator):
     Of the two ways along the outline between the grippers, the shorter is the edge.
     """
 
-    class Descriptor(BaseAnnotator.Descriptor):
-        """
-        Descriptor for the ClothStretchAnnotator.
-        """
-
-        class Parameters:
-            """
-            Parameters for the ClothStretchAnnotator.
-            """
-
-            def __init__(self) -> None:
-                self.gripper_clearance: int = 100
-                """
-                How many pixels inwards from the grasp points the edge is measured from,
-                so that the grippers holding the cloth are left out.
-                """
-                self.outline_simplification: float = 0.01
-                """
-                How far the simplified outline may stray from the traced one, as a
-                fraction of the outline's length.
-                """
-                self.maximum_deviation: float = 5.0
-                """
-                How many pixels the edge may stray from a straight line for the cloth to
-                count as stretched.
-                """
-
-    def __init__(
-        self,
-        name: str = "ClothStretchAnnotator",
-        descriptor: ClothStretchAnnotator.Descriptor | None = None,
-    ) -> None:
-        super().__init__(name, descriptor)
-
     def update(self) -> Status:
         """
         Annotate each cloth hypothesis with grasp points with how straight its edge
         between the grippers is.
         """
-        visualization_image = self.get_cas().get_copy(CASViews.COLOR_IMAGE)
-        for hypothesis in self.get_cas().filter_annotations_by_type(ClothHypothesis):
+        visualization_image = self.get_cas().get_copy(view_name=CASViews.COLOR_IMAGE)
+        for hypothesis in self.get_cas().filter_annotations_by_type(
+            type_to_include=ClothHypothesis
+        ):
             grasp_points = CAS.filter_by_type(
-                ClothGraspPointsAnnotation, hypothesis.annotations
+                type_to_include=ClothGraspPointsAnnotation,
+                input_list=hypothesis.annotations,
             )
             if len(grasp_points) == 0:
                 continue
@@ -92,7 +114,7 @@ class ClothStretchAnnotator(BaseAnnotator):
                 color=(0, 255, 0),
                 thickness=2,
             )
-        self.get_annotator_output_struct().set_image(visualization_image)
+        self.get_annotator_output_struct().set_image(img=visualization_image)
         return Status.SUCCESS
 
     def edge_between_grippers(

@@ -4,6 +4,10 @@ The outline of a cloth an object detector found and segmented.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from robokudo.datastructures.annotator_parameters import AnnotatorParameters
+from robokudo.datastructures.annotator_descriptor import AnnotatorDescriptor
+
 import cv2
 import numpy as np
 import numpy.typing as npt
@@ -20,27 +24,45 @@ from robokudo.types.scene import ObjectHypothesis
 # %% annotator
 
 
-class ClothOutlineAnnotator(BaseAnnotator):
+# %% ClothOutline parameters
+
+
+@dataclass(kw_only=True)
+class ClothOutlineParameters(AnnotatorParameters):
+    """
+    Parameters of :class:`ClothOutlineAnnotator`.
+    """
+
+    cloth_class_names: list[str] = field(default_factory=lambda: ["t-shirt"])
+    """
+    The class names of the object hypotheses that are cloths.
+
+    """
+
+
+# %% ClothOutline descriptor
+
+
+@dataclass(kw_only=True)
+class ClothOutlineDescriptor(AnnotatorDescriptor[ClothOutlineParameters]):
+    """
+    Configuration of :class:`ClothOutlineAnnotator`.
+    """
+
+    parameters: ClothOutlineParameters = field(
+        default_factory=ClothOutlineParameters.from_defaults
+    )
+    """
+    The settings of the annotator.
+    """
+
+
+@dataclass(kw_only=True, eq=False)
+class ClothOutlineAnnotator(BaseAnnotator[ClothOutlineDescriptor]):
     """
     Annotates the object hypothesis most confidently classified as a cloth as a cloth
     hypothesis, outlined by the largest region of its mask.
     """
-
-    class Descriptor(BaseAnnotator.Descriptor):
-        """
-        Descriptor for the ClothOutlineAnnotator.
-        """
-
-        class Parameters:
-            """
-            Parameters for the ClothOutlineAnnotator.
-            """
-
-            def __init__(self) -> None:
-                self.cloth_class_names: list[str] = ["t-shirt"]
-                """
-                The class names of the object hypotheses that are cloths.
-                """
 
     @classproperty
     def mask_foreground(cls) -> int:
@@ -48,13 +70,6 @@ class ClothOutlineAnnotator(BaseAnnotator):
         Value of the object pixels in the masks of the object hypotheses.
         """
         return 255
-
-    def __init__(
-        self,
-        name: str = "ClothOutlineAnnotator",
-        descriptor: ClothOutlineAnnotator.Descriptor | None = None,
-    ) -> None:
-        super().__init__(name, descriptor)
 
     def update(self) -> Status:
         """
@@ -66,7 +81,9 @@ class ClothOutlineAnnotator(BaseAnnotator):
         cas = self.get_cas()
         detections = [
             hypothesis
-            for hypothesis in cas.filter_annotations_by_type(ObjectHypothesis)
+            for hypothesis in cas.filter_annotations_by_type(
+                type_to_include=ObjectHypothesis
+            )
             if not isinstance(hypothesis, ClothHypothesis)
             and self.cloth_confidence(hypothesis) is not None
         ]
@@ -85,13 +102,15 @@ class ClothOutlineAnnotator(BaseAnnotator):
         cloth.source = self.name
         cloth.roi = detection.roi
         cloth.annotations.extend(
-            CAS.filter_by_type(Classification, detection.annotations)
+            CAS.filter_by_type(
+                type_to_include=Classification, input_list=detection.annotations
+            )
         )
         cas.annotations.append(cloth)
 
-        visualization_image = cas.get_copy(CASViews.COLOR_IMAGE)
+        visualization_image = cas.get_copy(view_name=CASViews.COLOR_IMAGE)
         cv2.drawContours(visualization_image, [cloth.contour], -1, (0, 255, 0), 2)
-        self.get_annotator_output_struct().set_image(visualization_image)
+        self.get_annotator_output_struct().set_image(img=visualization_image)
         return Status.SUCCESS
 
     def cloth_confidence(self, hypothesis: ObjectHypothesis) -> float | None:
@@ -103,7 +122,7 @@ class ClothOutlineAnnotator(BaseAnnotator):
         confidences = [
             classification.confidence
             for classification in CAS.filter_by_type(
-                Classification, hypothesis.annotations
+                type_to_include=Classification, input_list=hypothesis.annotations
             )
             if classification.classname in cloth_class_names
         ]

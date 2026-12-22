@@ -81,7 +81,7 @@ class AnalysisEngine(AnalysisEngineInterface):
 
         task_scheduling = Sequence("Task Scheduling", memory=True)
         task_scheduling.add_child(
-            QueryBasedScheduler(
+            child=QueryBasedScheduler(
                 tasks={
                     DoingLaundryQuery.TSHIRT_PILE: TShirtPileSubtree(
                         query_stream=query_stream,
@@ -89,7 +89,7 @@ class AnalysisEngine(AnalysisEngineInterface):
                     ).implementation(),
                     DoingLaundryQuery.FIND_BASKET: FindBasketSubtree().implementation(),
                 },
-                filter_fn=lambda query: query.query,
+                filter_function=lambda query: query.query,
             )
         )
 
@@ -99,10 +99,10 @@ class AnalysisEngine(AnalysisEngineInterface):
                 current_query,
                 CollectionReaderAnnotator(
                     descriptor=CollectionReaderDescriptorFactory.create_descriptor(
-                        "hsr_ros2"
+                        camera="hsr_ros2"
                     )
                 ),
-                ImagePreprocessorAnnotator("ImagePreprocessor"),
+                ImagePreprocessorAnnotator(name="ImagePreprocessor"),
                 task_scheduling,
             ]
         )

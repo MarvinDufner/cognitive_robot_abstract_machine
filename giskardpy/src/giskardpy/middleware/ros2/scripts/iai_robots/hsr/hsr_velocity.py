@@ -1,5 +1,5 @@
 """
-Runs Giskard for the real HSR, commanding its arm, head and drive by velocity.
+Runs Giskard as a ROS node that commands the real HSR through its velocity controllers.
 """
 
 from __future__ import annotations
@@ -28,7 +28,9 @@ def create_giskard(node: Node) -> Giskard:
     """
     return Giskard(
         world_source=WorldSpecification(
-            robots=[RobotSpecification.specify_real_robot(HSRB)]
+            robots=[
+                RobotSpecification.specify_real_robot(semantic_annotation_type=HSRB)
+            ]
         ),
         robot_interface_config=HSRVelocityInterface(),
         server_config=GiskardServerConfig(),

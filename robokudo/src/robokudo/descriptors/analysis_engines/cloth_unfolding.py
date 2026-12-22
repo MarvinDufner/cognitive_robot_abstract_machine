@@ -34,16 +34,20 @@ class AnalysisEngine(AnalysisEngineInterface):
         return "cloth_unfolding"
 
     def implementation(self) -> Pipeline:
+        """
+        :return: The pipeline that segments a held T-shirt and finds its grasp points, its
+            fold and how far it is stretched.
+        """
         pipeline = Pipeline("ClothUnfoldingPipeline")
         pipeline.add_children(
             [
                 pipeline_init(),
                 CollectionReaderAnnotator(
                     descriptor=CollectionReaderDescriptorFactory.create_descriptor(
-                        "realsense"
+                        camera="realsense"
                     )
                 ),
-                ImagePreprocessorAnnotator("ImagePreprocessor"),
+                ImagePreprocessorAnnotator(name="ImagePreprocessor"),
                 ClothSegmentation().implementation(),
                 ClothGraspPointAnnotator(),
                 ClothFoldDetection().implementation(),

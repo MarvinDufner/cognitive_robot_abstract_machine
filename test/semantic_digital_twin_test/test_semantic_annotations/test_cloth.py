@@ -7,7 +7,10 @@ from __future__ import annotations
 import numpy
 import pytest
 
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Pose
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+    Pose3Dimensional,
+)
 from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
     WorldEntityWithIDKwargsTracker,
 )
@@ -30,25 +33,27 @@ def cloth() -> Cloth:
     """
     :return: A cloth without collision geometry, away from the origin of its world.
     """
-    world = World.create_with_root_body("root")
+    world = World.create_with_root_body(root_body_name="root")
     body = BodySpecification(
         name="cloth", connection_specification=Connection6DoFSpecification()
     ).spawn(
-        world,
-        parent_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(x=0.5, yaw=0.4),
+        world=world,
+        parent_T_self=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            x=0.5, yaw=0.4
+        ),
     )
     with world.modify_world():
         cloth = Cloth(root=body)
-        world.add_semantic_annotation(cloth)
+        world.add_semantic_annotation(semantic_annotation=cloth)
     return cloth
 
 
 @pytest.fixture
-def pinch_pose(cloth: Cloth) -> Pose:
+def pinch_pose(cloth: Cloth) -> Pose3Dimensional:
     """
     :return: A pinch approaching the cloth straight down, in its world frame.
     """
-    return Pose.from_xyz_rpy(
+    return Pose3Dimensional.from_xyz_rpy(
         x=0.6,
         y=0.1,
         z=0.35,
@@ -59,7 +64,7 @@ def pinch_pose(cloth: Cloth) -> Pose:
 
 
 @pytest.fixture
-def perceived_cloth(cloth: Cloth, pinch_pose: Pose) -> Cloth:
+def perceived_cloth(cloth: Cloth, pinch_pose: Pose3Dimensional) -> Cloth:
     """
     :return: The cloth, with the pinch perception found on it.
     """
@@ -82,7 +87,7 @@ def test_a_cloth_is_non_rigid(cloth: Cloth) -> None:
 
 
 def test_a_cloth_records_the_pinch_perception_found(
-    cloth: Cloth, pinch_pose: Pose
+    cloth: Cloth, pinch_pose: Pose3Dimensional
 ) -> None:
     """
     The pinch perception found is recorded on the cloth.
@@ -94,13 +99,13 @@ def test_a_cloth_records_the_pinch_perception_found(
 
 
 def test_a_cloth_keeps_its_pinch_after_a_json_roundtrip(
-    perceived_cloth: Cloth, pinch_pose: Pose
+    perceived_cloth: Cloth, pinch_pose: Pose3Dimensional
 ) -> None:
     """
     The pinch travels with the cloth when it is serialized, as worlds do to synchronize.
     """
     serialized = perceived_cloth.to_json()
-    tracker = WorldEntityWithIDKwargsTracker.from_world(perceived_cloth._world)
+    tracker = WorldEntityWithIDKwargsTracker.from_world(world=perceived_cloth._world)
 
     restored = Cloth.from_json(data=serialized, **tracker.create_kwargs())
 
@@ -150,7 +155,7 @@ def test_the_grasps_on_a_cloth_are_on_that_cloth(perceived_cloth: Cloth) -> None
 
 
 def test_the_fingers_close_the_pinch_depth_past_the_perceived_pinch(
-    perceived_cloth: Cloth, pinch_pose: Pose
+    perceived_cloth: Cloth, pinch_pose: Pose3Dimensional
 ) -> None:
     """
     The grasp moves along its approach, into the cloth, by the pinch depth.
@@ -159,7 +164,7 @@ def test_the_fingers_close_the_pinch_depth_past_the_perceived_pinch(
 
     approach = pinch_pose.rotation_matrix.x_vector()
     expected_position = pinch_pose.position + approach * perceived_cloth.pinch_depth
-    distance = grasp.world_T_grasp.position.euclidean_distance(expected_position)
+    distance = grasp.world_T_grasp.position.euclidean_distance(other=expected_position)
     assert float(distance) == pytest.approx(0.0)
 
 
@@ -177,25 +182,25 @@ def test_the_second_grasp_closes_along_the_same_line_from_the_other_side(
     grasp_rotation = world_T_grasp.rotation_matrix
     turned_rotation = world_T_turned.rotation_matrix
     assert float(
-        world_T_turned.position.euclidean_distance(world_T_grasp.position)
+        world_T_turned.position.euclidean_distance(other=world_T_grasp.position)
     ) == pytest.approx(0.0)
     assert float(
-        turned_rotation.x_vector().dot(grasp_rotation.x_vector())
+        turned_rotation.x_vector().dot(other=grasp_rotation.x_vector())
     ) == pytest.approx(1.0)
     assert float(
-        turned_rotation.y_vector().dot(grasp_rotation.y_vector())
+        turned_rotation.y_vector().dot(other=grasp_rotation.y_vector())
     ) == pytest.approx(-1.0)
 
 
 def test_a_grasp_on_a_cloth_stays_where_it_was_perceived_when_the_cloth_moves(
-    perceived_cloth: Cloth, pinch_pose: Pose
+    perceived_cloth: Cloth, pinch_pose: Pose3Dimensional
 ) -> None:
     """
     The root of a cloth does not follow the cloth, so moving it leaves the perceived
     pinch where perception saw it.
     """
     perceived_cloth.root.parent_connection.origin = (
-        HomogeneousTransformationMatrix.from_xyz_rpy(
+        HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             x=-0.4, y=0.2, reference_frame=perceived_cloth._world.root
         )
     )
@@ -206,5 +211,5 @@ def test_a_grasp_on_a_cloth_stays_where_it_was_perceived_when_the_cloth_moves(
         pinch_pose.position
         + pinch_pose.rotation_matrix.x_vector() * perceived_cloth.pinch_depth
     )
-    distance = grasp.world_T_grasp.position.euclidean_distance(expected_position)
+    distance = grasp.world_T_grasp.position.euclidean_distance(other=expected_position)
     assert float(distance) == pytest.approx(0.0)

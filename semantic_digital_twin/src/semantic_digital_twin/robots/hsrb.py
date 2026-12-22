@@ -13,21 +13,19 @@ from importlib.resources import files
 from pathlib import Path
 
 import numpy as np
-from typing_extensions import Self
+from typing_extensions import Any, Self
 
 from krrood.patterns.classproperty import classproperty
 from semantic_digital_twin.adapters.sensors.lidar import Lidar, LidarSource
 from semantic_digital_twin.collision_checking.collision_matrix import (
     MaxAvoidedCollisionsOverride,
 )
-from semantic_digital_twin.collision_checking.floor_rules import (
-    AllowCollisionWithFloors,
-)
 from semantic_digital_twin.collision_checking.collision_rules import (
+    AllowCollisionWithFloor,
     AvoidExternalCollisions,
     AvoidSelfCollisions,
-    SelfCollisionMatrixRule,
 )
+from semantic_digital_twin.adapters.srdf import CollisionSRDF
 from semantic_digital_twin.datastructures.definitions import (
     JointName,
     GripperState,
@@ -51,6 +49,7 @@ from semantic_digital_twin.robots.robot_part_mixins import (
 )
 from semantic_digital_twin.datastructures.wrench import ForceTorqueSensorLoad
 from semantic_digital_twin.robots.force_torque_sensor import WrenchCompensation
+from semantic_digital_twin.robots.speech_engine import HasSpeechEngine, SpeechEngine
 from semantic_digital_twin.robots.robot_parts import (
     AbstractRobot,
     Arm,
@@ -62,7 +61,7 @@ from semantic_digital_twin.robots.robot_parts import (
     EndEffector,
     ServoedRobotPart,
 )
-from krrood_spatial_math.spatial_types import Vector3
+from krrood_spatial_math.spatial_types import Vector3Dimensional
 from semantic_digital_twin.world_description.connection_properties import (
     DriveServos,
     JointDrive,
@@ -198,8 +197,12 @@ class HSRBJoint(JointName):
     HAND_RIGHT_SPRING_PROXIMAL = "hand_r_spring_proximal_joint"
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBLeftFinger(Finger):
+    """
+    The left finger of the HSR B's hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -208,20 +211,24 @@ class HSRBLeftFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "hand_l_proximal_link"
+                branch_root=robot_root, name="hand_l_proximal_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "hand_l_distal_link"
+                branch_root=robot_root, name="hand_l_distal_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBRightFinger(Finger):
+    """
+    The right finger of the HSR B's hand.
+    """
+
     def setup_hardware_interfaces(self) -> None:
         pass
 
@@ -230,19 +237,19 @@ class HSRBRightFinger(Finger):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "hand_r_proximal_link"
+                branch_root=robot_root, name="hand_r_proximal_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "hand_r_distal_link"
+                branch_root=robot_root, name="hand_r_distal_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBGripper(
     EndEffector, HasTwoFingers[HSRBLeftFinger, HSRBRightFinger], ServoedRobotPart
 ):
@@ -302,14 +309,16 @@ class HSRBGripper(
         limits, and closed with its motor at zero and the springs relaxed.
         """
         world = self._world
-        motor: ActiveConnection1DOF = world.get_connection_by_name(HSRBJoint.HAND_MOTOR)
+        motor: ActiveConnection1DOF = world.get_connection_by_name(
+            name=HSRBJoint.HAND_MOTOR
+        )
         springs: list[ActiveConnection1DOF] = [
-            world.get_connection_by_name(HSRBJoint.HAND_LEFT_SPRING_PROXIMAL),
-            world.get_connection_by_name(HSRBJoint.HAND_RIGHT_SPRING_PROXIMAL),
+            world.get_connection_by_name(name=HSRBJoint.HAND_LEFT_SPRING_PROXIMAL),
+            world.get_connection_by_name(name=HSRBJoint.HAND_RIGHT_SPRING_PROXIMAL),
         ]
 
         gripper_open = JointState.from_mapping(
-            name=PrefixedName("gripper_open", prefix=self.name.name),
+            name=PrefixedName(name="gripper_open", prefix=self.name.name),
             mapping={
                 connection: connection.raw_dof.limits.upper.position
                 for connection in [motor, *springs]
@@ -318,7 +327,7 @@ class HSRBGripper(
         )
 
         gripper_close = JointState.from_mapping(
-            name=PrefixedName("gripper_close", prefix=self.name.name),
+            name=PrefixedName(name="gripper_close", prefix=self.name.name),
             mapping={
                 motor: 0.0,
                 **{spring: spring.raw_dof.limits.lower.position for spring in springs},
@@ -329,35 +338,37 @@ class HSRBGripper(
         return [gripper_open, gripper_close]
 
     @property
-    def approach_axis(self) -> Vector3:
-        return Vector3.Z(reference_frame=self.tool_frame)
+    def approach_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.Z(reference_frame=self.tool_frame)
 
     @property
-    def closing_axis(self) -> Vector3:
-        return Vector3.NEGATIVE_Y(reference_frame=self.tool_frame)
+    def closing_axis(self) -> Vector3Dimensional:
+        return Vector3Dimensional.NEGATIVE_Y(reference_frame=self.tool_frame)
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         world = robot_root._world
-        palm = world.get_body_in_branch_by_name(robot_root, "hand_palm_link")
+        palm = world.get_body_in_branch_by_name(
+            branch_root=robot_root, name="hand_palm_link"
+        )
         # HACK: real HSR URDF (from /robot_description) has no hand_gripper_tool_frame;
         # fall back to hand_palm_link (same orientation, no tool-tip offset).
         try:
             tool_frame = world.get_body_in_branch_by_name(
-                robot_root, "hand_gripper_tool_frame"
+                branch_root=robot_root, name="hand_gripper_tool_frame"
             )
         except Exception:
             tool_frame = palm
         return cls(root=palm, tool_frame=tool_frame)
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBHandCamera(RobotCamera[FieldOfViewCameraModel]):
     """
-    The wide-angle camera in the palm of the hand of the HSRB, which hsr_description
-    gives 640 by 480 square pixels and 2 radians across.
+    The wide-angle camera in the palm of the HSR B's hand, which hsr_description gives
+    640 by 480 square pixels and 2 radians across.
     """
 
     def setup_hardware_interfaces(self) -> None:
@@ -368,11 +379,11 @@ class HSRBHandCamera(RobotCamera[FieldOfViewCameraModel]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "hand_camera_frame"
+                branch_root=robot_root, name="hand_camera_frame"
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(
@@ -385,8 +396,12 @@ class HSRBHandCamera(RobotCamera[FieldOfViewCameraModel]):
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBArm(Arm[HSRBGripper], HasSensors[HSRBHandCamera], ServoedRobotPart):
+    """
+    The arm of the HSR B, ending in its hand, which carries the hand camera.
+    """
+
     @property
     def drive_of_each_joint(self) -> dict[JointName, JointDrive]:
         wrist = JointDrive(
@@ -412,12 +427,14 @@ class HSRBArm(Arm[HSRBGripper], HasSensors[HSRBHandCamera], ServoedRobotPart):
             HSRBJoint.WRIST_ROLL,
         ]
         for joint_name in controlled_joints:
-            connection = self._world.get_connection_by_name(joint_name)
-            self._world.set_dofs_has_hardware_interface(connection.active_dofs, True)
+            connection = self._world.get_connection_by_name(name=joint_name)
+            self._world.set_dofs_has_hardware_interface(
+                dofs=connection.active_dofs, value=True
+            )
 
     def setup_joint_states(self) -> list[JointState]:
         arm_park = JointState.from_mapping(
-            name=PrefixedName("arm_park", prefix=self.name.name),
+            name=PrefixedName(name="arm_park", prefix=self.name.name),
             mapping=dict(
                 zip(
                     self.active_connections,
@@ -431,23 +448,23 @@ class HSRBArm(Arm[HSRBGripper], HasSensors[HSRBHandCamera], ServoedRobotPart):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "arm_lift_link"
+                branch_root=robot_root, name="arm_lift_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "hand_palm_link"
+                branch_root=robot_root, name="hand_palm_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBHeadCenterCamera(RobotCamera[FieldOfViewCameraModel]):
     """
-    The wide-angle camera in the middle of the head of the HSRB, between its stereo
-    cameras, which hsr_description gives 640 by 480 square pixels and 2 radians across.
+    The wide-angle camera in the middle of the HSR B's head, between its stereo cameras,
+    which hsr_description gives 640 by 480 square pixels and 2 radians across.
     """
 
     def setup_hardware_interfaces(self) -> None:
@@ -458,11 +475,11 @@ class HSRBHeadCenterCamera(RobotCamera[FieldOfViewCameraModel]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "head_center_camera_frame"
+                branch_root=robot_root, name="head_center_camera_frame"
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(
@@ -470,17 +487,16 @@ class HSRBHeadCenterCamera(RobotCamera[FieldOfViewCameraModel]):
                 ),
                 image_resolution=CameraResolution(width=640, height=480),
             ),
-            minimal_height=0.75049,
-            maximal_height=0.99483,
-            default_camera=True,
+            minimal_height=0.8155,
+            maximal_height=1.148,
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBHeadLeftCamera(RobotCamera[FieldOfViewCameraModel]):
     """
-    The left camera of the stereo pair in the head of the HSRB, a Chameleon that
-    hsr_description gives 1280 by 960 square pixels and 67 degrees across.
+    The left camera of the stereo pair in the HSR B's head, a Point Grey Chameleon that
+    hsr_description gives 1280 by 960 square pixels and 1.16763 radians across.
     """
 
     def setup_hardware_interfaces(self) -> None:
@@ -491,11 +507,11 @@ class HSRBHeadLeftCamera(RobotCamera[FieldOfViewCameraModel]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "head_l_stereo_camera_link"
+                branch_root=robot_root, name="head_l_stereo_camera_link"
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(
@@ -503,16 +519,16 @@ class HSRBHeadLeftCamera(RobotCamera[FieldOfViewCameraModel]):
                 ),
                 image_resolution=CameraResolution(width=1280, height=960),
             ),
-            minimal_height=0.75049,
-            maximal_height=0.99483,
+            minimal_height=0.8155,
+            maximal_height=1.148,
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBHeadRightCamera(RobotCamera[FieldOfViewCameraModel]):
     """
-    The right camera of the stereo pair in the head of the HSRB, a Chameleon that
-    hsr_description gives 1280 by 960 square pixels and 67 degrees across.
+    The right camera of the stereo pair in the HSR B's head, a Point Grey Chameleon that
+    hsr_description gives 1280 by 960 square pixels and 1.16763 radians across.
     """
 
     def setup_hardware_interfaces(self) -> None:
@@ -523,11 +539,11 @@ class HSRBHeadRightCamera(RobotCamera[FieldOfViewCameraModel]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "head_r_stereo_camera_link"
+                branch_root=robot_root, name="head_r_stereo_camera_link"
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(
@@ -535,16 +551,16 @@ class HSRBHeadRightCamera(RobotCamera[FieldOfViewCameraModel]):
                 ),
                 image_resolution=CameraResolution(width=1280, height=960),
             ),
-            minimal_height=0.75049,
-            maximal_height=0.99483,
+            minimal_height=0.8155,
+            maximal_height=1.148,
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBHeadRGBDCamera(RobotCamera[FieldOfViewCameraModel]):
     """
-    The Asus Xtion on top of the head of the HSRB, taking color and depth images, which
-    hsr_description gives 640 by 480 square pixels and 58 degrees across.
+    The RGB-D sensor in the HSR B's head, an Asus Xtion that hsr_description gives 640
+    by 480 square pixels and 58 degrees across, and the robot's default camera.
     """
 
     def setup_hardware_interfaces(self) -> None:
@@ -555,11 +571,11 @@ class HSRBHeadRGBDCamera(RobotCamera[FieldOfViewCameraModel]):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "head_rgbd_sensor_link"
+                branch_root=robot_root, name="head_rgbd_sensor_link"
             ),
             camera_model=FieldOfViewCameraModel(
                 angular_extent=FieldOfView(
@@ -567,13 +583,13 @@ class HSRBHeadRGBDCamera(RobotCamera[FieldOfViewCameraModel]):
                 ),
                 image_resolution=CameraResolution(width=640, height=480),
             ),
-            minimal_height=0.75049,
-            maximal_height=0.99483,
+            minimal_height=0.9697,
+            maximal_height=1.3022,
             default_camera=True,
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBNeck(
     Neck[
         HSRBHeadCenterCamera,
@@ -583,6 +599,10 @@ class HSRBNeck(
     ],
     ServoedRobotPart,
 ):
+    """
+    The neck of the HSR B, carrying the cameras in its head.
+    """
+
     @property
     def drive_of_each_joint(self) -> dict[JointName, JointDrive]:
         head = JointDrive(
@@ -594,28 +614,34 @@ class HSRBNeck(
     def setup_hardware_interfaces(self) -> None:
         controlled_joints = [HSRBJoint.HEAD_PAN, HSRBJoint.HEAD_TILT]
         for joint_name in controlled_joints:
-            connection = self._world.get_connection_by_name(joint_name)
-            self._world.set_dofs_has_hardware_interface(connection.active_dofs, True)
+            connection = self._world.get_connection_by_name(name=joint_name)
+            self._world.set_dofs_has_hardware_interface(
+                dofs=connection.active_dofs, value=True
+            )
 
     def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "head_pan_link"
+                branch_root=robot_root, name="head_pan_link"
             ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "head_tilt_link"
+                branch_root=robot_root, name="head_tilt_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBTorso(Torso, HasOneArm[HSRBArm], HasNeck[HSRBNeck], ServoedRobotPart):
+    """
+    The torso of the HSR B, lifting its arm and its neck.
+    """
+
     @property
     def drive_of_each_joint(self) -> dict[JointName, JointDrive]:
         """
@@ -634,19 +660,19 @@ class HSRBTorso(Torso, HasOneArm[HSRBArm], HasNeck[HSRBNeck], ServoedRobotPart):
     def setup_joint_states(self) -> list[JointState]:
         torso_joint = self.active_connections
         torso_low = JointState.from_mapping(
-            name=PrefixedName("torso_low", prefix=self.name.name),
+            name=PrefixedName(name="torso_low", prefix=self.name.name),
             mapping=dict(zip(torso_joint, [0.0])),
             state_type=TorsoState.LOW,
         )
 
         torso_mid = JointState.from_mapping(
-            name=PrefixedName("torso_mid", prefix=self.name.name),
+            name=PrefixedName(name="torso_mid", prefix=self.name.name),
             mapping=dict(zip(torso_joint, [0.32 / 2])),
             state_type=TorsoState.MID,
         )
 
         torso_high = JointState.from_mapping(
-            name=PrefixedName("torso_high", prefix=self.name.name),
+            name=PrefixedName(name="torso_high", prefix=self.name.name),
             mapping=dict(zip(torso_joint, [0.32])),
             state_type=TorsoState.HIGH,
         )
@@ -655,29 +681,31 @@ class HSRBTorso(Torso, HasOneArm[HSRBArm], HasNeck[HSRBNeck], ServoedRobotPart):
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
-            root=robot_root._world.get_body_in_branch_by_name(robot_root, "base_link"),
+            root=robot_root._world.get_body_in_branch_by_name(
+                branch_root=robot_root, name="base_link"
+            ),
             tip=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "torso_lift_link"
+                branch_root=robot_root, name="torso_lift_link"
             ),
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBBaseLidar(Lidar):
     """
     The Hokuyo scanner sweeping the floor around the HSRB's base.
     """
 
     @classmethod
-    def with_source(
-        cls, robot_root: KinematicStructureEntity, source: LidarSource
+    def from_source(
+        cls, *, robot_root: KinematicStructureEntity, source: LidarSource
     ) -> Self:
         return cls(
             root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "base_range_sensor_link"
+                branch_root=robot_root, name="base_range_sensor_link"
             ),
             scan_pattern=ScanPattern(
                 minimum_angle=-2.098758,
@@ -690,10 +718,14 @@ class HSRBBaseLidar(Lidar):
         )
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class HSRBMobileBase(
     MobileBase[OmniDrive], HasTorso[HSRBTorso], HasLidar[HSRBBaseLidar]
 ):
+    """
+    The omnidirectional base of the HSR, with its torso and base lidar.
+    """
+
     @classproperty
     def topic_name(cls) -> str:
         """
@@ -702,8 +734,8 @@ class HSRBMobileBase(
         return HSRBTopic.ODOMETRY
 
     @classproperty
-    def forward_axis(cls) -> Vector3:
-        return Vector3.X()
+    def forward_axis(cls) -> Vector3Dimensional:
+        return Vector3Dimensional.X()
 
     full_body_controlled: bool = field(default=True, kw_only=True)
 
@@ -734,15 +766,56 @@ class HSRBMobileBase(
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
-        cls, robot_root: KinematicStructureEntity
+        cls, *, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
-            root=robot_root._world.get_body_in_branch_by_name(robot_root, "base_link"),
+            root=robot_root._world.get_body_in_branch_by_name(
+                branch_root=robot_root, name="base_link"
+            ),
         )
 
 
-@dataclass(eq=False)
-class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
+# %% Speech engine
+
+
+@dataclass(eq=False, kw_only=True)
+class HSRBSpeechEngine(SpeechEngine):
+    """
+    The speech engine Toyota runs on the HSRB.
+    """
+
+    @classproperty
+    def topic(cls) -> str:
+        return "/talk_request"
+
+    @classproperty
+    def message_type(cls) -> str:
+        return "tmc_voice_msgs/msg/Voice"
+
+    @classmethod
+    def create_message(cls, *, message_class: type, sentence: str) -> Any:
+        return message_class(sentence=sentence, language=message_class.ENGLISH)
+
+    @classproperty
+    def action_name(cls) -> str:
+        return "/talk_request_action"
+
+    @classproperty
+    def action_type(cls) -> str:
+        return "tmc_voice_msgs/action/TalkRequest"
+
+    @classmethod
+    def create_goal(cls, *, goal_class: type, sentence: str) -> Any:
+        goal = goal_class()
+        goal.data = cls.create_message(message_class=type(goal.data), sentence=sentence)
+        return goal
+
+
+# %% Robot
+
+
+@dataclass(eq=False, kw_only=True)
+class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase], HasSpeechEngine):
     """
     The HSRB Robot built by Toyota.
 
@@ -778,6 +851,10 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
             ),
         )
 
+    @classproperty
+    def speech_engine(cls) -> type[SpeechEngine]:
+        return HSRBSpeechEngine
+
     @classmethod
     def get_ros_file_path(cls) -> str:
         return "package://hsr_description/robots/hsrb4s.urdf.xacro"
@@ -794,23 +871,27 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
             "hsrb.srdf",
         )
         self._world.collision_manager.add_ignore_collision_rule(
-            SelfCollisionMatrixRule.from_collision_srdf(srdf_path, self._world)
+            rule=CollisionSRDF(srdf_file=Path(srdf_path)).load_self_collision_matrix(
+                world=self._world
+            )
         )
         base_bodies = [
-            self._world.get_body_in_branch_by_name(self.root, base_body)
+            self._world.get_body_in_branch_by_name(
+                branch_root=self.root, name=base_body
+            )
             for base_body in HSRBBaseBody
         ]
         self._world.collision_manager.add_ignore_collision_rule(
-            AllowCollisionWithFloors(bodies_touching_floors=base_bodies)
+            rule=AllowCollisionWithFloor(bodies_free_to_touch_floors=set(base_bodies))
         )
         self._world.collision_manager.add_default_rule(
-            AvoidExternalCollisions(
+            rule=AvoidExternalCollisions(
                 buffer_zone_distance=0.05, violated_distance=0.0, robot=self
             )
         )
 
         self._world.collision_manager.add_default_rule(
-            AvoidExternalCollisions(
+            rule=AvoidExternalCollisions(
                 buffer_zone_distance=0.1,
                 violated_distance=0.03,
                 robot=self,
@@ -818,7 +899,7 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
             )
         )
         self._world.collision_manager.add_default_rule(
-            AvoidSelfCollisions(
+            rule=AvoidSelfCollisions(
                 buffer_zone_distance=0.03,
                 violated_distance=0.0,
                 robot=self,
@@ -827,19 +908,21 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
 
         self._world.collision_manager.max_avoided_bodies_rules.append(
             MaxAvoidedCollisionsOverride(
-                2,
+                value=2,
                 bodies={
-                    self._world.get_body_in_branch_by_name(self.root, HSRBBaseBody.BASE)
+                    self._world.get_body_in_branch_by_name(
+                        branch_root=self.root, name=HSRBBaseBody.BASE
+                    )
                 },
             )
         )
         self._world.collision_manager.max_avoided_bodies_rules.append(
             MaxAvoidedCollisionsOverride(
-                4,
+                value=4,
                 bodies=set(
                     self._world.get_direct_child_bodies_with_collision(
-                        self._world.get_body_in_branch_by_name(
-                            self.root, "wrist_roll_link"
+                        start_body=self._world.get_body_in_branch_by_name(
+                            branch_root=self.root, name="wrist_roll_link"
                         )
                     )
                 ),
@@ -856,12 +939,10 @@ class HSRB(AbstractRobot, HasMobileBase[HSRBMobileBase]):
         further than :attr:`HSRBGripper.lowest_motor_position`.
         """
         self._world.get_connection_by_name(
-            HSRBJoint.HAND_MOTOR
+            name=HSRBJoint.HAND_MOTOR
         ).raw_dof._overwrite_dof_limits(
-            new_lower_limits=DerivativeMap(
-                HSRBGripper.lowest_motor_position, None, None, None
-            ),
-            new_upper_limits=DerivativeMap(None, None, None, None),
+            new_lower_limits=DerivativeMap(position=HSRBGripper.lowest_motor_position),
+            new_upper_limits=DerivativeMap(),
         )
 
     @property

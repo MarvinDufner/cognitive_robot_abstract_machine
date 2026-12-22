@@ -9,7 +9,7 @@ from __future__ import annotations
 # %% Imports
 import numpy as np
 import pytest
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from semantic_digital_twin.world import World
 from typing_extensions import Callable
 
@@ -46,7 +46,7 @@ def grasp_at(perception_world: World) -> Callable[..., LaundryGraspAnnotation]:
         return LaundryGraspAnnotation(
             pixel=Point2D(x=0, y=0),
             height_above_floor=height,
-            grasp_pose=Pose.from_xyz_rpy(
+            grasp_pose=Pose3Dimensional.from_xyz_rpy(
                 x=x, z=height, pitch=np.pi / 2, reference_frame=perception_world.root
             ),
         )
@@ -89,7 +89,7 @@ def steady_grasps_in(cas: CAS) -> list[LaundryGraspAnnotation]:
     return [
         annotation.grasp
         for annotation in CAS.filter_by_type(
-            SteadyLaundryGraspAnnotation, cas.annotations
+            type_to_include=SteadyLaundryGraspAnnotation, input_list=cas.annotations
         )
     ]
 

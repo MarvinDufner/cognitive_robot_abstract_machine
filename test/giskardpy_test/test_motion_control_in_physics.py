@@ -17,7 +17,7 @@ from giskardpy.motion_statechart.tasks.grasped_mechanism import (
     ArticulateGraspedMechanism,
 )
 from krrood_spatial_math.spatial_types import (
-    HomogeneousTransformationMatrix,
+    HomogeneousTransformationMatrix3Dimensional,
 )
 from semantic_digital_twin.adapters.multi_sim import MujocoSim
 from semantic_digital_twin.robots.hsrb import HSRB
@@ -40,7 +40,7 @@ def hsrb_before_the_cracked_open_wardrobe(apartment_world_copy) -> World:
     world = apartment_world_copy
     handle = world.get_body_by_name(name="wardrobe_door_left_handle")
     handle.parent_connection.parent.parent_connection.position = 0.2
-    standing_pose = HomogeneousTransformationMatrix.from_xyz_rpy(
+    standing_pose = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
         x=-0.9, reference_frame=handle
     )
     RobotSpecification(

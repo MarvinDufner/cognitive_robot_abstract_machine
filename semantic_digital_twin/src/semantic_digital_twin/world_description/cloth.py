@@ -15,7 +15,9 @@ from pathlib import Path
 import trimesh
 
 from krrood.patterns.path_enumeration import PathEnumeration
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.mixin import SimulatorAdditionalProperty
 from semantic_digital_twin.world_description.geometry import Color, Mesh
 
@@ -164,7 +166,9 @@ class GarmentFile(PathEnumeration):
     ``t_shirt_ATTRIBUTION.md`` next to it.
     """
 
-    def create_surface(self, world_T_garment: HomogeneousTransformationMatrix) -> Mesh:
+    def create_surface(
+        self, *, world_T_garment: HomogeneousTransformationMatrix3Dimensional
+    ) -> Mesh:
         """
         :param world_T_garment: Where the garment lies.
         :return: The garment as one sheet of triangles, placed in the world frame.

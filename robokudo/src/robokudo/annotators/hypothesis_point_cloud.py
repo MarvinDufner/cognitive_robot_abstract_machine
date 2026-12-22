@@ -4,6 +4,8 @@ The point cloud of each segmented object hypothesis, for detectors that only seg
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from py_trees.common import Status
 
 from robokudo.annotators.core import BaseAnnotator
@@ -16,28 +18,24 @@ from semantic_digital_twin.datastructures.camera_resolution import CameraResolut
 # %% annotator
 
 
+@dataclass(kw_only=True, eq=False)
 class HypothesisPointCloudAnnotator(BaseAnnotator):
     """
     Gives each object hypothesis that has a mask but no point cloud the colored point
     cloud of the depth measurements its mask covers, in the camera frame.
     """
 
-    def __init__(
-        self,
-        name: str = "HypothesisPointCloudAnnotator",
-        descriptor: BaseAnnotator.Descriptor | None = None,
-    ) -> None:
-        super().__init__(name, descriptor)
-
     def update(self) -> Status:
         """
         Build the point cloud of each segmented hypothesis that lacks one.
         """
         cas = self.get_cas()
-        depth_frame = DepthFrame.from_cas(cas)
-        color_height, color_width = cas.get(CASViews.COLOR_IMAGE).shape[:2]
+        depth_frame = DepthFrame.from_cas(cas=cas)
+        color_height, color_width = cas.get(view_name=CASViews.COLOR_IMAGE).shape[:2]
         color_resolution = CameraResolution(width=color_width, height=color_height)
-        for hypothesis in cas.filter_annotations_by_type(ObjectHypothesis):
+        for hypothesis in cas.filter_annotations_by_type(
+            type_to_include=ObjectHypothesis
+        ):
             if hypothesis.points is not None or hypothesis.roi.mask is None:
                 continue
             hypothesis.points = depth_frame.masked_cloud(

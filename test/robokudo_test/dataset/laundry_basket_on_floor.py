@@ -28,7 +28,7 @@ class LaundryBasketScene(TableFromAboveScene):
     """
 
     basket_region: Rect = field(
-        default_factory=lambda: Rect.from_corner_points(60, 60, 140, 140)
+        default_factory=lambda: Rect.from_corner_points(x1=60, y1=60, x2=140, y2=140)
     )
     """
     The pixels the basket covers, rim included.
@@ -122,10 +122,10 @@ class LaundryBasketScene(TableFromAboveScene):
         """
         left, top, right, bottom = self.basket_region.get_corner_points()
         return Rect.from_corner_points(
-            left + self.rim_width,
-            top + self.rim_width,
-            right - self.rim_width,
-            bottom - self.rim_width,
+            x1=left + self.rim_width,
+            y1=top + self.rim_width,
+            x2=right - self.rim_width,
+            y2=bottom - self.rim_width,
         )
 
     def laundry_mask(self) -> npt.NDArray[np.uint8]:

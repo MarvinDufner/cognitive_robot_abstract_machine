@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import rclpy
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose3Dimensional
 from py_trees.blackboard import Blackboard
 from py_trees.common import Status
 from rclpy.node import Node
@@ -71,7 +71,7 @@ def laundry_grasp(*, world: World, x: float, height: float) -> LaundryGraspAnnot
     return LaundryGraspAnnotation(
         pixel=Point2D(x=10, y=20),
         height_above_floor=height,
-        grasp_pose=Pose.from_xyz_rpy(
+        grasp_pose=Pose3Dimensional.from_xyz_rpy(
             x=x, y=0.5, z=height, pitch=np.pi / 2, yaw=0.3, reference_frame=world.root
         ),
     )
@@ -152,7 +152,9 @@ def test_the_steady_grasp_is_offered_as_the_active_query_result(
     update_in_pipeline(publisher, cas_with_steady_grasp)
 
     (designator,) = Blackboard().get(BBIdentifier.QUERY_INTERIM_RESULT).res
-    assert designator.pose == [SemDTToRos2Converter.convert(steady_grasp.grasp_pose)]
+    assert designator.pose == [
+        SemDTToRos2Converter.convert(data=steady_grasp.grasp_pose)
+    ]
 
 
 def test_a_frame_without_a_steady_grasp_publishes_nothing(

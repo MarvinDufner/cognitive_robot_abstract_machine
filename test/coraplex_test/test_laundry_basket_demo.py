@@ -32,7 +32,9 @@ from cramph.world_modification_nodes import MoveBranch
 from giskardpy.motion_statechart.ros2_nodes.force_torque_monitor import (
     AverageForceLimit,
 )
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.datastructures.definitions import GripperState, TorsoState
 from semantic_digital_twin.predefined_maps.kitchen_environment import (
     WashingMachineLink,
@@ -109,14 +111,18 @@ def test_only_the_washed_t_shirt_is_brought_to_the_desk(laundry_basket_demo):
 
     world = demonstration.run()
 
-    [desk] = world.get_semantic_annotations_by_type(Desk)
-    [basket] = world.get_semantic_annotations_by_type(LaundryBasket)
+    [desk] = world.get_semantic_annotations_by_type(semantic_annotation_type=Desk)
+    [basket] = world.get_semantic_annotations_by_type(
+        semantic_annotation_type=LaundryBasket
+    )
     desk_box, basket_box, washed_box = [
-        body.collision.as_bounding_box_collection_in_frame(world.root).bounding_box()
+        body.collision.bounding_box_collection_in_frame(
+            reference_frame=world.root
+        ).bounding_box()
         for body in (
             desk.root,
             basket.root,
-            world.get_body_by_name(laundry_basket_demo.SceneBody.WASHED_T_SHIRT),
+            world.get_body_by_name(name=laundry_basket_demo.SceneBody.WASHED_T_SHIRT),
         )
     ]
     washed_middle = washed_box.center
@@ -126,7 +132,7 @@ def test_only_the_washed_t_shirt_is_brought_to_the_desk(laundry_basket_demo):
     assert basket_box.min_x > desk_box.max_x
     assert desk_box.min_y < float(basket_box.center.y) < desk_box.max_y
     for t_shirt in demonstration.basket_t_shirts:
-        end = world.get_body_by_name(t_shirt.name).global_transform.to_np()[:3, 3]
+        end = world.get_body_by_name(name=t_shirt.name).global_transform.to_np()[:3, 3]
         assert basket_box.min_x < end[0] < basket_box.max_x
         assert basket_box.min_y < end[1] < basket_box.max_y
 
@@ -143,9 +149,9 @@ def test_the_simulated_camera_finds_the_grasp_on_the_washed_t_shirt(
     )
 
     statechart = demonstration.build_statechart(
-        StatechartContext.with_extensions(
+        context=StatechartContext.with_extensions(
             world=simulated_world,
-            extensions=demonstration.build_context_extensions(simulated_world),
+            extensions=demonstration.build_context_extensions(world=simulated_world),
         )
     )
 
@@ -170,35 +176,43 @@ def test_the_assumed_pinch_closes_the_fingers_along_the_nearest_basket_wall(
     """
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(headless=True)
     simulated_world = demonstration.build_simulated_world()
-    [basket] = simulated_world.get_semantic_annotations_by_type(LaundryBasket)
+    [basket] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=LaundryBasket
+    )
     [t_shirt] = [
         cloth
-        for cloth in simulated_world.get_semantic_annotations_by_type(Cloth)
+        for cloth in simulated_world.get_semantic_annotations_by_type(
+            semantic_annotation_type=Cloth
+        )
         if cloth.root.name.name == laundry_basket_demo.SceneBody.BOTTOM_LEFT_T_SHIRT
     ]
     world_T_beside_a_long_wall = (
-        simulated_world.compute_forward_kinematics_np(simulated_world.root, basket.root)
-        @ HomogeneousTransformationMatrix.from_xyz_rpy(
+        simulated_world.compute_forward_kinematics_np(
+            root=simulated_world.root, tip=basket.root
+        )
+        @ HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             y=demonstration.basket_scale.y / 2 - 0.1,
             z=-demonstration.basket_scale.z / 2,
         ).to_np()
     )
-    t_shirt.root.parent_connection.origin = HomogeneousTransformationMatrix(
+    t_shirt.root.parent_connection.origin = HomogeneousTransformationMatrix3Dimensional(
         world_T_beside_a_long_wall, reference_frame=simulated_world.root
     )
     assuming = laundry_basket_demo.AssumedLaundryGrasp(t_shirt=t_shirt, basket=basket)
     Statechart(
         context=StatechartContext.with_extensions(
             world=simulated_world,
-            extensions=demonstration.build_context_extensions(simulated_world),
+            extensions=demonstration.build_context_extensions(world=simulated_world),
         )
     ).add_node(node=assuming)
 
     assuming.on_tick()
 
-    basket_T_pinch = simulated_world.transform(t_shirt.pinch_pose, basket.root).to_np()
-    box = basket.root.collision.as_bounding_box_collection_in_frame(
-        basket.root
+    basket_T_pinch = simulated_world.transform(
+        spatial_object=t_shirt.pinch_pose, target_frame=basket.root
+    ).to_np()
+    box = basket.root.collision.bounding_box_collection_in_frame(
+        reference_frame=basket.root
     ).bounding_box()
     x, y = basket_T_pinch[:2, 3]
     distance_to_the_x_walls = min(box.max_x - x, x - box.min_x)
@@ -219,7 +233,9 @@ def test_the_door_of_the_washing_machine_starts_cracked_open(
     fits behind it.
     """
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(headless=True)
-    [washing_machine] = simulated_world.get_semantic_annotations_by_type(WashingMachine)
+    [washing_machine] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=WashingMachine
+    )
     [door] = washing_machine.doors
 
     assert door.root.parent_connection.position == pytest.approx(
@@ -235,9 +251,13 @@ def test_the_door_is_opened_by_its_handle_as_far_as_configured(
     configured angle rather than the upper limit of its hinge.
     """
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(headless=True)
-    [robot] = simulated_world.get_semantic_annotations_by_type(HSRB)
+    [robot] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=HSRB
+    )
     [arm] = robot.all_arms
-    [washing_machine] = simulated_world.get_semantic_annotations_by_type(WashingMachine)
+    [washing_machine] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=WashingMachine
+    )
     [door] = washing_machine.doors
 
     opening = demonstration.build_washing_machine_opening(
@@ -260,27 +280,31 @@ def test_the_basket_stands_beside_the_washing_machine_open_to_the_room(
     machine's front to take laundry out of it.
     """
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(headless=True)
-    [washing_machine] = simulated_world.get_semantic_annotations_by_type(WashingMachine)
-    [basket] = simulated_world.get_semantic_annotations_by_type(LaundryBasket)
+    [washing_machine] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=WashingMachine
+    )
+    [basket] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=LaundryBasket
+    )
     basket_box, washing_machine_box = [
-        body.collision.as_bounding_box_collection_in_frame(
-            washing_machine.root
+        body.collision.bounding_box_collection_in_frame(
+            reference_frame=washing_machine.root
         ).bounding_box()
         for body in (basket.root, washing_machine.root)
     ]
     washing_machine_T_standing = (
         demonstration.washing_machine_T_basket
-        @ HomogeneousTransformationMatrix.from_xyz_rpy(
+        @ HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             x=demonstration.standing_distance
         )
     ).to_np()
 
     assert simulated_world.compute_forward_kinematics_np(
-        washing_machine.root, basket.root
+        root=washing_machine.root, tip=basket.root
     ) == pytest.approx(
         (
             demonstration.washing_machine_T_basket
-            @ HomogeneousTransformationMatrix.from_xyz_rpy(
+            @ HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                 z=demonstration.basket_scale.z / 2
             )
         ).to_np()
@@ -294,15 +318,19 @@ def test_the_door_opened_all_the_way_clears_the_basket(simulated_world):
     Swung open to its upper limit, along the front of the washing machine, the door ends
     before the basket beside the machine begins.
     """
-    [washing_machine] = simulated_world.get_semantic_annotations_by_type(WashingMachine)
+    [washing_machine] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=WashingMachine
+    )
     [door] = washing_machine.doors
-    [basket] = simulated_world.get_semantic_annotations_by_type(LaundryBasket)
+    [basket] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=LaundryBasket
+    )
     hinge = door.root.parent_connection
     cracked_open = hinge.position
     hinge.position = hinge.dof.limits.upper.position
     door_box, basket_box = [
-        body.collision.as_bounding_box_collection_in_frame(
-            washing_machine.root
+        body.collision.bounding_box_collection_in_frame(
+            reference_frame=washing_machine.root
         ).bounding_box()
         for body in (door.root, basket.root)
     ]
@@ -324,8 +352,12 @@ def test_the_floor_beside_the_washing_machine_is_searched_spot_by_spot(
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(
         headless=True, basket_search_attempts=3
     )
-    [washing_machine] = simulated_world.get_semantic_annotations_by_type(WashingMachine)
-    [basket] = simulated_world.get_semantic_annotations_by_type(LaundryBasket)
+    [washing_machine] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=WashingMachine
+    )
+    [basket] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=LaundryBasket
+    )
 
     search = demonstration.build_basket_search(basket=basket)
 
@@ -373,14 +405,18 @@ def test_the_hand_passes_the_porthole_level_and_goes_straight_down_and_up_in_the
     comes out the way it went in.
     """
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(headless=True)
-    [robot] = simulated_world.get_semantic_annotations_by_type(HSRB)
+    [robot] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=HSRB
+    )
     [arm] = robot.all_arms
     [washed_t_shirt] = [
         cloth
-        for cloth in simulated_world.get_semantic_annotations_by_type(Cloth)
+        for cloth in simulated_world.get_semantic_annotations_by_type(
+            semantic_annotation_type=Cloth
+        )
         if cloth.root.name.name == laundry_basket_demo.SceneBody.WASHED_T_SHIRT
     ]
-    drum = simulated_world.get_body_by_name(WashingMachineLink.DRUM)
+    drum = simulated_world.get_body_by_name(name=WashingMachineLink.DRUM)
 
     pick = demonstration.build_drum_pick(laundry=washed_t_shirt, arm=arm)
 
@@ -390,12 +426,12 @@ def test_the_hand_passes_the_porthole_level_and_goes_straight_down_and_up_in_the
     assert isinstance(picking_up, PickUpAction)
     assert picking_up.grasp_candidate.graspable is washed_t_shirt
     drum_T_grasp = simulated_world.transform(
-        picking_up.grasp_candidate.grasp_pose, drum
+        spatial_object=picking_up.grasp_candidate.grasp_pose, target_frame=drum
     ).to_np()
     assert drum_T_grasp[:3, 3] == pytest.approx(
         (
             demonstration.drum_T_laundry
-            @ HomogeneousTransformationMatrix.from_xyz_rpy(
+            @ HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                 z=demonstration.drum_grasp_height
             )
         ).to_np()[:3, 3]
@@ -403,14 +439,16 @@ def test_the_hand_passes_the_porthole_level_and_goes_straight_down_and_up_in_the
     assert drum_T_grasp[:3, 0] == pytest.approx([0.0, 0.0, -1.0], abs=1e-9)
     assert abs(drum_T_grasp[1, 1]) == pytest.approx(1.0)
     drum_T_reaching_in, drum_T_going_in, drum_T_coming_out = [
-        simulated_world.transform(moving.goal_pose, drum).to_np()
+        simulated_world.transform(
+            spatial_object=moving.goal_pose, target_frame=drum
+        ).to_np()
         for moving in (reaching_in, going_in, coming_out)
     ]
     drum_T_tool_at_the_grasp = simulated_world.transform(
-        arm.end_effector.tool_frame_goal_for_grasp(
-            picking_up.grasp_candidate.grasp_pose
+        spatial_object=arm.end_effector.tool_frame_goal_for_grasp(
+            grasp_pose=picking_up.grasp_candidate.grasp_pose
         ),
-        drum,
+        target_frame=drum,
     ).to_np()
     for drum_T_hand in (drum_T_reaching_in, drum_T_going_in, drum_T_coming_out):
         assert drum_T_hand[:3, :3] == pytest.approx(
@@ -441,12 +479,18 @@ def test_the_washed_t_shirt_is_dropped_into_the_basket_from_above(
     then opens it.
     """
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(headless=True)
-    [robot] = simulated_world.get_semantic_annotations_by_type(HSRB)
+    [robot] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=HSRB
+    )
     [arm] = robot.all_arms
-    [basket] = simulated_world.get_semantic_annotations_by_type(LaundryBasket)
+    [basket] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=LaundryBasket
+    )
     [washed_t_shirt] = [
         cloth
-        for cloth in simulated_world.get_semantic_annotations_by_type(Cloth)
+        for cloth in simulated_world.get_semantic_annotations_by_type(
+            semantic_annotation_type=Cloth
+        )
         if cloth.root.name.name == laundry_basket_demo.SceneBody.WASHED_T_SHIRT
     ]
 
@@ -482,10 +526,16 @@ def test_the_basket_is_dragged_by_its_nearest_wall_to_the_desk_and_let_go(
     of the desk, where the hand lets go and the arm is parked.
     """
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(headless=True)
-    [robot] = simulated_world.get_semantic_annotations_by_type(HSRB)
+    [robot] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=HSRB
+    )
     [arm] = robot.all_arms
-    [basket] = simulated_world.get_semantic_annotations_by_type(LaundryBasket)
-    [desk] = simulated_world.get_semantic_annotations_by_type(Desk)
+    [basket] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=LaundryBasket
+    )
+    [desk] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=Desk
+    )
 
     drag = demonstration.build_basket_drag(basket=basket, arm=arm)
 
@@ -521,9 +571,13 @@ def test_a_real_run_hangs_the_basket_off_the_hand_while_pumas_drags_it(
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(
         headless=True, executor_type=RealRobotPlanExecutor
     )
-    [robot] = simulated_world.get_semantic_annotations_by_type(HSRB)
+    [robot] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=HSRB
+    )
     [arm] = robot.all_arms
-    [basket] = simulated_world.get_semantic_annotations_by_type(LaundryBasket)
+    [basket] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=LaundryBasket
+    )
 
     drag = demonstration.build_basket_drag(basket=basket, arm=arm)
 
@@ -553,9 +607,13 @@ def test_the_t_shirt_is_held_over_the_desk_beside_the_basket_before_the_hand_ope
     desk and only then opens.
     """
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(headless=True)
-    [robot] = simulated_world.get_semantic_annotations_by_type(HSRB)
+    [robot] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=HSRB
+    )
     [arm] = robot.all_arms
-    [desk] = simulated_world.get_semantic_annotations_by_type(Desk)
+    [desk] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=Desk
+    )
 
     drop = demonstration.build_drop_on_desk(world=simulated_world, arm=arm)
 
@@ -586,8 +644,12 @@ def test_each_lift_lets_go_of_the_laundry_first_and_weighs_it_last(
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(
         headless=True, lifted_weight_limit=2.0
     )
-    [basket] = simulated_world.get_semantic_annotations_by_type(LaundryBasket)
-    [hsrb] = simulated_world.get_semantic_annotations_by_type(HSRB)
+    [basket] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=LaundryBasket
+    )
+    [hsrb] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=HSRB
+    )
     [arm] = hsrb.all_arms
     laundry = basket.laundry
 
@@ -619,8 +681,12 @@ def test_a_single_t_shirt_is_lifted_as_often_as_configured(
     demonstration = laundry_basket_demo.LaundryBasketDemonstration(
         headless=True, pick_up_attempts=4
     )
-    [basket] = simulated_world.get_semantic_annotations_by_type(LaundryBasket)
-    [hsrb] = simulated_world.get_semantic_annotations_by_type(HSRB)
+    [basket] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=LaundryBasket
+    )
+    [hsrb] = simulated_world.get_semantic_annotations_by_type(
+        semantic_annotation_type=HSRB
+    )
     [arm] = hsrb.all_arms
 
     lift = demonstration.build_single_t_shirt_lift(basket=basket, arm=arm)

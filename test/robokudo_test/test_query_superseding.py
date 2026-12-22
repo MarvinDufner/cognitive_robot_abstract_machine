@@ -112,7 +112,7 @@ def query_connection(node: Node) -> Iterator[QueryConnection]:
     assert client.wait_for_server(timeout_sec=connection.timeout_seconds)
     yield connection
     if server.query is not None:
-        QueryHandler.send_answer(Query.Result())
+        QueryHandler.send_answer(result=Query.Result())
         connection.wait_until(condition=lambda: server.query is None)
     executor.shutdown()
     client.destroy()

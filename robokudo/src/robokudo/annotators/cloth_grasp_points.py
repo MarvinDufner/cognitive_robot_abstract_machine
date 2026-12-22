@@ -4,7 +4,10 @@ The two points a pair of grippers takes a crumpled cloth by to lift it and shake
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from robokudo.datastructures.annotator_parameters import AnnotatorParameters
+from robokudo.datastructures.annotator_descriptor import AnnotatorDescriptor
+
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
@@ -44,40 +47,53 @@ class ClothGraspPixels:
 # %% annotator
 
 
-class ClothGraspPointAnnotator(BaseAnnotator):
+# %% ClothGraspPoint parameters
+
+
+@dataclass(kw_only=True)
+class ClothGraspPointParameters(AnnotatorParameters):
+    """
+    Parameters of :class:`ClothGraspPointAnnotator`.
+    """
+
+    examined_height_fraction: float = 1.0
+    """
+    The upper part of the cloth's bounding box, as a fraction of its height,
+    whose outline the grasp points are chosen from.
+
+    """
+
+    inward_fraction: float = 0.1
+    """
+    How far each grasp point is moved from the outline towards the centroid
+    of the examined outline, as a fraction of the distance between them.
+
+    """
+
+
+# %% ClothGraspPoint descriptor
+
+
+@dataclass(kw_only=True)
+class ClothGraspPointDescriptor(AnnotatorDescriptor[ClothGraspPointParameters]):
+    """
+    Configuration of :class:`ClothGraspPointAnnotator`.
+    """
+
+    parameters: ClothGraspPointParameters = field(
+        default_factory=ClothGraspPointParameters.from_defaults
+    )
+    """
+    The settings of the annotator.
+    """
+
+
+@dataclass(kw_only=True, eq=False)
+class ClothGraspPointAnnotator(BaseAnnotator[ClothGraspPointDescriptor]):
     """
     Annotates each cloth hypothesis with the leftmost and rightmost points of the upper
     part of its outline, moved a little into the cloth so that a gripper closes on it.
     """
-
-    class Descriptor(BaseAnnotator.Descriptor):
-        """
-        Descriptor for the ClothGraspPointAnnotator.
-        """
-
-        class Parameters:
-            """
-            Parameters for the ClothGraspPointAnnotator.
-            """
-
-            def __init__(self) -> None:
-                self.examined_height_fraction: float = 1.0
-                """
-                The upper part of the cloth's bounding box, as a fraction of its height,
-                whose outline the grasp points are chosen from.
-                """
-                self.inward_fraction: float = 0.1
-                """
-                How far each grasp point is moved from the outline towards the centroid
-                of the examined outline, as a fraction of the distance between them.
-                """
-
-    def __init__(
-        self,
-        name: str = "ClothGraspPointAnnotator",
-        descriptor: ClothGraspPointAnnotator.Descriptor | None = None,
-    ) -> None:
-        super().__init__(name, descriptor)
 
     def update(self) -> Status:
         """
@@ -86,11 +102,13 @@ class ClothGraspPointAnnotator(BaseAnnotator):
         """
         cas = self.get_cas()
         depth = RegisteredDepthImage.from_cas(cas)
-        visualization_image = cas.get_copy(CASViews.COLOR_IMAGE)
-        for hypothesis in cas.filter_annotations_by_type(ClothHypothesis):
+        visualization_image = cas.get_copy(view_name=CASViews.COLOR_IMAGE)
+        for hypothesis in cas.filter_annotations_by_type(
+            type_to_include=ClothHypothesis
+        ):
             grasp_pixels = self.grasp_pixels(hypothesis.contour)
-            left_grasp_point = depth.world_point(grasp_pixels.left_pixel)
-            right_grasp_point = depth.world_point(grasp_pixels.right_pixel)
+            left_grasp_point = depth.world_point(color_pixel=grasp_pixels.left_pixel)
+            right_grasp_point = depth.world_point(color_pixel=grasp_pixels.right_pixel)
             if left_grasp_point is None or right_grasp_point is None:
                 self.rk_logger.warning(
                     "No depth measured at a grasp point of %s", hypothesis
@@ -112,7 +130,7 @@ class ClothGraspPointAnnotator(BaseAnnotator):
                 (grasp_pixels.right_pixel, (255, 0, 0)),
             ):
                 cv2.circle(visualization_image, (pixel.x, pixel.y), 5, color, -1)
-        self.get_annotator_output_struct().set_image(visualization_image)
+        self.get_annotator_output_struct().set_image(img=visualization_image)
         return Status.SUCCESS
 
     def grasp_pixels(self, contour: npt.NDArray[np.int32]) -> ClothGraspPixels:

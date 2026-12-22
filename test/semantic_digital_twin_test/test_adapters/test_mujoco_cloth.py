@@ -15,7 +15,9 @@ import pytest
 import trimesh
 from typing_extensions import Iterator
 
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix3Dimensional,
+)
 from semantic_digital_twin.adapters.multi_sim import (
     ContactCategories,
     MujocoBuilder,
@@ -68,24 +70,26 @@ def t_shirt_above_table() -> TShirtAboveTable:
     table_thickness = 0.04
     world = World()
     with world.modify_world():
-        root = Body(name=PrefixedName("root"))
-        world.add_body(root)
-        table = Body(name=PrefixedName("table"))
+        root = Body(name=PrefixedName(name="root"))
+        world.add_body(body=root)
+        table = Body(name=PrefixedName(name="table"))
         table.collision = ShapeCollection(
-            [
+            shapes=[
                 Box(
-                    origin=HomogeneousTransformationMatrix(reference_frame=table),
-                    scale=Scale(1.2, 1.2, table_thickness),
+                    origin=HomogeneousTransformationMatrix3Dimensional(
+                        reference_frame=table
+                    ),
+                    scale=Scale(x=1.2, y=1.2, z=table_thickness),
                 )
             ],
             reference_frame=table,
         )
         table.visual = table.collision
         world.add_connection(
-            FixedConnection(
+            connection=FixedConnection(
                 parent=root,
                 child=table,
-                parent_T_connection_expression=HomogeneousTransformationMatrix.from_xyz_rpy(
+                parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                     z=table_top_height - table_thickness / 2, reference_frame=root
                 ),
             )
@@ -94,13 +98,14 @@ def t_shirt_above_table() -> TShirtAboveTable:
     t_shirt = ClothSheet(
         name="t_shirt",
         surface=GarmentFile.T_SHIRT.create_surface(
-            HomogeneousTransformationMatrix.from_xyz_rpy(
+            world_T_garment=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                 x=-0.4, z=table_top_height + 0.1
             )
         ),
         mass=0.255,
     )
-    world.add_simulator_property(t_shirt)
+    with world.modify_world():
+        world.add_simulator_property(simulator_property=t_shirt)
     return TShirtAboveTable(
         world=world, t_shirt=t_shirt, table_top_height=table_top_height
     )
@@ -134,8 +139,8 @@ def world_holding(cloth: ClothSheet) -> World:
     """
     world = World()
     with world.modify_world():
-        world.add_body(Body(name=PrefixedName("root")))
-    world.add_simulator_property(cloth)
+        world.add_body(body=Body(name=PrefixedName(name="root")))
+        world.add_simulator_property(simulator_property=cloth)
     return world
 
 
@@ -157,7 +162,7 @@ def triangle() -> Mesh:
     :return: A single triangle of cloth, small enough to build in an instant.
     """
     return Mesh.from_trimesh(
-        trimesh.Trimesh(
+        mesh=trimesh.Trimesh(
             vertices=[[0.0, 0.0, 1.0], [0.1, 0.0, 1.0], [0.0, 0.1, 1.0]],
             faces=[[0, 1, 2]],
         )
@@ -172,7 +177,7 @@ def test_a_cloth_sheet_starts_where_its_surface_lies(triangle: Mesh) -> None:
     simulation = MujocoSim(world=world_holding(cloth), headless=True, step_size=2e-3)
     simulation.start_stepped_simulation()
     try:
-        simulation.step_simulation(timedelta(milliseconds=2))
+        simulation.step_simulation(duration=timedelta(milliseconds=2))
         positions = simulation.simulator.get_flex_vertex_positions(
             flex_name=cloth.name
         ).result
@@ -219,7 +224,7 @@ def test_a_cloth_sheet_is_drawn_in_its_color(tmp_path: Path, triangle: Mesh) -> 
 
     flex_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_FLEX, cloth.name)
     assert model.flex_rgba[flex_id].tolist() == pytest.approx(
-        list(cloth.color.to_rgba())
+        list(cloth.color.to_red_green_blue_opacity())
     )
 
 
@@ -273,7 +278,7 @@ def test_only_a_world_holding_cloth_lowers_the_mass_every_body_weighs_at_least(
     """
     empty_world = World()
     with empty_world.modify_world():
-        empty_world.add_body(Body(name=PrefixedName("root")))
+        empty_world.add_body(body=Body(name=PrefixedName(name="root")))
     world_with_cloth = world_holding(
         ClothSheet(name="cloth", surface=triangle, mass=0.15)
     )
@@ -298,7 +303,9 @@ def test_a_t_shirt_weighs_exactly_the_mass_it_is_given(tmp_path: Path) -> None:
     """
     t_shirt = ClothSheet(
         name="t_shirt",
-        surface=GarmentFile.T_SHIRT.create_surface(HomogeneousTransformationMatrix()),
+        surface=GarmentFile.T_SHIRT.create_surface(
+            world_T_garment=HomogeneousTransformationMatrix3Dimensional()
+        ),
         mass=0.255,
     )
 
@@ -341,10 +348,11 @@ def test_the_cloth_sheet_of_an_annotation_is_built(
     """
     world = World()
     with world.modify_world():
-        world.add_body(Body(name=PrefixedName("root")))
+        world.add_body(body=Body(name=PrefixedName(name="root")))
     t_shirt = TShirt.get_annotation_specification(
-        "t_shirt", TShirt.get_default_root_kinematic_structure_entity_specification()
-    ).spawn(world)
+        name="t_shirt",
+        root_specification=TShirt.get_default_root_kinematic_structure_entity_specification(),
+    ).spawn(world=world)
     with world.modify_world():
         t_shirt.add_cloth_sheet(surface=triangle, mass=0.15)
     scene = tmp_path / "scene.xml"
@@ -420,7 +428,7 @@ def test_a_t_shirt_dropped_onto_a_table_lands_on_it_and_keeps_its_extent(
     """
     t_shirt = t_shirt_above_table.t_shirt
 
-    simulation.step_simulation(timedelta(seconds=1))
+    simulation.step_simulation(duration=timedelta(seconds=1))
     positions = simulation.simulator.get_flex_vertex_positions(
         flex_name=t_shirt.name
     ).result
@@ -450,7 +458,7 @@ def test_a_t_shirt_dropped_onto_a_table_stays_out_of_its_surface(
     tolerated_landing_depth = t_shirt.fabric.thickness / 2
 
     for _ in range(30):
-        simulation.step_simulation(timedelta(milliseconds=100))
+        simulation.step_simulation(duration=timedelta(milliseconds=100))
         positions = simulation.simulator.get_flex_vertex_positions(
             flex_name=t_shirt.name
         ).result

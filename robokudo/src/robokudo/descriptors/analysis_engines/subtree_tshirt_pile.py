@@ -53,14 +53,14 @@ class Subtree(SubtreeInterface):
         :return: The sequence that starts the stream, detects the baskets and their
             laundry, and finds, steadies and publishes the grasp in the current frame.
         """
-        detection_descriptor = OpenVocabularyObjectDetectionAnnotator.Descriptor()
+        detection_descriptor = OpenVocabularyObjectDetectionAnnotator.descriptor_type()
         detection_descriptor.parameters.classes = [
             *LaundryBasketClassName,
             *LaundryClassName,
         ]
         detection_descriptor.parameters.precision_mode = True
 
-        grasp_descriptor = LaundryGraspPoseAnnotator.Descriptor()
+        grasp_descriptor = LaundryGraspPoseAnnotator.descriptor_type()
         grasp_descriptor.parameters.gripper_maximum_opening = (
             self.gripper_maximum_opening
         )

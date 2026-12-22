@@ -26,7 +26,10 @@ class Subtree(SubtreeInterface):
         return "cloth_fold_detection"
 
     def implementation(self) -> Sequence:
-        yolo_descriptor = YoloAnnotator.Descriptor()
+        """
+        :return: The sequence that colors the cloth by height and detects its folds.
+        """
+        yolo_descriptor = YoloAnnotator.descriptor_type()
         yolo_descriptor.parameters.ros_package_name = "robokudo_suturo"
         yolo_descriptor.parameters.weights_path = "weights/cloth_fold.pt"
         yolo_descriptor.parameters.class_names_path = (

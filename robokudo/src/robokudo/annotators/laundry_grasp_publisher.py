@@ -5,6 +5,10 @@ perception keeps tracking it.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from robokudo.datastructures.annotator_parameters import AnnotatorParameters
+from robokudo.datastructures.annotator_descriptor import AnnotatorDescriptor
+
 # %% Imports
 from enum import StrEnum
 
@@ -45,48 +49,54 @@ class MatrixAxis(StrEnum):
 # %% annotator
 
 
-class LaundryGraspPublisher(BaseAnnotator):
+# %% LaundryGraspPublisher parameters
+
+
+@dataclass(kw_only=True)
+class LaundryGraspPublisherParameters(AnnotatorParameters):
+    """
+    Parameters of :class:`LaundryGraspPublisher`.
+    """
+
+    topic_name: str = "/basket_tshirt_grasp_pose"
+    """
+    The topic the grasp matrix is published on.
+
+    """
+
+
+# %% LaundryGraspPublisher descriptor
+
+
+@dataclass(kw_only=True)
+class LaundryGraspPublisherDescriptor(
+    AnnotatorDescriptor[LaundryGraspPublisherParameters]
+):
+    """
+    Configuration of :class:`LaundryGraspPublisher`.
+    """
+
+    parameters: LaundryGraspPublisherParameters = field(
+        default_factory=LaundryGraspPublisherParameters.from_defaults
+    )
+    """
+    The settings of the annotator.
+    """
+
+
+@dataclass(kw_only=True, eq=False)
+class LaundryGraspPublisher(BaseAnnotator[LaundryGraspPublisherDescriptor]):
     """
     Publishes the laundry grasp held steady across the stream's frames as its 4x4
     homogeneous transformation matrix in the world frame, row by row, and offers it as
     the result of the active query.
     """
 
-    class Descriptor(BaseAnnotator.Descriptor):
-        """
-        Configuration of the publisher.
-        """
+    publisher: Publisher | None = field(default=None, init=False, repr=False)
+    """
+    The ROS publisher of the grasp matrix, created when the annotator is set up.
 
-        class Parameters:
-            """
-            Parameters of the publisher.
-            """
-
-            def __init__(self) -> None:
-                """
-                Set the default parameters of the publisher.
-                """
-                self.topic_name: str = "/basket_tshirt_grasp_pose"
-                """
-                The topic the grasp matrix is published on.
-                """
-
-        parameters = Parameters()
-
-    def __init__(
-        self,
-        name: str = "LaundryGraspPublisher",
-        descriptor: LaundryGraspPublisher.Descriptor | None = None,
-    ) -> None:
-        """
-        :param name: The name of the node in the tree.
-        :param descriptor: The configuration of the publisher.
-        """
-        super().__init__(name, descriptor)
-        self.publisher: Publisher | None = None
-        """
-        The ROS publisher of the grasp matrix, created when the annotator is set up.
-        """
+    """
 
     def setup(self, **kwargs: Any) -> bool:
         """
@@ -106,7 +116,8 @@ class LaundryGraspPublisher(BaseAnnotator):
         Publish the steady grasp and offer it as the query's result, if one is held.
         """
         steady_grasps = CAS.filter_by_type(
-            SteadyLaundryGraspAnnotation, self.get_cas().annotations
+            type_to_include=SteadyLaundryGraspAnnotation,
+            input_list=self.get_cas().annotations,
         )
         if len(steady_grasps) == 0:
             self.feedback_message = "No steady grasp to publish"
@@ -133,7 +144,9 @@ class LaundryGraspPublisher(BaseAnnotator):
             result=Query.Result(
                 res=[
                     ObjectDesignator(
-                        pose=[SemDTToRos2Converter.convert(steady_grasp.grasp_pose)]
+                        pose=[
+                            SemDTToRos2Converter.convert(data=steady_grasp.grasp_pose)
+                        ]
                     )
                 ]
             )

@@ -12,7 +12,7 @@ import numpy.typing as npt
 from robokudo.types.core import Annotation
 from robokudo.types.cv import Point2D, Rect
 from robokudo.types.scene import ObjectHypothesis
-from krrood_spatial_math.spatial_types import Point3
+from krrood_spatial_math.spatial_types import Point3Dimensional
 
 # %% the cloth
 
@@ -47,12 +47,12 @@ class ClothGraspPoints:
     out, as perception last found them.
     """
 
-    left_grasp_point: Point3
+    left_grasp_point: Point3Dimensional
     """
     The grasp point on the left of the cloth, as the camera sees it.
     """
 
-    right_grasp_point: Point3
+    right_grasp_point: Point3Dimensional
     """
     The grasp point on the right of the cloth, as the camera sees it.
     """
@@ -65,12 +65,12 @@ class ClothFold:
     unfold it, as perception last found them.
     """
 
-    fold_point: Point3
+    fold_point: Point3Dimensional
     """
     The middle of the folded-over part of the cloth, where a gripper takes it.
     """
 
-    unfold_target: Point3
+    unfold_target: Point3Dimensional
     """
     Where the gripper lays the folded-over part down so that the cloth lies flat.
     """

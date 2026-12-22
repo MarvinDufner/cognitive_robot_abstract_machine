@@ -4,6 +4,8 @@ Coloring of a cloth by its height, as the fold detection model expects to see it
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import cv2
 import numpy as np
 import numpy.typing as npt
@@ -18,6 +20,7 @@ from robokudo.types.cloth import ClothHypothesis
 # %% annotator
 
 
+@dataclass(kw_only=True, eq=False)
 class ClothHeightColoringAnnotator(BaseAnnotator):
     """
     Measures the height of each cloth hypothesis at each of its pixels and stores the
@@ -32,27 +35,22 @@ class ClothHeightColoringAnnotator(BaseAnnotator):
         """
         return 255
 
-    def __init__(
-        self,
-        name: str = "ClothHeightColoringAnnotator",
-        descriptor: BaseAnnotator.Descriptor | None = None,
-    ) -> None:
-        super().__init__(name, descriptor)
-
     def update(self) -> Status:
         """
         Measure the heights of each cloth and store the height colored image.
         """
         cas = self.get_cas()
         depth = RegisteredDepthImage.from_cas(cas)
-        height_colored_image = cas.get_copy(CASViews.COLOR_IMAGE)
-        for hypothesis in cas.filter_annotations_by_type(ClothHypothesis):
+        height_colored_image = cas.get_copy(view_name=CASViews.COLOR_IMAGE)
+        for hypothesis in cas.filter_annotations_by_type(
+            type_to_include=ClothHypothesis
+        ):
             hypothesis.heights = self.height_image(
                 hypothesis.contour, height_colored_image.shape[:2], depth
             )
             self.color_by_height(height_colored_image, hypothesis.heights)
-        cas.set(CASViews.HEIGHT_COLORED_IMAGE, height_colored_image)
-        self.get_annotator_output_struct().set_image(height_colored_image)
+        cas.set(view_name=CASViews.HEIGHT_COLORED_IMAGE, value=height_colored_image)
+        self.get_annotator_output_struct().set_image(img=height_colored_image)
         return Status.SUCCESS
 
     def height_image(

@@ -45,8 +45,10 @@ from coraplex.robot_plans.actions.core.pick_up import (
     PickUpAction,
     ReachAction,
 )
+from coraplex.robot_plans.actions.core.speech import TalkAction
 from coraplex.robot_plans.actions.core.robot_body import (
     MoveFingersToWidthAction,
+    MoveTorsoAction,
     ParkArmsAction,
     SetGripperAction,
 )
@@ -54,10 +56,13 @@ from coraplex.robot_plans.mixins import ReattachesBranches
 from cramph.composites import Sequence, StatementNode
 from cramph.data_types import ObservationStateValue
 from cramph.node import StatechartNode, SucceedsOnObservingTrue
-from krrood.patterns.called_positionally import called_positionally
 from giskardpy.motion_statechart.tasks.drive_tasks import HolonomicBaseGoal
+from giskardpy.motion_statechart.monitors.grasp_monitors import StillGrasping
 from giskardpy.motion_statechart.monitors.overwrite_state_monitors import SetOdometry
-from giskardpy.motion_statechart.tasks.gripper import MoveFingers
+from giskardpy.motion_statechart.tasks.gripper import (
+    MoveFingers,
+    MovesGripperToConfiguration,
+)
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianTask
 from krrood.entity_query_language.core.variable import (
     ExpressionDomain,
@@ -72,6 +77,7 @@ from semantic_digital_twin.reasoning.predicates import InsideOf
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 from semantic_digital_twin.robots.robot_part_mixins import HasTwoFingers
+from semantic_digital_twin.robots.speech_engine import HasSpeechEngine
 from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.world_description.connections import Connection6DoF
 from semantic_digital_twin.semantic_annotations.mixins import (
@@ -82,8 +88,10 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cloth,
     Drawer,
 )
-from krrood_spatial_math.spatial_types import Pose, Pose2D
+from krrood_spatial_math.spatial_types import Pose3Dimensional
+from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
 from coraplex.plans.context_extensions import RobotAccess
+from coraplex.ticked_node import CoraplexTickedNode
 from cramph.context import StatechartContext
 
 if TYPE_CHECKING:
@@ -95,7 +103,7 @@ if TYPE_CHECKING:
 # %% perceiving before a grasp
 
 
-@dataclass
+@dataclass(kw_only=True)
 class DetectBeforeGrasp(SequentialInsertion[ReachAction]):
     """
     Looks at the object and detects it before a reach makes its final approach, so that
@@ -106,10 +114,10 @@ class DetectBeforeGrasp(SequentialInsertion[ReachAction]):
     def position(self) -> InsertionPosition:
         return InsertionPosition.BEFORE
 
-    def is_applicable(self, plan_node: ReachAction) -> bool:
+    def is_applicable(self, *, plan_node: ReachAction) -> bool:
         return True
 
-    def final_approach(self, plan_node: ReachAction) -> StatechartNode:
+    def final_approach(self, *, plan_node: ReachAction) -> StatechartNode:
         """
         :param plan_node: The reach
         :raises ReachHasNoFinalApproach: If no step of the reach moves its tool center
@@ -124,12 +132,12 @@ class DetectBeforeGrasp(SequentialInsertion[ReachAction]):
             if isinstance(node.parent_node, Sequence)
         ]
         for step in reversed(steps):
-            if self._moves_the_tool_center_point(step, plan_node.arm):
+            if self._moves_the_tool_center_point(step=step, arm=plan_node.arm):
                 return step
-        raise ReachHasNoFinalApproach(plan_node)
+        raise ReachHasNoFinalApproach(plan_node=plan_node)
 
     @staticmethod
-    def _moves_the_tool_center_point(step: StatechartNode, arm: Arm) -> bool:
+    def _moves_the_tool_center_point(*, step: StatechartNode, arm: Arm) -> bool:
         """
         :return: Whether a Cartesian task in `step` moves the tool center point of
             `arm`.
@@ -140,10 +148,10 @@ class DetectBeforeGrasp(SequentialInsertion[ReachAction]):
             for node in [step, *step.descendants]
         )
 
-    def anchor(self, plan_node: ReachAction) -> StatechartNode:
-        return self.final_approach(plan_node)
+    def anchor(self, *, plan_node: ReachAction) -> StatechartNode:
+        return self.final_approach(plan_node=plan_node)
 
-    def nodes_to_insert(self, plan_node: ReachAction) -> list[StatechartNode]:
+    def nodes_to_insert(self, *, plan_node: ReachAction) -> list[StatechartNode]:
         approached_pose = plan_node.grasp_pose_sequence(
             reference_T_grasp=plan_node.grasp_candidate.grasp_pose,
             end_effector=plan_node.arm.end_effector,
@@ -162,7 +170,7 @@ class DetectBeforeGrasp(SequentialInsertion[ReachAction]):
 # %% opening what the object lies in
 
 
-@dataclass
+@dataclass(kw_only=True)
 class DrawerOpening(
     SequentialInsertion[MatchedType],
     Generic[MatchedType],
@@ -188,7 +196,7 @@ class DrawerOpening(
         return InsertionPosition.BEFORE
 
     def _closed_drawers_containing(
-        self, annotation: HasRootBody, world: World
+        self, *, annotation: HasRootBody, world: World
     ) -> list[Drawer]:
         """
         :param annotation: The object to locate
@@ -198,14 +206,16 @@ class DrawerOpening(
         object_body = annotation.root
         return [
             drawer
-            for drawer in world.get_semantic_annotations_by_type(Drawer)
+            for drawer in world.get_semantic_annotations_by_type(
+                semantic_annotation_type=Drawer
+            )
             if InsideOf(body=object_body, other=drawer.root).compute_containment_ratio()
             > self.minimum_containment_ratio
             and drawer.opening_ratio < self.minimum_opening_ratio
         ]
 
     def opening_nodes(
-        self, drawer: Drawer, arm: Arm, context: StatechartContext
+        self, *, drawer: Drawer, arm: Arm, context: StatechartContext
     ) -> list[StatechartNode]:
         """
         :param drawer: The drawer to open
@@ -215,15 +225,15 @@ class DrawerOpening(
         :return: The opening, from a standing pose tried together with it.
         """
         open_the_drawer = MoveAndOpenAction.from_handle_by_closest_grasps(
-            drawer.handle, arm, context
+            handle=drawer.handle, arm=arm, context=context
         )
         return [StatementNode(statement=open_the_drawer)]
 
-    def anchor(self, plan_node: StatechartNode) -> StatechartNode:
+    def anchor(self, *, plan_node: StatechartNode) -> StatechartNode:
         return plan_node
 
 
-@dataclass
+@dataclass(kw_only=True)
 class OpenDrawerBeforePickUp(DrawerOpening[PickUpAction]):
     """
     Opens the drawers an object lies in before the robot picks it up, so that it reaches
@@ -234,26 +244,32 @@ class OpenDrawerBeforePickUp(DrawerOpening[PickUpAction]):
     to a pose the object itself can be reached from.
     """
 
-    def is_applicable(self, plan_node: PickUpAction) -> bool:
+    def is_applicable(self, *, plan_node: PickUpAction) -> bool:
         return bool(
             self._closed_drawers_containing(
-                plan_node.grasp_candidate.graspable, plan_node.world
+                annotation=plan_node.grasp_candidate.graspable, world=plan_node.world
             )
         )
 
-    def nodes_to_insert(self, plan_node: PickUpAction) -> list[StatechartNode]:
+    def nodes_to_insert(self, *, plan_node: PickUpAction) -> list[StatechartNode]:
         graspable = plan_node.grasp_candidate.graspable
         nodes = []
-        for drawer in self._closed_drawers_containing(graspable, plan_node.world):
-            nodes.extend(self.opening_nodes(drawer, plan_node.arm, plan_node.context))
+        for drawer in self._closed_drawers_containing(
+            annotation=graspable, world=plan_node.world
+        ):
+            nodes.extend(
+                self.opening_nodes(
+                    drawer=drawer, arm=plan_node.arm, context=plan_node.context
+                )
+            )
         drive_to_the_object = a(NavigateAction)(
             planar_goal_pose=variable(
-                Pose2D,
+                Pose2Dimensional,
                 # A location samples its poses only once the drive is grounded, by
                 # which time the drawers this rewrite opens stand open.
                 domain=ReachabilityLocation(
-                    Pose(reference_frame=graspable.root),
-                    plan_node.arm,
+                    target_pose=Pose3Dimensional(reference_frame=graspable.root),
+                    arm=plan_node.arm,
                     context=plan_node.context,
                 ),
             ),
@@ -267,7 +283,7 @@ class OpenDrawerBeforePickUp(DrawerOpening[PickUpAction]):
         return nodes
 
 
-@dataclass
+@dataclass(kw_only=True)
 class PickUpTarget:
     """
     The object a pick-up takes hold of, and the arm it takes hold with.
@@ -284,7 +300,7 @@ class PickUpTarget:
     """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class OpenDrawerBeforeMoveAndPickUp(DrawerOpening[MoveAndPickUpAction]):
     """
     Opens the drawers an object lies in before the robot moves to it and picks it up.
@@ -296,26 +312,37 @@ class OpenDrawerBeforeMoveAndPickUp(DrawerOpening[MoveAndPickUpAction]):
     Otherwise each candidate gets its own opening, inside the sequence it is tried in.
     """
 
-    def matches_node(self, plan_node: StatechartNode) -> bool:
+    def matches_node(self, *, plan_node: StatechartNode) -> bool:
+        """
+        Extends :meth:`~coraplex.plans.plan_transformation.PlanTransformation.matches_node`
+        to a statement that is still to be grounded into a
+        :class:`MoveAndPickUpAction`.
+        """
         if isinstance(plan_node, StatementNode):
             return issubclass(plan_node.statement._type_, MoveAndPickUpAction)
-        return super().matches_node(plan_node)
+        return super().matches_node(plan_node=plan_node)
 
-    def is_applicable(self, plan_node: MoveAndPickUpAction | StatementNode) -> bool:
-        target = self._pick_up_target(plan_node)
+    def is_applicable(self, *, plan_node: MoveAndPickUpAction | StatementNode) -> bool:
+        target = self._pick_up_target(plan_node=plan_node)
         return target is not None and bool(
-            self._closed_drawers_containing(target.graspable, plan_node.context.world)
+            self._closed_drawers_containing(
+                annotation=target.graspable, world=plan_node.context.world
+            )
         )
 
     def nodes_to_insert(
-        self, plan_node: MoveAndPickUpAction | StatementNode
+        self, *, plan_node: MoveAndPickUpAction | StatementNode
     ) -> list[StatechartNode]:
-        target = self._pick_up_target(plan_node)
+        target = self._pick_up_target(plan_node=plan_node)
         nodes = []
         for drawer in self._closed_drawers_containing(
-            target.graspable, plan_node.context.world
+            annotation=target.graspable, world=plan_node.context.world
         ):
-            nodes.extend(self.opening_nodes(drawer, target.arm, plan_node.context))
+            nodes.extend(
+                self.opening_nodes(
+                    drawer=drawer, arm=target.arm, context=plan_node.context
+                )
+            )
         if isinstance(plan_node, StatementNode):
             # The candidates are grounded after the opening, which leaves the arms at
             # the handle, where they would stand in collision at every standing pose.
@@ -326,7 +353,7 @@ class OpenDrawerBeforeMoveAndPickUp(DrawerOpening[MoveAndPickUpAction]):
         return nodes
 
     def _pick_up_target(
-        self, plan_node: MoveAndPickUpAction | StatementNode
+        self, *, plan_node: MoveAndPickUpAction | StatementNode
     ) -> PickUpTarget | None:
         """
         :param plan_node: A node this matches.
@@ -334,7 +361,9 @@ class OpenDrawerBeforeMoveAndPickUp(DrawerOpening[MoveAndPickUpAction]):
             it is still to be grounded and its candidates differ in either.
         """
         if isinstance(plan_node, StatementNode):
-            return self._pick_up_target_shared_by_candidates_of(plan_node.statement)
+            return self._pick_up_target_shared_by_candidates_of(
+                move_and_pick_up=plan_node.statement
+            )
         pick_up = plan_node.pick_up
         return PickUpTarget(
             graspable=pick_up.grasp_candidate.graspable, arm=pick_up.arm
@@ -342,6 +371,7 @@ class OpenDrawerBeforeMoveAndPickUp(DrawerOpening[MoveAndPickUpAction]):
 
     @staticmethod
     def _pick_up_target_shared_by_candidates_of(
+        *,
         move_and_pick_up: Match[MoveAndPickUpAction],
     ) -> PickUpTarget | None:
         """
@@ -379,7 +409,7 @@ class OpenDrawerBeforeMoveAndPickUp(DrawerOpening[MoveAndPickUpAction]):
 # %% parking around a pick-and-place
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ParkArmsAroundPickAndPlaceSteps(PlanTransformation[PickAndPlaceAction]):
     """
     Parks the robot's arms before the pick-up of a pick-and-place, between it and the
@@ -387,10 +417,10 @@ class ParkArmsAroundPickAndPlaceSteps(PlanTransformation[PickAndPlaceAction]):
     one before it left them.
     """
 
-    def is_applicable(self, plan_node: PickAndPlaceAction) -> bool:
+    def is_applicable(self, *, plan_node: PickAndPlaceAction) -> bool:
         return True
 
-    def apply(self, plan_node: PickAndPlaceAction) -> None:
+    def apply(self, *, plan_node: PickAndPlaceAction) -> None:
         for step in list(plan_node.nodes):
             plan_node.insert_before(
                 reference=step, node=ParkArmsAction(arms=plan_node.robot.all_arms)
@@ -411,21 +441,70 @@ class GetReadyToDriveToPickUp(PlanTransformation[MoveAndPickUpAction]):
     picks the object up.
     """
 
-    @called_positionally
-    def is_applicable(self, plan_node: MoveAndPickUpAction) -> bool:
+    def is_applicable(self, *, plan_node: MoveAndPickUpAction) -> bool:
         return True
 
-    @called_positionally
-    def apply(self, plan_node: MoveAndPickUpAction) -> None:
+    def apply(self, *, plan_node: MoveAndPickUpAction) -> None:
         plan_node.insert_before(
             reference=plan_node.navigate, node=GetReadyToDriveAction()
+        )
+
+
+# %% lifting the hand above the surface before picking something up
+
+
+@dataclass(kw_only=True)
+class LiftHandAboveSupportBeforePickUp(PlanTransformation[MoveAndPickUpAction]):
+    """
+    Lets a move-and-pick-up raise the torso once the robot stands and faces the object,
+    to the lowest state that holds the hand above the bottom of the object, so that the
+    reach does not start below the edge of the surface the object stands on.
+    """
+
+    hand_clearance: float = 0.05
+    """
+    How far the lowest point of the hand is to be above the bottom of the object, in
+    meters.
+    """
+
+    def is_applicable(self, *, plan_node: MoveAndPickUpAction) -> bool:
+        return True
+
+    def apply(self, *, plan_node: MoveAndPickUpAction) -> None:
+        pick_up = plan_node.pick_up
+        end_effector = pick_up.arm.end_effector
+        world_root = end_effector._world.root
+        hand_bottom = (
+            end_effector.bounding_box_collection_in_frame(reference_frame=world_root)
+            .bounding_box()
+            .min_z
+        )
+        object_bottom = (
+            pick_up.grasp_candidate.graspable.root.collision.bounding_box_collection_in_frame(
+                reference_frame=world_root
+            )
+            .bounding_box()
+            .min_z
+        )
+        tool_frame_above_hand_bottom = (
+            float(end_effector.tool_frame.global_pose.z) - hand_bottom
+        )
+        plan_node.insert_before(
+            reference=pick_up,
+            node=MoveTorsoAction.from_body_height(
+                robot=plan_node.robot,
+                body=end_effector.tool_frame,
+                height=object_bottom
+                + self.hand_clearance
+                + tool_frame_above_hand_bottom,
+            ),
         )
 
 
 # %% parking before anything else
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ParkArmsBeforeFirstAction(SequentialInsertion[Action]):
     """
     Parks the robot's arms in front of the first action of a plan.
@@ -440,12 +519,12 @@ class ParkArmsBeforeFirstAction(SequentialInsertion[Action]):
     def position(self) -> InsertionPosition:
         return InsertionPosition.BEFORE
 
-    def is_applicable(self, plan_node: Action) -> bool:
-        return self._first_action_of_the_plan_of(plan_node) is plan_node and (
+    def is_applicable(self, *, plan_node: Action) -> bool:
+        return self._first_action_of_the_plan_of(node=plan_node) is plan_node and (
             not isinstance(plan_node, ParkArmsAction)
         )
 
-    def anchor(self, plan_node: Action) -> StatechartNode:
+    def anchor(self, *, plan_node: Action) -> StatechartNode:
         """
         :return: The node that holds `plan_node` as a step of the nearest
             :class:`~cramph.composites.Sequence` above it, or the plan itself when no
@@ -459,11 +538,11 @@ class ParkArmsBeforeFirstAction(SequentialInsertion[Action]):
             return step
         return plan_node.path[-1] if plan_node.path else plan_node
 
-    def nodes_to_insert(self, plan_node: Action) -> list[StatechartNode]:
+    def nodes_to_insert(self, *, plan_node: Action) -> list[StatechartNode]:
         return [ParkArmsAction(arms=plan_node.robot.all_arms)]
 
     @staticmethod
-    def _first_action_of_the_plan_of(node: StatechartNode) -> Action | None:
+    def _first_action_of_the_plan_of(*, node: StatechartNode) -> Action | None:
         """
         :param node: A node of a plan.
         :return: The action of that plan that runs first.
@@ -482,7 +561,7 @@ class ParkArmsBeforeFirstAction(SequentialInsertion[Action]):
 # %% holding an object at its own width
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CloseFingersToObjectWidth(PlanTransformation[GraspingAction]):
     """
     Closes a grasp onto the width of the object it takes hold of instead of shutting the
@@ -498,24 +577,35 @@ class CloseFingersToObjectWidth(PlanTransformation[GraspingAction]):
     into it rather than merely touching it.
     """
 
-    def is_applicable(self, plan_node: GraspingAction) -> bool:
+    def is_applicable(self, *, plan_node: GraspingAction) -> bool:
         gripper = plan_node.arm.end_effector
         return (
             isinstance(gripper, HasTwoFingers)
             and gripper.fingers_are_modelled_like_the_real_ones
             and issubclass(plan_node.gripper_goal_type, MoveFingers)
-            and plan_node.grasp_candidate.graspable.root.has_collision()
+            and self.holds_across_object_width(plan_node=plan_node)
+        )
+
+    @staticmethod
+    def holds_across_object_width(*, plan_node: GraspingAction) -> bool:
+        """
+        :param plan_node: The grasp.
+        :return: Whether the fingers hold the object across its width, which they do
+            not on cloth, which they pinch by a fold, nor on a case, held by one wall.
+        """
+        return (
+            plan_node.grasp_candidate.graspable.root.has_collision()
             and not isinstance(
                 plan_node.grasp_candidate.graspable, (Cloth, HasCaseAsRootBody)
             )
         )
 
-    def apply(self, plan_node: GraspingAction) -> None:
-        closing_step = self.closing_step(plan_node)
+    def apply(self, *, plan_node: GraspingAction) -> None:
+        closing_step = self.closing_step(plan_node=plan_node)
         plan_node.statechart.replace(
             node=closing_step,
             replacement=plan_node.closing_step(
-                MoveFingersToWidthAction(
+                closing_goal=MoveFingersToWidthAction(
                     two_finger_gripper=plan_node.arm.end_effector,
                     width=plan_node.grasp_candidate.width_along_closing_axis,
                     squeeze=self.squeeze,
@@ -524,37 +614,88 @@ class CloseFingersToObjectWidth(PlanTransformation[GraspingAction]):
         )
 
     @staticmethod
-    def closing_step(plan_node: GraspingAction) -> StatechartNode:
+    def closing_step(*, plan_node: GraspingAction) -> StatechartNode:
         """
         :param plan_node: The grasp.
-        :raises GraspHasNoClosingGoal: If no goal moving the fingers lies below the
-            grasp, which it has none of before it is expanded.
-        :return: The last step of the grasp that moves its fingers, which shuts them.
+        :raises GraspHasNoClosingGoal: If no goal bringing the gripper into a
+            configuration lies below the grasp, which it has none of before it is
+            expanded.
+        :return: The last step of the grasp that brings its gripper into a
+            configuration, which shuts it.
         """
         for step in reversed(plan_node.nodes):
-            if any(isinstance(node, MoveFingers) for node in [step, *step.descendants]):
+            if any(
+                isinstance(node, MovesGripperToConfiguration)
+                for node in [step, *step.descendants]
+            ):
                 return step
-        raise GraspHasNoClosingGoal(plan_node)
+        raise GraspHasNoClosingGoal(plan_node=plan_node)
+
+
+# %% watching that a grasp holds its object
+
+
+@dataclass(kw_only=True)
+class WatchThatTheGraspHoldsItsObject(PlanTransformation[GraspingAction]):
+    """
+    Cancels the plan once a grasp of a two-finger gripper does not hold its object,
+    watched by :meth:`StillGrasping.from_closing_step` and its
+    :meth:`~StillGrasping.holding` monitor.
+
+    The monitors run at the top level of the statechart, next to the plan rather than
+    inside the grasp, so they keep watching after the grasp ended, while the object is
+    lifted and carried, until the gripper opens.
+
+    It belongs only where a grasped object stops the fingers, so that fingers closing
+    past it mean they do not hold it, and not where the fingers follow their commands
+    through objects, as in a kinematic simulation.
+
+    .. note::
+        Only a grasp that holds its object across a width to measure is watched, see
+        :meth:`CloseFingersToObjectWidth.holds_across_object_width`, and only where its
+        fingers close past it with nothing between them.
+    """
+
+    def is_applicable(self, *, plan_node: GraspingAction) -> bool:
+        return isinstance(
+            plan_node.arm.end_effector, HasTwoFingers
+        ) and CloseFingersToObjectWidth.holds_across_object_width(plan_node=plan_node)
+
+    def apply(self, *, plan_node: GraspingAction) -> None:
+        still_grasping = StillGrasping.from_closing_step(
+            two_finger_gripper=plan_node.arm.end_effector,
+            object_width=plan_node.grasp_candidate.width_along_closing_axis,
+            closing_step=CloseFingersToObjectWidth.closing_step(plan_node=plan_node),
+        )
+        if not still_grasping.tells_holding_from_missing:
+            return
+        plan_node.statechart.add_nodes(
+            nodes=[
+                still_grasping,
+                still_grasping.holding(),
+                still_grasping.cancel_motion(),
+            ]
+        )
 
 
 # %% putting the base at a pose where nothing has to drive it there
 
 
-@dataclass
+@dataclass(kw_only=True)
 class WriteTheOdometryInsteadOfDriving(ConfigurationTransformation[DrivesBase]):
     """
     Puts the base at the poses it drives to by writing the odometry, however it would be
     driven there.
     """
 
-    def is_applicable(self, plan_node: DrivesBase) -> bool:
+    def is_applicable(self, *, plan_node: DrivesBase) -> bool:
         return True
 
-    def apply(self, plan_node: DrivesBase) -> None:
+    def apply(self, *, plan_node: DrivesBase) -> None:
         plan_node.base_goal_type = SetOdometry
 
 
-@dataclass
+@dataclass(kw_only=True)
 class WriteTheOdometryInsteadOfCommandingAPose(WriteTheOdometryInsteadOfDriving):
     """
     Puts the base at the poses it drives to by writing the odometry where the controller
@@ -562,31 +703,52 @@ class WriteTheOdometryInsteadOfCommandingAPose(WriteTheOdometryInsteadOfDriving)
     drive to follow.
     """
 
-    def is_applicable(self, plan_node: DrivesBase) -> bool:
+    def is_applicable(self, *, plan_node: DrivesBase) -> bool:
+        """
+        Unlike :meth:`WriteTheOdometryInsteadOfDriving.is_applicable`, applies only
+        where the base would be sent to its pose by a :class:`HolonomicBaseGoal`.
+        """
         return issubclass(plan_node.base_goal_type, HolonomicBaseGoal)
 
 
 # %% detecting with the real robot's perception
 
 
-@dataclass
+@dataclass(kw_only=True)
 class DetectWithRoboKudo(ConfigurationTransformation[Perceives]):
     """
     Answers a perception with RoboKudo instead of the world model, where the world model
     does not know what is in front of the robot.
     """
 
-    def is_applicable(self, plan_node: Perceives) -> bool:
+    def is_applicable(self, *, plan_node: Perceives) -> bool:
         return True
 
-    def apply(self, plan_node: Perceives) -> None:
+    def apply(self, *, plan_node: Perceives) -> None:
         plan_node.perception_source = PerceptionSource.ROBOKUDO
+
+
+# %% talking through the real robot's speech engine
+
+
+@dataclass(kw_only=True)
+class TalkThroughTheSpeechEngine(ConfigurationTransformation[TalkAction]):
+    """
+    Has a real robot that has a speech engine say its sentences out loud instead of
+    writing them to the log.
+    """
+
+    def is_applicable(self, *, plan_node: TalkAction) -> bool:
+        return isinstance(plan_node.robot, HasSpeechEngine)
+
+    def apply(self, *, plan_node: TalkAction) -> None:
+        plan_node.speech_engine = plan_node.robot.speech_engine
 
 
 # %% letting contact carry a body
 
 
-@dataclass
+@dataclass(kw_only=True)
 class LetContactCarryTheBodies(ConfigurationTransformation[ReattachesBranches]):
     """
     Leaves the world model alone where an action would move a body under a new parent,
@@ -594,10 +756,10 @@ class LetContactCarryTheBodies(ConfigurationTransformation[ReattachesBranches]):
     a picked object under the gripper would hold it whether or not the grasp did.
     """
 
-    def is_applicable(self, plan_node: ReattachesBranches) -> bool:
+    def is_applicable(self, *, plan_node: ReattachesBranches) -> bool:
         return True
 
-    def apply(self, plan_node: ReattachesBranches) -> None:
+    def apply(self, *, plan_node: ReattachesBranches) -> None:
         plan_node.reattaches_in_world_model = False
 
 
@@ -605,7 +767,7 @@ class LetContactCarryTheBodies(ConfigurationTransformation[ReattachesBranches]):
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class SimulationWeld(SucceedsOnObservingTrue, StatechartNode):
+class SimulationWeld(CoraplexTickedNode, SucceedsOnObservingTrue):
     """
     Statechart node that welds a body to another in a running physics simulation where
     it lies now, so that the body follows the other whatever its contacts do.
@@ -653,16 +815,15 @@ class WeldWhatTheGripperTakes(SequentialInsertion[GraspingAction]):
     def position(self) -> InsertionPosition:
         return InsertionPosition.AFTER
 
-    @called_positionally
-    def is_applicable(self, plan_node: GraspingAction) -> bool:
+    def is_applicable(self, *, plan_node: GraspingAction) -> bool:
         return isinstance(
             plan_node.grasp_candidate.graspable.root.parent_connection, Connection6DoF
         )
 
-    def anchor(self, plan_node: GraspingAction) -> StatechartNode:
+    def anchor(self, *, plan_node: GraspingAction) -> StatechartNode:
         return plan_node
 
-    def nodes_to_insert(self, plan_node: GraspingAction) -> list[StatechartNode]:
+    def nodes_to_insert(self, *, plan_node: GraspingAction) -> list[StatechartNode]:
         return [
             SimulationWeld(
                 simulation=self.simulation,
@@ -673,7 +834,7 @@ class WeldWhatTheGripperTakes(SequentialInsertion[GraspingAction]):
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class SimulationWeldRelease(SucceedsOnObservingTrue, StatechartNode):
+class SimulationWeldRelease(CoraplexTickedNode, SucceedsOnObservingTrue):
     """
     Statechart node that releases every body welded to a body in a running physics
     simulation, see :class:`SimulationWeld`, so what it held falls by its contacts
@@ -715,15 +876,15 @@ class ReleaseWhatTheGripperLetsGo(SequentialInsertion[SetGripperAction]):
     def position(self) -> InsertionPosition:
         return InsertionPosition.BEFORE
 
-    def is_applicable(self, plan_node: SetGripperAction) -> bool:
+    def is_applicable(self, *, plan_node: SetGripperAction) -> bool:
         return (
             plan_node.gripper_configuration.joint_state.state_type == GripperState.OPEN
         )
 
-    def anchor(self, plan_node: SetGripperAction) -> StatechartNode:
+    def anchor(self, *, plan_node: SetGripperAction) -> StatechartNode:
         return plan_node
 
-    def nodes_to_insert(self, plan_node: SetGripperAction) -> list[StatechartNode]:
+    def nodes_to_insert(self, *, plan_node: SetGripperAction) -> list[StatechartNode]:
         return [
             SimulationWeldRelease(
                 simulation=self.simulation,

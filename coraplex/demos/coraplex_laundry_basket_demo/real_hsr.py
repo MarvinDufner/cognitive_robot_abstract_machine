@@ -18,5 +18,5 @@ from semantic_digital_twin.world_description.geometry import Scale
 if __name__ == "__main__":
     LaundryBasketDemonstration(
         executor_type=RealRobotPlanExecutor,
-        basket_scale=Scale(0.4, 0.3, 0.22),
+        basket_scale=Scale(x=0.4, y=0.3, z=0.22),
     ).run()

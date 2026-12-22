@@ -13,7 +13,7 @@ import pytest
 from py_trees.blackboard import Blackboard
 from py_trees.common import Status
 
-from krrood_spatial_math.spatial_types import Point3
+from krrood_spatial_math.spatial_types import Point3Dimensional
 from robokudo.annotators.cloth_fold_detection import ClothFoldAnnotator, FoldRegion
 from robokudo.annotators.cloth_grasp_points import ClothGraspPointAnnotator
 from robokudo.annotators.cloth_height_coloring import ClothHeightColoringAnnotator
@@ -82,7 +82,7 @@ def update_in_pipeline(annotator: BaseAnnotator, cas: CAS) -> Status:
     :return: The status of updating the annotator in a pipeline holding the CAS.
     """
     pipeline = Pipeline()
-    pipeline.add_child(annotator)
+    pipeline.add_child(child=annotator)
     pipeline.cas = cas
     Blackboard().get("annotator_output_pipeline_map_buffer").map[pipeline.name] = (
         AnnotatorOutputs()
@@ -100,8 +100,8 @@ def grasp_points_annotation(
         left_pixel=left_pixel,
         right_pixel=right_pixel,
         grasp_points=ClothGraspPoints(
-            left_grasp_point=Point3(0.0, 0.0, 0.0),
-            right_grasp_point=Point3(0.0, 0.0, 0.0),
+            left_grasp_point=Point3Dimensional(0.0, 0.0, 0.0),
+            right_grasp_point=Point3Dimensional(0.0, 0.0, 0.0),
         ),
     )
 
@@ -147,11 +147,11 @@ def test_the_detected_cloth_is_outlined_by_its_mask(
 
     update_in_pipeline(ClothOutlineAnnotator(), cas)
 
-    (cloth,) = cas.filter_annotations_by_type(ClothHypothesis)
+    (cloth,) = cas.filter_annotations_by_type(type_to_include=ClothHypothesis)
     left, top, width, height = cv2.boundingRect(cloth.contour)
-    assert Rect.from_corner_points(left, top, left + width, top + height) == (
-        scene.cloth_region
-    )
+    assert Rect.from_corner_points(
+        x1=left, y1=top, x2=left + width, y2=top + height
+    ) == (scene.cloth_region)
     assert cloth.roi is detection.roi
 
 
@@ -166,8 +166,10 @@ def test_the_most_confidently_detected_cloth_is_outlined(
 
     update_in_pipeline(ClothOutlineAnnotator(), cas)
 
-    (cloth,) = cas.filter_annotations_by_type(ClothHypothesis)
-    (classification,) = CAS.filter_by_type(Classification, cloth.annotations)
+    (cloth,) = cas.filter_annotations_by_type(type_to_include=ClothHypothesis)
+    (classification,) = CAS.filter_by_type(
+        type_to_include=Classification, input_list=cloth.annotations
+    )
     assert classification.confidence == 0.8
 
 
@@ -181,7 +183,7 @@ def test_a_detection_of_something_else_is_no_cloth(
 
     update_in_pipeline(ClothOutlineAnnotator(), cas)
 
-    assert cas.filter_annotations_by_type(ClothHypothesis) == []
+    assert cas.filter_annotations_by_type(type_to_include=ClothHypothesis) == []
 
 
 def test_a_cloth_needs_a_mask_to_be_outlined(
@@ -204,7 +206,7 @@ def upper_edge_grasp_point_annotator() -> ClothGraspPointAnnotator:
     """
     :return: A grasp point search in the upper fifth of the cloth.
     """
-    descriptor = ClothGraspPointAnnotator.Descriptor()
+    descriptor = ClothGraspPointAnnotator.descriptor_type()
     descriptor.parameters.examined_height_fraction = 0.2
     return ClothGraspPointAnnotator(descriptor=descriptor)
 
@@ -232,17 +234,19 @@ def test_the_grasp_points_are_annotated_in_the_world(
 
     update_in_pipeline(annotator, cas)
 
-    (annotation,) = CAS.filter_by_type(ClothGraspPointsAnnotation, cloth.annotations)
+    (annotation,) = CAS.filter_by_type(
+        type_to_include=ClothGraspPointsAnnotation, input_list=cloth.annotations
+    )
     expected_pixels = annotator.grasp_pixels(cloth.contour)
     assert annotation.left_pixel == expected_pixels.left_pixel
     assert annotation.right_pixel == expected_pixels.right_pixel
     assert np.allclose(
         annotation.grasp_points.left_grasp_point.to_np(),
-        depth.world_point(expected_pixels.left_pixel).to_np(),
+        depth.world_point(color_pixel=expected_pixels.left_pixel).to_np(),
     )
     assert np.allclose(
         annotation.grasp_points.right_grasp_point.to_np(),
-        depth.world_point(expected_pixels.right_pixel).to_np(),
+        depth.world_point(color_pixel=expected_pixels.right_pixel).to_np(),
     )
 
 
@@ -256,7 +260,12 @@ def test_no_grasp_points_are_annotated_without_depth_at_them(
 
     update_in_pipeline(upper_edge_grasp_point_annotator(), cas)
 
-    assert CAS.filter_by_type(ClothGraspPointsAnnotation, cloth.annotations) == []
+    assert (
+        CAS.filter_by_type(
+            type_to_include=ClothGraspPointsAnnotation, input_list=cloth.annotations
+        )
+        == []
+    )
 
 
 # %% height coloring
@@ -287,7 +296,7 @@ def test_the_heights_of_the_cloth_are_measured_in_the_world(
 
     pixel_on_cloth = Point2D(x=150, y=150)
     assert cloth.heights[pixel_on_cloth.y, pixel_on_cloth.x] == pytest.approx(
-        depth.world_point(pixel_on_cloth).to_np()[2]
+        depth.world_point(color_pixel=pixel_on_cloth).to_np()[2]
     )
     assert np.isnan(cloth.heights[0, 0])
 
@@ -301,7 +310,7 @@ def test_the_height_colored_image_is_stored_in_the_cas(
     """
     update_in_pipeline(ClothHeightColoringAnnotator(), cas)
 
-    height_colored_image = cas.get(CASViews.HEIGHT_COLORED_IMAGE)
+    height_colored_image = cas.get(view_name=CASViews.HEIGHT_COLORED_IMAGE)
     expected_image = scene.color_image()
     ClothHeightColoringAnnotator.color_by_height(expected_image, cloth.heights)
     assert (height_colored_image == expected_image).all()
@@ -326,7 +335,7 @@ def fold_region() -> FoldRegion:
     :return: A fold region around the pixel in the middle of the scene's cloth.
     """
     return FoldRegion(
-        region=Rect.from_corner_points(140, 140, 160, 160), confidence=0.9
+        region=Rect.from_corner_points(x1=140, y1=140, x2=160, y2=160), confidence=0.9
     )
 
 
@@ -396,9 +405,11 @@ def test_the_fold_is_laid_as_far_beyond_the_edge_as_the_edge_is_from_it(
 
     update_in_pipeline(ClothFoldAnnotator(), cas)
 
-    (annotation,) = CAS.filter_by_type(ClothFoldAnnotation, measured_cloth.annotations)
-    fold_point = depth.world_point(fold_region.center)
-    edge_point = depth.world_point(annotation.edge_pixel)
+    (annotation,) = CAS.filter_by_type(
+        type_to_include=ClothFoldAnnotation, input_list=measured_cloth.annotations
+    )
+    fold_point = depth.world_point(color_pixel=fold_region.center)
+    edge_point = depth.world_point(color_pixel=annotation.edge_pixel)
     assert annotation.edge_pixel == Point2D(x=189, y=150)
     assert annotation.fold_region == fold_region.region
     assert np.allclose(annotation.fold.fold_point.to_np(), fold_point.to_np())
@@ -415,22 +426,24 @@ def test_the_most_confident_fold_on_the_cloth_is_located(
     Of several folds detected on the cloth, the most confident one is located.
     """
     less_confident = FoldRegion(
-        region=Rect.from_corner_points(120, 120, 130, 130), confidence=0.5
+        region=Rect.from_corner_points(x1=120, y1=120, x2=130, y2=130), confidence=0.5
     )
     add_detection(cas, less_confident, fold_class_name())
     add_detection(cas, fold_region, fold_class_name())
 
     update_in_pipeline(ClothFoldAnnotator(), cas)
 
-    (annotation,) = CAS.filter_by_type(ClothFoldAnnotation, measured_cloth.annotations)
+    (annotation,) = CAS.filter_by_type(
+        type_to_include=ClothFoldAnnotation, input_list=measured_cloth.annotations
+    )
     assert annotation.confidence == fold_region.confidence
 
 
 @pytest.mark.parametrize(
     ("detected_region", "classname"),
     [
-        (Rect.from_corner_points(140, 140, 160, 160), "sock"),
-        (Rect.from_corner_points(10, 10, 30, 30), None),
+        (Rect.from_corner_points(x1=140, y1=140, x2=160, y2=160), "sock"),
+        (Rect.from_corner_points(x1=10, y1=10, x2=30, y2=30), None),
     ],
     ids=["another class", "off the cloth"],
 )
@@ -451,7 +464,12 @@ def test_no_fold_is_located_without_a_fold_detected_on_the_cloth(
 
     update_in_pipeline(ClothFoldAnnotator(), cas)
 
-    assert CAS.filter_by_type(ClothFoldAnnotation, measured_cloth.annotations) == []
+    assert (
+        CAS.filter_by_type(
+            type_to_include=ClothFoldAnnotation, input_list=measured_cloth.annotations
+        )
+        == []
+    )
 
 
 def test_no_fold_is_located_on_a_cloth_whose_heights_are_unmeasured(
@@ -464,7 +482,12 @@ def test_no_fold_is_located_on_a_cloth_whose_heights_are_unmeasured(
 
     update_in_pipeline(ClothFoldAnnotator(), cas)
 
-    assert CAS.filter_by_type(ClothFoldAnnotation, cloth.annotations) == []
+    assert (
+        CAS.filter_by_type(
+            type_to_include=ClothFoldAnnotation, input_list=cloth.annotations
+        )
+        == []
+    )
 
 
 # %% stretching
@@ -474,7 +497,7 @@ def stretch_annotator() -> ClothStretchAnnotator:
     """
     :return: A stretch check that leaves ten pixels out next to each gripper.
     """
-    descriptor = ClothStretchAnnotator.Descriptor()
+    descriptor = ClothStretchAnnotator.descriptor_type()
     descriptor.parameters.gripper_clearance = 10
     return ClothStretchAnnotator(descriptor=descriptor)
 
@@ -491,7 +514,9 @@ def test_a_cloth_with_a_straight_upper_edge_is_stretched(cas: CAS) -> None:
 
     update_in_pipeline(stretch_annotator(), cas)
 
-    (annotation,) = CAS.filter_by_type(ClothStretchAnnotation, cloth.annotations)
+    (annotation,) = CAS.filter_by_type(
+        type_to_include=ClothStretchAnnotation, input_list=cloth.annotations
+    )
     assert annotation.maximum_deviation == 0.0
     assert annotation.is_stretched
 
@@ -512,7 +537,9 @@ def test_a_sagging_cloth_is_not_stretched(cas: CAS) -> None:
 
     update_in_pipeline(stretch_annotator(), cas)
 
-    (annotation,) = CAS.filter_by_type(ClothStretchAnnotation, cloth.annotations)
+    (annotation,) = CAS.filter_by_type(
+        type_to_include=ClothStretchAnnotation, input_list=cloth.annotations
+    )
     assert annotation.maximum_deviation == 20.0
     assert not annotation.is_stretched
 
@@ -525,4 +552,9 @@ def test_a_cloth_without_grasp_points_is_not_checked_for_stretching(
     """
     update_in_pipeline(stretch_annotator(), cas)
 
-    assert CAS.filter_by_type(ClothStretchAnnotation, cloth.annotations) == []
+    assert (
+        CAS.filter_by_type(
+            type_to_include=ClothStretchAnnotation, input_list=cloth.annotations
+        )
+        == []
+    )

@@ -23,14 +23,14 @@ def test_objects_are_detected_in_the_configured_image(image_view: CASViews) -> N
     """
     The model is given the image of the configured view, not always the color image.
     """
-    descriptor = YoloAnnotator.Descriptor()
+    descriptor = YoloAnnotator.descriptor_type()
     descriptor.parameters.pretrained_model = "unloaded.pt"
     descriptor.parameters.image_view = image_view
     annotator = YoloAnnotator(descriptor=descriptor)
     pipeline = Pipeline()
-    pipeline.add_child(annotator)
+    pipeline.add_child(child=annotator)
     pipeline.cas = CAS()
-    pipeline.cas.set(CASViews.COLOR_TO_DEPTH_RATIO, ColorToDepthRatio())
+    pipeline.cas.set(view_name=CASViews.COLOR_TO_DEPTH_RATIO, value=ColorToDepthRatio())
     images = {
         view: np.full((4, 4, 3), value, dtype=np.uint8)
         for value, view in enumerate(
@@ -38,6 +38,6 @@ def test_objects_are_detected_in_the_configured_image(image_view: CASViews) -> N
         )
     }
     for view, image in images.items():
-        pipeline.cas.set(view, image)
+        pipeline.cas.set(view_name=view, value=image)
 
     assert (annotator._detection_image() == images[image_view]).all()

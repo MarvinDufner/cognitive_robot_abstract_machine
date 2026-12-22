@@ -5,6 +5,10 @@ not sent back and forth between tops of nearly the same height.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from robokudo.datastructures.annotator_parameters import AnnotatorParameters
+from robokudo.datastructures.annotator_descriptor import AnnotatorDescriptor
+
 # %% Imports
 from py_trees.common import Status
 
@@ -21,71 +25,88 @@ from robokudo.types.scene import ObjectHypothesis
 # %% annotator
 
 
-class SteadyLaundryGraspAnnotator(BaseAnnotator):
+# %% SteadyLaundryGrasp parameters
+
+
+@dataclass(kw_only=True)
+class SteadyLaundryGraspParameters(AnnotatorParameters):
+    """
+    Parameters of :class:`SteadyLaundryGraspAnnotator`.
+    """
+
+    stay_radius: float = field(default_factory=lambda: SteadyLaundryGrasp().stay_radius)
+    """
+    How far, in metres, a grasp may lie from the held one to count as the
+    same spot.
+
+    """
+
+    confirmation_frames: int = field(
+        default_factory=lambda: SteadyLaundryGrasp().confirmation_frames
+    )
+    """
+    For how many frames in a row a grasp has to stay elsewhere, or be
+    missing, before the held grasp follows.
+
+    """
+
+    history_length: int = field(
+        default_factory=lambda: SteadyLaundryGrasp().history_length
+    )
+    """
+    How many of the latest grasps at the held spot are kept to choose from.
+
+    """
+
+
+# %% SteadyLaundryGrasp descriptor
+
+
+@dataclass(kw_only=True)
+class SteadyLaundryGraspDescriptor(AnnotatorDescriptor[SteadyLaundryGraspParameters]):
+    """
+    Configuration of :class:`SteadyLaundryGraspAnnotator`.
+    """
+
+    parameters: SteadyLaundryGraspParameters = field(
+        default_factory=SteadyLaundryGraspParameters.from_defaults
+    )
+    """
+    The settings of the annotator.
+    """
+
+
+@dataclass(kw_only=True, eq=False)
+class SteadyLaundryGraspAnnotator(BaseAnnotator[SteadyLaundryGraspDescriptor]):
     """
     Follows the grasp on the laundry lying highest in each frame with a
     :class:`SteadyLaundryGrasp`, starting over with each stream, and annotates the CAS
     with the steady grasp while one is held.
     """
 
-    class Descriptor(BaseAnnotator.Descriptor):
-        """
-        Configuration of the steady grasp.
-        """
+    query_stream: QueryStream
+    """
+    The stream whose frames the grasp is held across.
+    """
 
-        class Parameters:
-            """
-            Parameters of the steady grasp, as :class:`SteadyLaundryGrasp` describes
-            them.
-            """
+    stream_number: int = field(init=False)
+    """
+    The count of started streams when the steady grasp was last started over.
+    """
 
-            def __init__(self) -> None:
-                """
-                Set the defaults of :class:`SteadyLaundryGrasp`.
-                """
-                defaults = SteadyLaundryGrasp()
-                self.stay_radius: float = defaults.stay_radius
-                """
-                How far, in metres, a grasp may lie from the held one to count as the
-                same spot.
-                """
-                self.confirmation_frames: int = defaults.confirmation_frames
-                """
-                For how many frames in a row a grasp has to stay elsewhere, or be
-                missing, before the held grasp follows.
-                """
-                self.history_length: int = defaults.history_length
-                """
-                How many of the latest grasps at the held spot are kept to choose from.
-                """
+    steady_grasp: SteadyLaundryGrasp = field(init=False)
+    """
+    The grasp held across the frames of the current stream.
+    """
 
-        parameters = Parameters()
-
-    def __init__(
-        self,
-        *,
-        query_stream: QueryStream,
-        name: str = "SteadyLaundryGraspAnnotator",
-        descriptor: SteadyLaundryGraspAnnotator.Descriptor | None = None,
-    ) -> None:
+    def __post_init__(self) -> None:
         """
-        :param query_stream: The stream whose frames the grasp is held across.
-        :param name: The name of the node in the tree.
-        :param descriptor: The configuration of the steady grasp.
+        :meth:`BaseAnnotator.__post_init__`, then start holding a grasp for the current
+        stream.
         """
-        super().__init__(name, descriptor)
-        self.query_stream = query_stream
-        """
-        The stream whose frames the grasp is held across.
-        """
-        self.stream_number = query_stream.started_streams
-        """
-        The count of started streams when the steady grasp was last started over.
-        """
+        super().__post_init__()
+        self.stream_number = self.query_stream.started_streams
         self.steady_grasp = self.new_steady_grasp()
-        """
-        The grasp held across the frames of the current stream.
-        """
 
     def new_steady_grasp(self) -> SteadyLaundryGrasp:
         """
@@ -108,9 +129,12 @@ class SteadyLaundryGraspAnnotator(BaseAnnotator):
         cas = self.get_cas()
         grasps = [
             grasp
-            for hypothesis in cas.filter_annotations_by_type(ObjectHypothesis)
+            for hypothesis in cas.filter_annotations_by_type(
+                type_to_include=ObjectHypothesis
+            )
             for grasp in CAS.filter_by_type(
-                LaundryGraspAnnotation, hypothesis.annotations
+                type_to_include=LaundryGraspAnnotation,
+                input_list=hypothesis.annotations,
             )
         ]
         self.steady_grasp.follow(

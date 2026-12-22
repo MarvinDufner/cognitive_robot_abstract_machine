@@ -26,9 +26,13 @@ class Subtree(SubtreeInterface):
         return "cloth_segmentation"
 
     def implementation(self) -> Sequence:
+        """
+        :return: The sequence that detects and segments the T-shirts and outlines the
+            most confident one.
+        """
         outline = ClothOutlineAnnotator()
 
-        detection_descriptor = OpenVocabularyObjectDetectionAnnotator.Descriptor()
+        detection_descriptor = OpenVocabularyObjectDetectionAnnotator.descriptor_type()
         detection_descriptor.parameters.classes = (
             outline.descriptor.parameters.cloth_class_names
         )

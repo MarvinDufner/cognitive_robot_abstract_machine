@@ -5,15 +5,18 @@ folded-over part to unfold it.
 
 from __future__ import annotations
 
+from robokudo.datastructures.annotator_parameters import AnnotatorParameters
+from robokudo.datastructures.annotator_descriptor import AnnotatorDescriptor
+
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 import numpy.typing as npt
 from py_trees.common import Status
 
-from krrood_spatial_math.spatial_types import Point3
+from krrood_spatial_math.spatial_types import Point3Dimensional
 from robokudo.annotators.core import BaseAnnotator
 from robokudo.cas import CAS, CASViews
 from robokudo.types.annotation import Classification
@@ -55,7 +58,55 @@ class FoldRegion:
 # %% annotator
 
 
-class ClothFoldAnnotator(BaseAnnotator):
+# %% ClothFold parameters
+
+
+@dataclass(kw_only=True)
+class ClothFoldParameters(AnnotatorParameters):
+    """
+    Parameters of :class:`ClothFoldAnnotator`.
+    """
+
+    fold_class_name: str = "fold"
+    """
+    The class name of the object hypotheses that are detected folds.
+
+    """
+
+    direction_count: int = 24
+    """
+    How many directions, evenly spread around the fold's middle, are
+    searched for the one the fold opens towards.
+
+    """
+
+    region_margin: int = 5
+    """
+    How many pixels beyond the detected region the search for the direction
+    looks.
+
+    """
+
+
+# %% ClothFold descriptor
+
+
+@dataclass(kw_only=True)
+class ClothFoldDescriptor(AnnotatorDescriptor[ClothFoldParameters]):
+    """
+    Configuration of :class:`ClothFoldAnnotator`.
+    """
+
+    parameters: ClothFoldParameters = field(
+        default_factory=ClothFoldParameters.from_defaults
+    )
+    """
+    The settings of the annotator.
+    """
+
+
+@dataclass(kw_only=True, eq=False)
+class ClothFoldAnnotator(BaseAnnotator[ClothFoldDescriptor]):
     """
     Annotates each cloth hypothesis whose heights are measured with the most confident
     fold detected inside it.
@@ -65,39 +116,6 @@ class ClothFoldAnnotator(BaseAnnotator):
     direction as the outline is from the fold's middle.
     """
 
-    class Descriptor(BaseAnnotator.Descriptor):
-        """
-        Descriptor for the ClothFoldAnnotator.
-        """
-
-        class Parameters:
-            """
-            Parameters for the ClothFoldAnnotator.
-            """
-
-            def __init__(self) -> None:
-                self.fold_class_name: str = "fold"
-                """
-                The class name of the object hypotheses that are detected folds.
-                """
-                self.direction_count: int = 24
-                """
-                How many directions, evenly spread around the fold's middle, are
-                searched for the one the fold opens towards.
-                """
-                self.region_margin: int = 5
-                """
-                How many pixels beyond the detected region the search for the direction
-                looks.
-                """
-
-    def __init__(
-        self,
-        name: str = "ClothFoldAnnotator",
-        descriptor: ClothFoldAnnotator.Descriptor | None = None,
-    ) -> None:
-        super().__init__(name, descriptor)
-
     def update(self) -> Status:
         """
         Annotate each cloth hypothesis with the fold detected in it, if any.
@@ -105,8 +123,10 @@ class ClothFoldAnnotator(BaseAnnotator):
         cas = self.get_cas()
         depth = RegisteredDepthImage.from_cas(cas)
         fold_regions = self.detected_fold_regions()
-        visualization_image = cas.get_copy(CASViews.COLOR_IMAGE)
-        for hypothesis in cas.filter_annotations_by_type(ClothHypothesis):
+        visualization_image = cas.get_copy(view_name=CASViews.COLOR_IMAGE)
+        for hypothesis in cas.filter_annotations_by_type(
+            type_to_include=ClothHypothesis
+        ):
             fold = self._locate_fold(hypothesis, fold_regions, depth)
             if fold is None:
                 continue
@@ -122,7 +142,7 @@ class ClothFoldAnnotator(BaseAnnotator):
                 (0, 255, 255),
                 -1,
             )
-        self.get_annotator_output_struct().set_image(visualization_image)
+        self.get_annotator_output_struct().set_image(img=visualization_image)
         return Status.SUCCESS
 
     def detected_fold_regions(self) -> list[FoldRegion]:
@@ -132,11 +152,13 @@ class ClothFoldAnnotator(BaseAnnotator):
         """
         fold_class_name = self.descriptor.parameters.fold_class_name
         fold_regions = []
-        for hypothesis in self.get_cas().filter_annotations_by_type(ObjectHypothesis):
+        for hypothesis in self.get_cas().filter_annotations_by_type(
+            type_to_include=ObjectHypothesis
+        ):
             confidences = [
                 classification.confidence
                 for classification in CAS.filter_by_type(
-                    Classification, hypothesis.annotations
+                    type_to_include=Classification, input_list=hypothesis.annotations
                 )
                 if classification.classname == fold_class_name
             ]
@@ -180,11 +202,11 @@ class ClothFoldAnnotator(BaseAnnotator):
         )
         if edge_pixel is None:
             return None
-        fold_point = depth.world_point(fold_region.center)
-        edge_point = depth.world_point(edge_pixel)
+        fold_point = depth.world_point(color_pixel=fold_region.center)
+        edge_point = depth.world_point(color_pixel=edge_pixel)
         if fold_point is None or edge_point is None:
             return None
-        unfold_target = Point3(
+        unfold_target = Point3Dimensional(
             *(2 * edge_point.to_np()[:3] - fold_point.to_np()[:3]),
             reference_frame=fold_point.reference_frame,
         )

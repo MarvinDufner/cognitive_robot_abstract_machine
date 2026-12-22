@@ -15,7 +15,9 @@ import pytest
 from rclpy.node import Node
 from robokudo_msgs.action import Query
 
-from robokudo.annotators.cluster_pose_bb import ClusterPoseBBAnnotator
+from robokudo.annotators.cluster_pose_bounding_box import (
+    ClusterPoseBoundingBoxAnnotator,
+)
 from robokudo.annotators.collection_reader import CollectionReaderAnnotator
 from robokudo.annotators.core import BaseAnnotator
 from robokudo.annotators.hypothesis_point_cloud import HypothesisPointCloudAnnotator
@@ -109,7 +111,7 @@ def test_a_tshirt_pile_query_streams_the_grasp(
     The T-shirt pile subtree finds the grasp, holds it steady across the stream and
     publishes it, starting the stream the pipeline continues with in its next iteration.
     """
-    route = scheduler.filter_fn(Query.Goal(query=DoingLaundryQuery.TSHIRT_PILE))
+    route = scheduler.filter_function(Query.Goal(query=DoingLaundryQuery.TSHIRT_PILE))
 
     subtree_behaviours = list(scheduler.tasks[route].iterate())
     (start,) = [
@@ -141,7 +143,7 @@ def test_the_tshirt_pile_grasp_keeps_the_hsrb_hand_clear_of_the_walls(
     The grasp keeps the open fingers of the robot in use, the HSRB, clear of the
     basket's walls.
     """
-    route = scheduler.filter_fn(Query.Goal(query=DoingLaundryQuery.TSHIRT_PILE))
+    route = scheduler.filter_function(Query.Goal(query=DoingLaundryQuery.TSHIRT_PILE))
 
     (grasp_annotator,) = [
         behaviour
@@ -161,7 +163,7 @@ def test_a_find_basket_query_answers_once_with_the_pose_of_the_basket(
     The find-basket subtree detects only laundry baskets, estimates their pose and
     answers the query with it, without streaming.
     """
-    route = scheduler.filter_fn(Query.Goal(query=DoingLaundryQuery.FIND_BASKET))
+    route = scheduler.filter_function(Query.Goal(query=DoingLaundryQuery.FIND_BASKET))
 
     subtree_behaviours = list(scheduler.tasks[route].iterate())
     (detection,) = [
@@ -171,7 +173,7 @@ def test_a_find_basket_query_answers_once_with_the_pose_of_the_basket(
     ]
     subtree_types = {type(behaviour) for behaviour in subtree_behaviours}
     assert detection.descriptor.parameters.classes == list(LaundryBasketClassName)
-    assert {ClusterPoseBBAnnotator, GenerateQueryResult} <= subtree_types
+    assert {ClusterPoseBoundingBoxAnnotator, GenerateQueryResult} <= subtree_types
     assert StartQueryStream not in subtree_types
 
 
@@ -181,7 +183,7 @@ def basket_pose_annotators(scheduler: QueryBasedScheduler) -> list[BaseAnnotator
     :return: The annotators of the find-basket subtree between its detector and its
         answer, taken out of the subtree.
     """
-    route = scheduler.filter_fn(Query.Goal(query=DoingLaundryQuery.FIND_BASKET))
+    route = scheduler.filter_function(Query.Goal(query=DoingLaundryQuery.FIND_BASKET))
     subtree = scheduler.tasks[route]
     annotators = [
         behaviour
@@ -191,7 +193,7 @@ def basket_pose_annotators(scheduler: QueryBasedScheduler) -> list[BaseAnnotator
         )
     ]
     for annotator in annotators:
-        subtree.remove_child(annotator)
+        subtree.remove_child(child=annotator)
     return annotators
 
 
@@ -207,11 +209,11 @@ def estimate_basket_pose(
         meets the floor far behind it.
     :return: The pose the annotators estimate for the basket.
     """
-    update_in_pipeline(ImagePreprocessorAnnotator("ImagePreprocessor"), cas)
-    (basket,) = cas.filter_annotations_by_type(ObjectHypothesis)
+    update_in_pipeline(ImagePreprocessorAnnotator(name="ImagePreprocessor"), cas)
+    (basket,) = cas.filter_annotations_by_type(type_to_include=ObjectHypothesis)
     for annotator in annotators:
         update_in_pipeline(annotator, cas)
-        annotator.parent.remove_child(annotator)
+        annotator.parent.remove_child(child=annotator)
         if smear_depth_behind_the_rim and isinstance(
             annotator, HypothesisPointCloudAnnotator
         ):
@@ -219,7 +221,9 @@ def estimate_basket_pose(
             rim = points[np.argsort(points[:, 2])[:50]]
             behind_the_rim = rim + np.outer(np.linspace(0.1, 0.5, len(rim)), [0, 0, 1])
             basket.points.points.extend(open3d.utility.Vector3dVector(behind_the_rim))
-    (pose,) = CAS.filter_by_type(PoseAnnotation, basket.annotations)
+    (pose,) = CAS.filter_by_type(
+        type_to_include=PoseAnnotation, input_list=basket.annotations
+    )
     return pose
 
 
@@ -258,7 +262,7 @@ def test_every_query_of_the_challenge_has_a_subtree(
     Each query name routes to a subtree of its own.
     """
     routes = {
-        scheduler.filter_fn(Query.Goal(query=query_name))
+        scheduler.filter_function(Query.Goal(query=query_name))
         for query_name in DoingLaundryQuery
     }
 
@@ -269,6 +273,6 @@ def test_an_unknown_query_has_no_subtree(scheduler: QueryBasedScheduler) -> None
     """
     A query the challenge does not know is left without a subtree, which aborts it.
     """
-    route = scheduler.filter_fn(Query.Goal(query="dance"))
+    route = scheduler.filter_function(Query.Goal(query="dance"))
 
     assert route not in scheduler.tasks

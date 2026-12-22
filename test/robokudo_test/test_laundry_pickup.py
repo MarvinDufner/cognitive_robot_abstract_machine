@@ -11,10 +11,8 @@ import numpy as np
 import open3d
 import pytest
 
-import robokudo.world
 from robokudo.annotators.hypothesis_point_cloud import HypothesisPointCloudAnnotator
-from robokudo.annotators.exceptions import FloorPlaneMissing, LaundryBasketNotAnnotated
-from robokudo.annotators.laundry_grasp_connector import LaundryGraspConnector
+from robokudo.annotators.exceptions import FloorPlaneMissing
 from robokudo.annotators.laundry_grasp_pose import LaundryGraspPoseAnnotator
 from robokudo.cas import CAS, CASViews
 from robokudo.types.annotation import Classification, Plane
@@ -27,10 +25,6 @@ from robokudo.types.laundry import (
 )
 from robokudo.types.scene import ObjectHypothesis
 from semantic_digital_twin.robots.hsrb import HSRBGripper
-from semantic_digital_twin.semantic_annotations.semantic_annotations import (
-    Cloth,
-    LaundryBasket,
-)
 from semantic_digital_twin.world import World
 
 from .dataset.laundry_basket_on_floor import LaundryBasketScene
@@ -55,7 +49,7 @@ def grasp_annotator() -> LaundryGraspPoseAnnotator:
     """
     :return: A laundry grasp annotator for the HSRB's hand.
     """
-    descriptor = LaundryGraspPoseAnnotator.Descriptor()
+    descriptor = LaundryGraspPoseAnnotator.descriptor_type()
     descriptor.parameters.gripper_maximum_opening = HSRBGripper.maximum_opening_width
     return LaundryGraspPoseAnnotator(descriptor=descriptor)
 
@@ -112,7 +106,9 @@ def laundry_grasps(hypothesis: ObjectHypothesis) -> list[LaundryGraspAnnotation]
     """
     :return: The laundry grasps the hypothesis is annotated with.
     """
-    return CAS.filter_by_type(LaundryGraspAnnotation, hypothesis.annotations)
+    return CAS.filter_by_type(
+        type_to_include=LaundryGraspAnnotation, input_list=hypothesis.annotations
+    )
 
 
 # %% the point cloud of a detected object
@@ -172,7 +168,9 @@ def test_the_laundry_is_grasped_at_its_highest_point_not_at_the_rim(
 
     [grasp] = laundry_grasps(basket)
     assert grasp.pixel == scene.peak_pixel
-    expected_position = RegisteredDepthImage.from_cas(cas).world_point(scene.peak_pixel)
+    expected_position = RegisteredDepthImage.from_cas(cas).world_point(
+        color_pixel=scene.peak_pixel
+    )
     assert np.allclose(grasp.grasp_pose.to_np()[:3, 3], expected_position.to_np()[:3])
 
 
@@ -208,7 +206,7 @@ def test_the_laundry_farthest_from_a_tilted_floor_is_grasped(
     farthest from the floor, not where it is highest in the world, as far toward that
     side as the open fingers still clear the wall.
     """
-    [floor] = CAS.filter_by_type(Plane, cas.annotations)
+    [floor] = CAS.filter_by_type(type_to_include=Plane, input_list=cas.annotations)
     floor.model = [np.sqrt(0.5), 0.0, np.sqrt(0.5), -1.0]
 
     update_in_pipeline(grasp_annotator, cas)
@@ -242,7 +240,7 @@ def test_without_a_detected_floor_the_laundry_has_no_height(
     """
     Heights are measured from the floor, so plane detection has to find it first.
     """
-    [floor] = CAS.filter_by_type(Plane, cas.annotations)
+    [floor] = CAS.filter_by_type(type_to_include=Plane, input_list=cas.annotations)
     cas.annotations.remove(floor)
 
     with pytest.raises(FloorPlaneMissing):
@@ -282,7 +280,9 @@ def test_a_laundry_mask_bleeding_onto_the_rim_is_grasped_at_its_peak(
     not move the grasp onto the rim.
     """
     left, top, right, bottom = scene.laundry_region().get_corner_points()
-    bleeding_region = Rect.from_corner_points(left - 2, top - 2, right + 2, bottom + 2)
+    bleeding_region = Rect.from_corner_points(
+        x1=left - 2, y1=top - 2, x2=right + 2, y2=bottom + 2
+    )
     detected_laundry(
         cas,
         bleeding_region,
@@ -311,7 +311,9 @@ def test_laundry_reaching_onto_the_rim_is_not_grasped_there(
     """
     left, top, right, bottom = scene.laundry_region().get_corner_points()
     basket_right = scene.basket_region.get_corner_points()[2]
-    hanging_region = Rect.from_corner_points(left, top, basket_right, bottom)
+    hanging_region = Rect.from_corner_points(
+        x1=left, y1=top, x2=basket_right, y2=bottom
+    )
     detected_laundry(
         cas,
         hanging_region,
@@ -351,7 +353,7 @@ def test_laundry_outside_the_basket_is_not_grasped_from_it(
     """
     image_size = scene.image_size
     floor_region = Rect.from_corner_points(
-        image_size - 40, image_size - 40, image_size - 10, image_size - 10
+        x1=image_size - 40, y1=image_size - 40, x2=image_size - 10, y2=image_size - 10
     )
     detected_laundry(
         cas,
@@ -508,7 +510,8 @@ def test_the_grasp_marker_is_red() -> None:
     The grasp is marked in pure red, in the image and in the point cloud.
     """
     assert np.allclose(
-        LaundryGraspPoseAnnotator.grasp_marker_color.to_rgb(), (1.0, 0.0, 0.0)
+        LaundryGraspPoseAnnotator.grasp_marker_color.to_red_green_blue(),
+        (1.0, 0.0, 0.0),
     )
 
 
@@ -524,7 +527,7 @@ def test_the_grasp_is_shown_as_a_dot_in_the_image(
     """
     update_in_pipeline(grasp_annotator, cas)
 
-    red, green, blue = grasp_annotator.grasp_marker_color.to_rgb()
+    red, green, blue = grasp_annotator.grasp_marker_color.to_red_green_blue()
     marker_bgr = np.round(np.array([blue, green, red]) * np.iinfo(np.uint8).max)
     image = grasp_annotator.get_annotator_output_struct().image
     assert (image[scene.peak_pixel.y, scene.peak_pixel.x] == marker_bgr).all()
@@ -540,7 +543,7 @@ def test_the_grasp_is_shown_as_an_arrow_in_the_point_cloud(
     An arrow in the grasp marker's color points along the grasp's approach, its tip
     where the grasp takes hold.
     """
-    cas.set(CASViews.CLOUD, open3d.geometry.PointCloud())
+    cas.set(view_name=CASViews.CLOUD, value=open3d.geometry.PointCloud())
 
     update_in_pipeline(grasp_annotator, cas)
 
@@ -561,98 +564,6 @@ def test_the_grasp_is_shown_as_an_arrow_in_the_point_cloud(
     assert np.allclose(tip, grasp_point)
     assert np.allclose(axis / np.linalg.norm(axis), approach)
     assert np.allclose(
-        np.asarray(arrow.vertex_colors), grasp_annotator.grasp_marker_color.to_rgb()
+        np.asarray(arrow.vertex_colors),
+        grasp_annotator.grasp_marker_color.to_red_green_blue(),
     )
-
-
-# %% recording the grasp on the laundry in the basket in the world
-
-
-@pytest.fixture
-def laundry_basket(
-    cas: CAS, basket: ObjectHypothesis, perception_world: World
-) -> LaundryBasket:
-    """
-    :return: The laundry basket annotation of the body the world connector made of the
-        basket.
-    """
-    robokudo.world.add_object_hypothesis_as_belief_state(basket, cas)
-    with perception_world.modify_world():
-        laundry_basket = LaundryBasket(
-            root=robokudo.world.find_believed_body(basket),
-            class_label=LaundryBasketClassName.LAUNDRY_BASKET,
-        )
-        perception_world.add_semantic_annotation(laundry_basket)
-    return laundry_basket
-
-
-@pytest.mark.usefixtures("laundry")
-def test_the_laundry_in_the_basket_records_the_grasp_perception_found(
-    cas: CAS,
-    basket: ObjectHypothesis,
-    laundry_basket: LaundryBasket,
-    grasp_annotator: LaundryGraspPoseAnnotator,
-) -> None:
-    """
-    The grasp on the laundry is recorded as the pinch on the laundry in the basket.
-    """
-    update_in_pipeline(grasp_annotator, cas)
-    [grasp] = laundry_grasps(basket)
-
-    update_in_pipeline(LaundryGraspConnector(), cas)
-
-    assert laundry_basket.laundry.pinch_pose is grasp.grasp_pose
-
-
-@pytest.mark.usefixtures("laundry")
-def test_the_laundry_a_basket_holds_records_the_grasp_without_a_second_laundry(
-    cas: CAS,
-    basket: ObjectHypothesis,
-    laundry_basket: LaundryBasket,
-    grasp_annotator: LaundryGraspPoseAnnotator,
-) -> None:
-    """
-    A basket that holds laundry already keeps it, so every grasp lands on the same
-    cloth.
-    """
-    update_in_pipeline(grasp_annotator, cas)
-    update_in_pipeline(LaundryGraspConnector(), cas)
-    laundry = laundry_basket.laundry
-
-    update_in_pipeline(LaundryGraspConnector(), cas)
-
-    assert laundry_basket._world.get_semantic_annotations_by_type(Cloth) == [laundry]
-
-
-@pytest.mark.usefixtures("laundry")
-def test_a_frame_without_a_grasp_keeps_the_grasp_found_before(
-    cas: CAS,
-    basket: ObjectHypothesis,
-    laundry_basket: LaundryBasket,
-    grasp_annotator: LaundryGraspPoseAnnotator,
-) -> None:
-    """
-    Between queries the basket is only tracked, so the last grasp found stays recorded.
-    """
-    update_in_pipeline(grasp_annotator, cas)
-    [grasp] = laundry_grasps(basket)
-    update_in_pipeline(LaundryGraspConnector(), cas)
-    basket.annotations.remove(grasp)
-
-    update_in_pipeline(LaundryGraspConnector(), cas)
-
-    assert laundry_basket.laundry.pinch_pose is grasp.grasp_pose
-
-
-@pytest.mark.usefixtures("laundry")
-def test_a_grasp_on_a_basket_not_annotated_as_laundry_basket_is_refused(
-    cas: CAS, basket: ObjectHypothesis, grasp_annotator: LaundryGraspPoseAnnotator
-) -> None:
-    """
-    A grasp has nowhere to be recorded when the basket's body is no laundry basket.
-    """
-    robokudo.world.add_object_hypothesis_as_belief_state(basket, cas)
-    update_in_pipeline(grasp_annotator, cas)
-
-    with pytest.raises(LaundryBasketNotAnnotated):
-        update_in_pipeline(LaundryGraspConnector(), cas)
