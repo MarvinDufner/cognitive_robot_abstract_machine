@@ -2930,6 +2930,15 @@ class MujocoBuilder(MultiSimBuilder):
     with more is drawn from a decimated copy, see :meth:`_within_face_limit`.
     """
 
+    environment_touches_itself: bool = True
+    """
+    Whether the bodies of the environment, which neither belong to a robot nor move
+    freely, collide with each other.
+
+    Without it, a drawer never touches the cabinet it slides in, which spares the
+    physics the contacts of a whole kitchen at rest; its joint limits still hold.
+    """
+
     planar_thickness_epsilon: float = 1e-4
     """
     Below this thickness (in meters, measured along a mesh's own best-fit-plane
@@ -2967,6 +2976,8 @@ class MujocoBuilder(MultiSimBuilder):
 
     def _end_build(self, *, file_path: str) -> None:
         self._build_contact_exclusions()
+        if not self.environment_touches_itself:
+            self._keep_environment_from_touching_itself()
         self._build_equalities()
         self._build_tendons()
         self.spec.compile()
@@ -3589,6 +3600,24 @@ class MujocoBuilder(MultiSimBuilder):
                         body_to_robot=body_to_robot,
                         excluded=excluded,
                     )
+
+    def _keep_environment_from_touching_itself(self) -> None:
+        """
+        Clear the contact type of every body of the environment, so that such a body
+        collides only with what still has one, the robots and whatever moves freely.
+        """
+        robot_bodies = self.world.robot_body_to_robot_mapping
+        for body in self.world.bodies_with_collision:
+            moves_freely = any(
+                isinstance(connection, Connection6DoF)
+                for connection in self.world.compute_chain_of_connections(
+                    root=self.world.root, tip=body
+                )
+            )
+            if body in robot_bodies or moves_freely:
+                continue
+            for geom in self.body_spec_of(entity=body).geoms:
+                geom.contype = 0
 
     def _exclude_robot_contact(
         self,
@@ -5106,6 +5135,7 @@ class MultiSim(ABC):
         headless: bool = False,
         step_size: float = 1e-3,
         file_path: Path | None = None,
+        builder: MultiSimBuilder | None = None,
         **kwargs,
     ):
         """
@@ -5118,6 +5148,8 @@ class MultiSim(ABC):
             saves its world to its own temporary directory, so that simulations built at
             the same time, e.g. by parallel test workers, never overwrite each other's
             scene.
+        :param builder: Builds the simulator's model of the world; one of
+            :attr:`builder_class` with its defaults if not given.
         """
         self.world = world
         if file_path is None:
@@ -5128,7 +5160,7 @@ class MultiSim(ABC):
         else:
             self._scene_directory = None
         self.file_path = Path(file_path)
-        builder = self.builder_class()
+        builder = builder or self.builder_class()
         builder.build_world(world=world, file_path=str(self.file_path))
         self.simulator = self.simulator_class(
             file_path=str(self.file_path),
