@@ -5,11 +5,14 @@ closed loop with the real robot.
 
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing_extensions import TYPE_CHECKING
 
 from nav_msgs.msg import Odometry
+from rclpy.node import Node
 
 from cramph.executor import NoPacing, Pacer, RealTimePacer
 from semantic_digital_twin.adapters.ros import background_node
@@ -36,6 +39,7 @@ from semantic_digital_twin.adapters.ros.input_synchronization import (
     TfFrameSynchronizer,
 )
 from giskardpy.middleware.ros2.motion_server import MotionServer
+from semantic_digital_twin.adapters.ros.ros2_node import PolledNode
 from semantic_digital_twin.adapters.ros.ros_graph import RosGraph
 from giskardpy.middleware.ros2.server_config import GiskardServerConfig
 from semantic_digital_twin.robots.robot_part_mixins import HasInputSource
@@ -86,6 +90,13 @@ class RobotInterfaceConfig(ABC):
     def connect(self) -> None:
         """
         Decide which joints Giskard controls and how it reaches them.
+        """
+
+    def close(self) -> None:
+        """
+        Release what :meth:`connect` acquired to talk to the robot.
+
+        Does nothing by default, as an interface without a robot holds nothing.
         """
 
     @property
@@ -143,6 +154,59 @@ class ClosedLoopRobotInterfaceConfig(RobotInterfaceConfig, ABC):
     Created on demand, tracks all 6 degree of freedom connections that follow tf.
     """
 
+    first_transform_timeout: timedelta = timedelta(seconds=5)
+    """
+    How long :meth:`connect` waits for the first transform of a frame that is followed.
+    """
+
+    _polled_input_node: PolledNode | None = field(
+        init=False, default=None, repr=False, compare=False
+    )
+    """
+    What :attr:`input_node` belongs to, None until it is first needed.
+    """
+
+    @property
+    def input_node(self) -> Node:
+        """
+        The node the state of the robot is received on, created on demand.
+
+        The loops of Giskard receive on it themselves, each at the start of its cycle:
+        the robot reports its state hundreds of times per second, and a thread receiving
+        all of it would keep the control loop from running.
+        """
+        if self._polled_input_node is None:
+            self._polled_input_node = PolledNode(
+                owner=background_node.get_node(), name_suffix="inputs"
+            )
+            self.motion_server.inputs.receivers.append(self._polled_input_node)
+            self.control_loop.inputs.receivers.append(self._polled_input_node)
+        return self._polled_input_node.node
+
+    def close(self) -> None:
+        """
+        Stop receiving the state of the robot.
+        """
+        if self._polled_input_node is None:
+            return
+        self._polled_input_node.destroy()
+        self._polled_input_node = None
+
+    def wait_for_followed_transforms(self) -> None:
+        """
+        Receive until every frame that is followed was published, or
+        :attr:`first_transform_timeout` passed, after which looking the frame up fails.
+        """
+        if self.tf_frame_synchronizer is None:
+            return
+        deadline = time.monotonic() + self.first_transform_timeout.total_seconds()
+        while (
+            not self.tf_frame_synchronizer.knows_every_transform()
+            and time.monotonic() < deadline
+        ):
+            self._polled_input_node.receive_pending_messages()
+            time.sleep(0.01)
+
     def create_pacer(self) -> Pacer:
         """
         A real robot has to be commanded in real time.
@@ -159,6 +223,7 @@ class ClosedLoopRobotInterfaceConfig(RobotInterfaceConfig, ABC):
                 dofs=self.world.degrees_of_freedom, value=False
             )
         self.setup()
+        self.wait_for_followed_transforms()
 
     @abstractmethod
     def setup(self) -> None:
@@ -186,7 +251,7 @@ class ClosedLoopRobotInterfaceConfig(RobotInterfaceConfig, ABC):
         assert isinstance(joint, (OmniDrive, DifferentialDrive))
         synchronizer = OdometrySynchronizer(
             world=self.world,
-            node=background_node.get_node(),
+            node=self.input_node,
             topic_name=odometry_topic,
             connection=joint,
         )
@@ -202,7 +267,7 @@ class ClosedLoopRobotInterfaceConfig(RobotInterfaceConfig, ABC):
         """
         if self.tf_frame_synchronizer is None:
             self.tf_frame_synchronizer = TfFrameSynchronizer(
-                world=self.world, node=background_node.get_node()
+                world=self.world, node=self.input_node
             )
             self.motion_server.inputs.synchronizers.insert(
                 0, self.tf_frame_synchronizer
@@ -222,7 +287,7 @@ class ClosedLoopRobotInterfaceConfig(RobotInterfaceConfig, ABC):
         The topics come from the parts, so a part mounted on a different robot is read
         wherever that robot publishes it.
         """
-        self.robot.use_real_sources(node=background_node.get_node())
+        self.robot.use_real_sources(node=self.input_node)
         self.motion_server.inputs.add_robot_inputs(robot=self.robot)
         self.control_loop.inputs.add_robot_inputs(robot=self.robot)
 
@@ -231,7 +296,7 @@ class ClosedLoopRobotInterfaceConfig(RobotInterfaceConfig, ABC):
         Tell Giskard to read one part of the robot from the robot itself, on the topic
         that part declares.
         """
-        robot_part.use_real_source(node=background_node.get_node())
+        robot_part.use_real_source(node=self.input_node)
         self.motion_server.inputs.add_robot_part_input(robot_part=robot_part)
         self.control_loop.inputs.add_robot_part_input(robot_part=robot_part)
 
@@ -243,14 +308,14 @@ class ClosedLoopRobotInterfaceConfig(RobotInterfaceConfig, ABC):
             group_name = self.robot.name
         self.motion_server.inputs.synchronizers.append(
             PendingJointStateSynchronizer(
-                world=self.world, node=background_node.get_node(), topic_name=topic_name
+                world=self.world, node=self.input_node, topic_name=topic_name
             )
         )
         if group_name != self.robot.name:
             return
         self.control_loop.inputs.synchronizers.append(
             PendingJointStateSynchronizer(
-                world=self.world, node=background_node.get_node(), topic_name=topic_name
+                world=self.world, node=self.input_node, topic_name=topic_name
             )
         )
 

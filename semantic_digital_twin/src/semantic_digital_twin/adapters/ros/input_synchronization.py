@@ -8,6 +8,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
 from nav_msgs.msg import Odometry
+from rclpy.duration import Duration
+from rclpy.time import Time
 from sensor_msgs.msg import JointState
 from typing_extensions import Union
 
@@ -271,6 +273,21 @@ class TfFrameSynchronizer(InputSynchronizer, HasROS2Node):
         if not isinstance(connection, Connection6DoF):
             raise ConnectionCannotBeTrackedByTfFrameError(connection=connection)
         self.connection_to_frames[connection] = (tf_parent_frame, tf_child_frame)
+
+    def knows_every_transform(self) -> bool:
+        """
+        :return: Whether a transform between the frames of every tracked connection was
+            received.
+        """
+        return all(
+            self.tf_wrapper.wait_for_transform(
+                target_frame=tf_parent_frame,
+                source_frame=tf_child_frame,
+                time=Time(),
+                timeout=Duration(),
+            )
+            for tf_parent_frame, tf_child_frame in self.connection_to_frames.values()
+        )
 
     def apply(self) -> bool:
         for connection, (

@@ -456,6 +456,7 @@ class Giskard:
                     "Giskard was interrupted, shutting down."
                 )
             finally:
+                self.robot_interface_config.close()
                 self.close_world_model_ros_interface()
                 if rclpy.ok():
                     rclpy.try_shutdown()
