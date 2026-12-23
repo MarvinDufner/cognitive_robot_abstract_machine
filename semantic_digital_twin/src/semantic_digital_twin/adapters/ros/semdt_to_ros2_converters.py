@@ -112,8 +112,9 @@ class PoseToRos2Converter(SemDTToRos2Converter[Pose3Dimensional, geometry_msgs.P
         Like :meth:`SemDTToRos2Converter.convert`; the reference frame is dropped.
         """
         result = geometry_msgs.Pose()
-        position = data.position.to_np()
-        orientation = data.rotation_matrix.quaternion.to_np()
+        matrix = data.to_np()
+        position = matrix[:3, 3]
+        orientation = Quaternion.convert_numeric_matrix(matrix=matrix)
         result.position = geometry_msgs.Point(
             x=position[0], y=position[1], z=position[2]
         )

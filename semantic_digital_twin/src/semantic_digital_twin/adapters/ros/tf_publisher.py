@@ -20,6 +20,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from tf2_msgs.msg import TFMessage
 from typing_extensions import Self
 
+from krrood_spatial_math.spatial_types import Quaternion
 from krrood.symbolic_math.symbolic_math import (
     Matrix,
     VariableParameters,
@@ -99,12 +100,12 @@ class TfPublisherModelCallback(ModelChangeCallback, HasROS2Node):
     depends on the world state to its position and quaternion expression.
     """
 
-    fixed_connections_to_expression: dict[tuple[UUID, UUID], Matrix] = field(
-        init=False, default_factory=OrderedDict
+    fixed_connection_poses: dict[tuple[UUID, UUID], np.ndarray] = field(
+        init=False, default_factory=dict
     )
     """
     Maps the ids of the parent and child of every published connection whose origin
-    does not depend on the world state to its position and quaternion expression.
+    does not depend on the world state to its position followed by its quaternion.
     """
 
     tf_message: TFMessage = field(init=False)
@@ -114,7 +115,7 @@ class TfPublisherModelCallback(ModelChangeCallback, HasROS2Node):
 
     static_tf_message: TFMessage = field(init=False)
     """
-    The transforms of :attr:`fixed_connections_to_expression`, published once per model
+    The transforms of :attr:`fixed_connection_poses`, published once per model
     change.
     """
 
@@ -154,22 +155,27 @@ class TfPublisherModelCallback(ModelChangeCallback, HasROS2Node):
     def update_connections_to_expression(self):
         """
         Sorts every connection that is not ignored into
-        :attr:`connections_to_expression` or :attr:`fixed_connections_to_expression`.
+        :attr:`connections_to_expression` or :attr:`fixed_connection_poses`.
         """
         self.connections_to_expression.clear()
-        self.fixed_connections_to_expression.clear()
+        self.fixed_connection_poses.clear()
         for connection in self._world.connections:
             if (
                 connection.parent in self.ignored_kinematic_structure_entities
                 and connection.child in self.ignored_kinematic_structure_entities
             ):
                 continue
-            expression = connection.origin_as_position_quaternion()
-            if expression.is_constant():
-                published = self.fixed_connections_to_expression
-            else:
-                published = self.connections_to_expression
-            published[(connection.parent.id, connection.child.id)] = expression
+            ids = (connection.parent.id, connection.child.id)
+            origin = connection.origin_expression
+            if not origin.is_constant():
+                self.connections_to_expression[ids] = (
+                    connection.origin_as_position_quaternion()
+                )
+                continue
+            matrix = origin.to_np()
+            self.fixed_connection_poses[ids] = np.concatenate(
+                [matrix[:3, 3], Quaternion.convert_numeric_matrix(matrix=matrix)]
+            )
 
     def compile_tf_expression(self):
         tf = Matrix.vstack(
@@ -204,12 +210,12 @@ class TfPublisherModelCallback(ModelChangeCallback, HasROS2Node):
                 self.tf_message.transforms.append(
                     self._transform_between(connection=connection)
                 )
-            elif ids in self.fixed_connections_to_expression:
+            elif ids in self.fixed_connection_poses:
                 transform = self._transform_between(connection=connection)
                 transform.header.stamp = current_time
                 self._write_pose(
                     transform=transform,
-                    pose=self.fixed_connections_to_expression[ids].to_np().ravel(),
+                    pose=self.fixed_connection_poses[ids],
                 )
                 self.static_tf_message.transforms.append(transform)
 
