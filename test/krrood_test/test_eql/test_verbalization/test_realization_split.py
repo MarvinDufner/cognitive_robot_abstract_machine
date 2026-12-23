@@ -142,3 +142,17 @@ def test_building_clauses_loads_no_realization_library(
         boundary=core_boundary_over_every_krrood_module
     )
     assert loaded & realization_libraries.packages == set()
+
+
+def test_building_probabilistic_queries_does_not_load_the_inflection_library() -> None:
+    """
+    The grammar rules of the probabilistic queries, which inflect words, are loaded by
+    saying such a query and not by building one.
+    """
+    source = (
+        Path(__file__).parent / "dataset" / "probabilistic_query_building.py"
+    ).read_text()
+
+    loaded = {imported.package for imported in packages_imported_while_running(source)}
+
+    assert "inflect" not in loaded

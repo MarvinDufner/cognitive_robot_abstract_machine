@@ -23,12 +23,16 @@ from krrood.entity_query_language.exceptions import (
     NoSolutionFound,
 )
 from krrood.entity_query_language.factories import and_, count, entity
+from krrood.entity_query_language.verbalization.grammar.framework.phrase_rule_module import (
+    PhraseRuleModule,
+)
 from krrood.parametrization.exceptions import JointQueryAcrossClassesNotSupported
 from krrood.parametrization.model_query_parameters import ConditionParameters
 from krrood.parametrization.parameterizer import UnderspecifiedParameters
 from krrood.parametrization.random_events_translator import (
     WhereExpressionToRandomEventTranslator,
 )
+from krrood.patterns.classproperty import classproperty
 
 if TYPE_CHECKING:
     from krrood.entity_query_language.core.mapped_variable import Attribute
@@ -228,3 +232,17 @@ class Distribution(ProbabilisticQuery):
             else ""
         )
         return f"distribution_of({self.match!r}{args})"
+
+
+# %% saying the queries
+
+
+class ProbabilisticQueryRuleModule(PhraseRuleModule):
+    """
+    The module of the grammar rules that say :class:`Probability` and
+    :class:`Distribution`.
+    """
+
+    @classproperty
+    def module_name(cls) -> str:
+        return "krrood.parametrization.probabilistic_query_rules"

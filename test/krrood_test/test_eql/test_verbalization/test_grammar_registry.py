@@ -5,10 +5,12 @@ modules, and the rules a module outside it defines once that module is loaded.
 
 from __future__ import annotations
 
+import sys
 from abc import ABC, abstractmethod
 
 import pytest
 
+from ... import dataset
 from ...dataset.phrase_rule_outside_grammar import ConstructOutsideGrammarRule
 
 from krrood.entity_query_language.verbalization import grammar as grammar_package
@@ -17,9 +19,13 @@ from krrood.entity_query_language.verbalization.grammar.framework.phrase_rule im
     PhraseRule,
     select,
 )
+from krrood.entity_query_language.verbalization.grammar.framework.phrase_rule_module import (
+    PhraseRuleModule,
+)
 from krrood.entity_query_language.verbalization.grammar.framework.registry import (
     PhraseRuleRegistry,
 )
+from krrood.patterns.classproperty import classproperty
 from krrood.patterns.specificity_ranking import (
     concrete_subclasses,
     maxima,
@@ -70,6 +76,24 @@ def test_rules_registry_is_exactly_one_instance_per_concrete_rule():
     ]
     assert {type(rule) for rule in grammar_rules} == _discovered_grammar_rule_types()
     assert len(rules) == len(discovered)  # no duplicate instances
+
+
+def test_registry_loads_the_modules_that_phrase_rule_modules_declare():
+    """
+    A rule in a module that a :class:`PhraseRuleModule` declares joins the grammar,
+    although nothing has imported that module.
+    """
+    declared_module = f"{dataset.__name__}.declared_phrase_rule"
+
+    class DeclaredPhraseRuleModule(PhraseRuleModule):
+        @classproperty
+        def module_name(cls) -> str:
+            return declared_module
+
+    assert declared_module not in sys.modules
+    assert declared_module in {
+        type(rule).__module__ for rule in PhraseRuleRegistry.loaded_rules()
+    }
 
 
 def test_registry_includes_a_module_level_rule_defined_outside_the_grammar_package():

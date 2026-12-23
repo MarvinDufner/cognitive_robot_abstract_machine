@@ -4,7 +4,8 @@ Grammar rules for the probabilistic query constructs:
 :class:`~krrood.parametrization.probabilistic_queries.Probability`.
 
 :meth:`~krrood.entity_query_language.verbalization.grammar.framework.registry.PhraseRuleRegistry.loaded_rules`
-includes them once this module is loaded, which loading :mod:`krrood.parametrization` does.
+includes them through
+:class:`~krrood.parametrization.probabilistic_queries.ProbabilisticQueryRuleModule`.
 """
 
 from __future__ import annotations
