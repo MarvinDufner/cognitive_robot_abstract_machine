@@ -8,6 +8,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from uuid import UUID
 
+import numpy as np
+from numpy.typing import NDArray
+
 from cramph.context import ContextExtension, StatechartContext
 from cramph.data_types import LifeCycleValue
 from cramph.executor import StatechartExecutor, TickingExecutorExtension
@@ -86,6 +89,13 @@ class RunStartPositionRecording(TickingExecutorExtension):
     The nodes whose run had started by the end of the previous tick.
     """
 
+    _recorded_life_cycles: NDArray[np.float64] | None = field(
+        default=None, init=False, repr=False
+    )
+    """
+    The life cycle state of every node when runs were recorded last, None before.
+    """
+
     def extend_context(self, *, context: StatechartContext) -> None:
         """
         Gives `context` a :class:`RunStartPositions` to record into.
@@ -98,6 +108,7 @@ class RunStartPositionRecording(TickingExecutorExtension):
         where every degree of freedom is before the tick that compiling runs.
         """
         self._running = set()
+        self._recorded_life_cycles = None
         self._remember_positions(executor=executor)
 
     def before_tick(self, *, executor: StatechartExecutor) -> None:
@@ -128,6 +139,12 @@ class RunStartPositionRecording(TickingExecutorExtension):
         Record, for each node whose run the latest tick started, where the degrees of
         freedom it moves were before that tick.
         """
+        life_cycles = executor.statechart.life_cycle_state.data
+        if self._recorded_life_cycles is not None and np.array_equal(
+            life_cycles, self._recorded_life_cycles
+        ):
+            return
+        self._recorded_life_cycles = life_cycles.copy()
         record = executor.context.require_extension(extension_type=RunStartPositions)
         for node in executor.statechart.nodes:
             if node.life_cycle_state == LifeCycleValue.NOT_STARTED:
