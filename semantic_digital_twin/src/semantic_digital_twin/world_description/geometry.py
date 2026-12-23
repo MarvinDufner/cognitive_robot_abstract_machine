@@ -1468,6 +1468,15 @@ class AxisAlignedBox(BoundsInterface[PointT], ABC):
         """
         raise NotImplementedError
 
+    @property
+    @abstractmethod
+    def _corner_coordinates(self) -> list[tuple[float, ...]]:
+        """
+        The coordinates of this box's corners along each of :meth:`axes`, in its own
+        local frame.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     def get_points(self) -> list[PointT]:
         """
@@ -1595,31 +1604,17 @@ class AxisAlignedBox(BoundsInterface[PointT], ABC):
 
         self_T_new_pose = reference_T_new_origin.inverse() @ new_origin_reference_T_self
 
-        list_self_T_corner = [
-            HomogeneousTransformationMatrix3Dimensional.from_point_rotation_matrix(
-                point=corner.to_point_3_dimensional()
-                if isinstance(corner, Point2Dimensional)
-                else corner
-            ).to_np()
-            for corner in self.get_points()
-        ]
-
-        list_reference_T_corner = [
-            self_T_new_pose.to_np() @ self_T_corner
-            for self_T_corner in list_self_T_corner
-        ]
-
+        self_P_corners = self._corner_coordinates
         dimensionality = len(self.axes())
-        list_reference_P_corner = [
-            reference_T_corner[:dimensionality, 3:]
-            for reference_T_corner in list_reference_T_corner
-        ]
-
-        min_corner = np.min(list_reference_P_corner, axis=0).flatten()
-        max_corner = np.max(list_reference_P_corner, axis=0).flatten()
+        self_T_corners = np.tile(np.eye(4), (len(self_P_corners), 1, 1))
+        self_T_corners[:, :dimensionality, 3] = self_P_corners
+        reference_T_corners = self_T_new_pose.to_np() @ self_T_corners
+        reference_P_corners = reference_T_corners[:, :dimensionality, 3]
 
         return self.__class__.from_array_bounds(
-            lower=min_corner, upper=max_corner, origin=reference_T_new_origin
+            lower=np.min(reference_P_corners, axis=0),
+            upper=np.max(reference_P_corners, axis=0),
+            origin=reference_T_new_origin,
         )
 
     def intersection_with(self, *, other: Self) -> Self | None:
@@ -1697,6 +1692,16 @@ class VolumetricBoundingBox(AxisAlignedBox[Point3Dimensional]):
     @property
     def _ordered_intervals(self) -> tuple[SimpleInterval, ...]:
         return (self.x_interval, self.y_interval, self.z_interval)
+
+    @property
+    def _corner_coordinates(self) -> list[tuple[float, ...]]:
+        return list(
+            itertools.product(
+                (self.min_x, self.max_x),
+                (self.min_y, self.max_y),
+                (self.min_z, self.max_z),
+            )
+        )
 
     @property
     def x_interval(self) -> SimpleInterval:
@@ -1909,10 +1914,7 @@ class VolumetricBoundingBox(AxisAlignedBox[Point3Dimensional]):
         :return: A list of Point3Dimensional objects representing the corners of the bounding box.
         """
         return [
-            Point3Dimensional(x, y, z)
-            for x in (self.min_x, self.max_x)
-            for y in (self.min_y, self.max_y)
-            for z in (self.min_z, self.max_z)
+            Point3Dimensional(*coordinates) for coordinates in self._corner_coordinates
         ]
 
     @classmethod
@@ -2027,6 +2029,12 @@ class PlanarBoundingBox(AxisAlignedBox[Point2Dimensional]):
     @property
     def _ordered_intervals(self) -> tuple[SimpleInterval, ...]:
         return (self.x_interval, self.y_interval)
+
+    @property
+    def _corner_coordinates(self) -> list[tuple[float, ...]]:
+        return list(
+            itertools.product((self.min_x, self.max_x), (self.min_y, self.max_y))
+        )
 
     @property
     def x_interval(self) -> SimpleInterval:
@@ -2163,9 +2171,8 @@ class PlanarBoundingBox(AxisAlignedBox[Point2Dimensional]):
         :return: A list of Point2Dimensional objects representing the corners of the bounding box.
         """
         return [
-            Point2Dimensional(x, y, reference_frame=self.origin.reference_frame)
-            for x in (self.min_x, self.max_x)
-            for y in (self.min_y, self.max_y)
+            Point2Dimensional(*coordinates, reference_frame=self.origin.reference_frame)
+            for coordinates in self._corner_coordinates
         ]
 
     def __eq__(self, other: PlanarBoundingBox) -> bool:
