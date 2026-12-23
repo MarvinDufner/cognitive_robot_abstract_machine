@@ -14,6 +14,7 @@ import rclpy
 from rclpy.node import Node
 from sqlalchemy.orm import sessionmaker
 
+from giskardpy import motion_statechart
 from giskardpy.exceptions import NoControlledJointsError
 from semantic_digital_twin.adapters.ros import background_node
 from cramph.ros.statechart_fetching import StatechartFetchServer
@@ -38,6 +39,7 @@ from giskardpy.middleware.ros2.world_updates import (
     OutgoingWorldUpdates,
 )
 from giskardpy.qp.qp_controller_config import QPControllerConfig
+from krrood.class_diagrams.utils import classes_of_package
 from krrood.ormatic.utils import create_engine
 from krrood.patterns.caching import clear_memoization_cache
 from semantic_digital_twin.adapters.ros.tf_publisher import TFPublisher
@@ -232,6 +234,10 @@ class Giskard:
         You usually don't need to call this.
         """
         node_logger = background_node.get_node().get_logger()
+        # Reading an offer imports the classes of its nodes; doing it now spares the
+        # first run that wait.
+        node_logger.info("Loading the motion nodes.")
+        classes_of_package(motion_statechart)
         node_logger.info("Building the world.")
         self.debug_expression_publishing = DebugExpressionPublishing(
             ros_node=background_node.get_node(), publishes_markers=False
