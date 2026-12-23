@@ -4,6 +4,8 @@ Tests for the synchronizers that write ROS topics and tf frames into the world s
 
 from __future__ import annotations
 
+import signal
+import time
 from dataclasses import dataclass, fields
 from typing_extensions import Any, Optional
 
@@ -13,6 +15,7 @@ from nav_msgs.msg import Odometry
 from numpy.testing import assert_allclose
 from rclpy._rclpy_pybind11 import RCLError
 from rclpy.node import Node
+from rclpy.publisher import Publisher
 from rclpy.subscription import Subscription
 from sensor_msgs.msg import JointState
 
@@ -26,6 +29,7 @@ from semantic_digital_twin.adapters.ros.input_synchronization import (
     TfFrameSynchronizer,
     TopicInputSynchronizer,
 )
+from semantic_digital_twin.adapters.ros.ros2_node import PolledNode
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.exceptions import (
     AlreadyTrackedByTfFrameError,
@@ -859,3 +863,71 @@ def test_tracking_a_connection_without_six_degrees_of_freedom_is_rejected(
         synchronizer.track(
             connection=connection, tf_parent_frame="map", tf_child_frame="odom"
         )
+
+
+# %% receiving only when a loop asks
+
+
+def wait_for_a_subscriber(publisher: Publisher) -> None:
+    """
+    Return as soon as a subscriber is connected to ``publisher``, after five seconds at
+    the latest.
+    """
+    deadline = time.monotonic() + 5.0
+    while publisher.get_subscription_count() == 0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def test_a_polled_node_receives_the_latest_message_only_when_asked(rclpy_node):
+    """
+    A subscriber on a polled node holds nothing until the pending messages are received,
+    and then the newest of them.
+    """
+    polled_node = PolledNode(owner=rclpy_node, name_suffix="polled")
+    publisher = rclpy_node.create_publisher(JointState, "/polled_joint_states", 10)
+    subscriber = LatestJointStateSynchronizer(
+        world=World(), node=polled_node.node, topic_name="polled_joint_states"
+    )
+    wait_for_a_subscriber(publisher)
+
+    for position in (0.1, 0.2, 0.3):
+        publisher.publish(joint_state_message("joint", position))
+    time.sleep(0.3)
+    received_before_asking = subscriber.latest_message
+    polled_node.receive_pending_messages()
+    received_after_asking = subscriber.latest_message
+    polled_node.destroy()
+
+    assert received_before_asking is None
+    assert list(received_after_asking.position) == [0.3]
+
+
+def test_an_interrupt_while_a_message_is_unpacked_reaches_the_loop(
+    rclpy_node, monkeypatch
+):
+    """
+    The interrupt that stops the robot arrives as itself, also when it comes while the
+    message is converted from its serialized form.
+    """
+    polled_node = PolledNode(owner=rclpy_node, name_suffix="polled")
+    publisher = rclpy_node.create_publisher(JointState, "/interrupted_states", 10)
+    LatestJointStateSynchronizer(
+        world=World(), node=polled_node.node, topic_name="interrupted_states"
+    )
+    wait_for_a_subscriber(publisher)
+    publisher.publish(joint_state_message("joint", 0.1))
+    time.sleep(0.3)
+    create_message = JointState.__init__
+
+    def interrupt_and_create_message(message: JointState, **values: Any) -> None:
+        signal.raise_signal(signal.SIGUSR1)
+        create_message(message, **values)
+
+    monkeypatch.setattr(JointState, "__init__", interrupt_and_create_message)
+    previous_handler = signal.signal(signal.SIGUSR1, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            polled_node.receive_pending_messages()
+    finally:
+        polled_node.destroy()
+        signal.signal(signal.SIGUSR1, previous_handler)

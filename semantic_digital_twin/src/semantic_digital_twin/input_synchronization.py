@@ -58,6 +58,19 @@ class InputSynchronizer(ABC):
         return None
 
 
+class InputReceiver(ABC):
+    """
+    Receives messages only when it is asked to, while whoever asks waits.
+    """
+
+    @abstractmethod
+    def receive_pending_messages(self) -> None:
+        """
+        Hand every message that arrived since the last call to whoever subscribed to it,
+        oldest first.
+        """
+
+
 @dataclass(kw_only=True)
 class WorldStateInputs:
     """
@@ -72,6 +85,12 @@ class WorldStateInputs:
     synchronizers: list[InputSynchronizer] = field(default_factory=list)
     """
     The inputs, applied in the order they were added.
+    """
+
+    receivers: list[InputReceiver] = field(default_factory=list)
+    """
+    What the inputs subscribe with that receives nothing by itself, asked before the
+    inputs are applied.
     """
 
     reapplies_inputs: bool = False
@@ -127,10 +146,13 @@ class WorldStateInputs:
 
     def apply_inputs(self) -> bool:
         """
-        Write all inputs into the world state, in the order they were added.
+        Write all inputs into the world state, in the order they were added, with what
+        :attr:`receivers` have received by now.
 
         :return: Whether any of them wrote something.
         """
+        for receiver in self.receivers:
+            receiver.receive_pending_messages()
         wrote_something = False
         for synchronizer in self.synchronizers:
             wrote_something |= synchronizer.apply()
