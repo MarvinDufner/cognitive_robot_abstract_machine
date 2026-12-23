@@ -7,12 +7,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import rdflib
 from typing_extensions import TYPE_CHECKING
 
 from krrood.exceptions import DataclassException
 
 if TYPE_CHECKING:
+    import rdflib
+
     from krrood.entity_query_language.predicate import Symbol
     from krrood.ontomatic.property_descriptor.property_descriptor import (
         PropertyDescriptor,

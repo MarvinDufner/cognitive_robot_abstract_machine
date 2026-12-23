@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
-from typing_extensions import Iterable, Iterator, TypeVar
+from typing_extensions import TYPE_CHECKING, Iterable, Iterator, TypeVar
 
 import krrood.random_events.variable
 from krrood.random_events.product_algebra import Event
@@ -68,9 +68,12 @@ from krrood.probabilistic_models.causal_structure.identification import (
     DeclaredAdjustmentPolicy,
     InvalidDeclaredAdjustmentRefusal,
 )
-from krrood.probabilistic_models.causal_structure.learning import LearnedCausalStructure
-
 from krrood.entity_query_language.backends import GenerativeBackend
+
+if TYPE_CHECKING:
+    from krrood.probabilistic_models.causal_structure.learning import (
+        LearnedCausalStructure,
+    )
 
 T = TypeVar("T")
 
