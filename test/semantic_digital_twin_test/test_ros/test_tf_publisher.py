@@ -9,7 +9,12 @@ from tf2_py import LookupException
 from semantic_digital_twin.adapters.ros.semdt_to_ros2_converters import (
     HomogeneousTransformationMatrix3DimensionalToRos2Converter,
 )
-from semantic_digital_twin.adapters.ros.tf_publisher import TFPublisher, TfFrameNames
+from semantic_digital_twin.adapters.ros import tf_publisher as tf_publisher_module
+from semantic_digital_twin.adapters.ros.tf_publisher import (
+    ExistingTfFrames,
+    TFPublisher,
+    TfFrameNames,
+)
 from semantic_digital_twin.adapters.ros.tfwrapper import TFWrapper
 from semantic_digital_twin.adapters.ros.visualization.viz_marker import (
     VizMarkerPublisher,
@@ -673,3 +678,24 @@ def test_a_body_named_after_a_path_keeps_its_slashes_in_its_frame(
         time=Time(),
     )
     tf_wrapper.stop()
+
+
+# %% listening to existing frames
+
+
+def test_only_the_rest_of_the_listening_time_is_waited_for(rclpy_node, monkeypatch):
+    """
+    Listening that began earlier shortens the wait for the frames already on tf.
+    """
+    waits = []
+    existing_tf_frames = ExistingTfFrames(node=rclpy_node)
+    monkeypatch.setattr(tf_publisher_module, "sleep", waits.append)
+    monkeypatch.setattr(
+        tf_publisher_module,
+        "monotonic",
+        lambda: existing_tf_frames._listening_since + 4.0,
+    )
+
+    existing_tf_frames.finish_listening(listening_time=5.0)
+
+    assert waits == [pytest.approx(1.0)]

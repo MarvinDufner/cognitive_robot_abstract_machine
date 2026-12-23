@@ -40,7 +40,10 @@ from giskardpy.middleware.ros2.world_updates import (
 from giskardpy.qp.qp_controller_config import QPControllerConfig
 from krrood.ormatic.utils import create_engine
 from krrood.patterns.caching import clear_memoization_cache
-from semantic_digital_twin.adapters.ros.tf_publisher import TFPublisher
+from semantic_digital_twin.adapters.ros.tf_publisher import (
+    ExistingTfFrames,
+    TFPublisher,
+)
 from semantic_digital_twin.adapters.ros.visualization.collision_viz_marker import (
     CollisionVisualizationMarkerPublisher,
 )
@@ -139,6 +142,11 @@ class Giskard:
     Shares changes of the world with other processes.
     """
 
+    existing_tf_frames: ExistingTfFrames | None = field(init=False, default=None)
+    """
+    Collects the frames others already publish on tf, from the start of :meth:`setup`.
+    """
+
     tf_publisher: TFPublisher | None = field(init=False, default=None)
     """
     Publishes the frames of the world on tf.
@@ -232,6 +240,8 @@ class Giskard:
         You usually don't need to call this.
         """
         node_logger = background_node.get_node().get_logger()
+        # Listening takes seconds, so it goes on while everything else is set up.
+        self.existing_tf_frames = ExistingTfFrames(node=background_node.get_node())
         node_logger.info("Building the world.")
         self.debug_expression_publishing = DebugExpressionPublishing(
             ros_node=background_node.get_node(), publishes_markers=False
@@ -361,6 +371,7 @@ class Giskard:
             node=background_node.get_node(),
             world=self.world,
             wait_for_existing_tf=self.existing_tf_waiting_time,
+            existing_tf_frames=self.existing_tf_frames,
         )
         if not self.publishes_visualization_markers:
             return

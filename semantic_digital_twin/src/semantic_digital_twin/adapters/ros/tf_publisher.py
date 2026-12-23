@@ -8,7 +8,7 @@ import logging
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from enum import StrEnum
-from time import sleep
+from time import monotonic, sleep
 from uuid import UUID
 
 import numpy as np
@@ -252,6 +252,43 @@ class TfPublisherModelCallback(ModelChangeCallback, HasROS2Node):
 
 
 @dataclass(eq=False, kw_only=True)
+class ExistingTfFrames(HasROS2Node):
+    """
+    The frames others publish on tf, collected from the moment this is created.
+    """
+
+    _tf_wrapper: TFWrapper = field(init=False, repr=False)
+    """
+    Listens to tf.
+    """
+
+    _listening_since: float = field(init=False, repr=False)
+    """
+    When the listening began, on the clock of :func:`time.monotonic`.
+    """
+
+    def __post_init__(self) -> None:
+        """
+        Start listening.
+        """
+        self._tf_wrapper = TFWrapper(node=self.node)
+        self._listening_since = monotonic()
+
+    def finish_listening(self, *, listening_time: float) -> set[str]:
+        """
+        Stop listening once `listening_time` passed since the listening began.
+
+        :param listening_time: The seconds after which the frames count as complete.
+        :return: The names of all frames heard of.
+        """
+        elapsed = monotonic() - self._listening_since
+        sleep(max(0.0, listening_time - elapsed))
+        frame_names = set(self._tf_wrapper.get_tf_frames())
+        self._tf_wrapper.stop()
+        return frame_names
+
+
+@dataclass(eq=False, kw_only=True)
 class TFPublisher(StateChangeCallback, HasROS2Node):
     """
     On state change, publishes the TF tree of the world.
@@ -369,6 +406,7 @@ class TFPublisher(StateChangeCallback, HasROS2Node):
         world: World,
         node: Node,
         wait_for_existing_tf: int = 5,
+        existing_tf_frames: ExistingTfFrames | None = None,
     ) -> Self:
         """
         Checks if any kinematic structure entity is already published in tf and ignores
@@ -377,11 +415,13 @@ class TFPublisher(StateChangeCallback, HasROS2Node):
         :param world: The world for which to create the TF publisher.
         :param node: The ROS2 node used to create the publisher.
         :param wait_for_existing_tf: The time to wait for existing tf to be published.
+        :param existing_tf_frames: Listens to the existing tf already, so that only the
+            rest of ``wait_for_existing_tf`` is waited for.
         """
-        tf_wrapper = TFWrapper(node=node)
-        sleep(wait_for_existing_tf)
-        all_frames = set(tf_wrapper.get_tf_frames())
-        tf_wrapper.stop()
+        existing_tf_frames = existing_tf_frames or ExistingTfFrames(node=node)
+        all_frames = existing_tf_frames.finish_listening(
+            listening_time=wait_for_existing_tf
+        )
         ignored_bodies = set(
             kse
             for kse in world.kinematic_structure_entities
