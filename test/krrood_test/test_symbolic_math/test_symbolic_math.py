@@ -1406,6 +1406,51 @@ class TestVector:
 
 
 class TestSubstitutionCache:
+    def test_constant_arguments_give_the_same_result_as_symbolic_ones(self):
+        """
+        Constant arguments, which are evaluated numerically, give the value the
+        expression built for symbolic arguments has at those constants.
+        """
+
+        @sm.substitution_cache
+        def _scaled_difference(minuend: sm.Vector, subtrahend: sm.Vector) -> sm.Vector:
+            return sm.sin(minuend[0]) * (minuend - subtrahend)
+
+        minuend = sm.Vector([0.3, -2.0, 5.0])
+        subtrahend = sm.Vector([1.5, 0.1, -7.0])
+        variables = sm.Vector([sm.FloatVariable(name) for name in ("a", "b", "c")])
+
+        constant_result = _scaled_difference(minuend, subtrahend)
+        symbolic_result = _scaled_difference(variables, subtrahend)
+
+        assert constant_result.is_constant()
+        assert not symbolic_result.is_constant()
+        assert constant_result.to_np() == pytest.approx(
+            symbolic_result.substitute(
+                old_variables=symbolic_result.free_variables(),
+                new_variables=[
+                    {"a": 0.3, "b": -2.0, "c": 5.0}[variable.name]
+                    for variable in symbolic_result.free_variables()
+                ],
+            ).to_np(),
+            abs=1e-15,
+        )
+
+    def test_constant_arguments_keep_other_variables_of_the_method(self):
+        """
+        A method reading a variable that is not among its arguments keeps it in the
+        result, even when every argument is constant.
+        """
+        other = sm.FloatVariable("other")
+
+        @sm.substitution_cache
+        def add_other(vector: sm.Vector) -> sm.Vector:
+            return vector + other
+
+        result = add_other(sm.Vector([1.0, 2.0]))
+
+        assert result.free_variables() == [other]
+
     def test_substitution_cache_args(self):
         @sm.substitution_cache
         def add_vectors(v1: sm.Vector, v2: sm.Vector | None = None) -> sm.Vector:
@@ -1770,9 +1815,7 @@ class TestMatrix:
         assert isinstance(m[:2, :2], sm.Matrix)
 
     @pytest.mark.parametrize("shape", [(1, 5), (3, 1), (2, 3)])
-    def test_a_constant_matrix_evaluates_as_its_compiled_function_does(
-        self, *, shape
-    ):
+    def test_a_constant_matrix_evaluates_as_its_compiled_function_does(self, *, shape):
         matrix = sm.Matrix(np.arange(shape[0] * shape[1], dtype=float).reshape(shape))
         compiled = matrix.compile(
             parameters=VariableParameters.from_lists([]), sparse=False

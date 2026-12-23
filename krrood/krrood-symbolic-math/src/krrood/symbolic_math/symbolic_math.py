@@ -2962,8 +2962,47 @@ def substitution_cache(method):
 
         return variable_kwargs
 
+    def _create_numeric_function(
+        expression: SymbolicMathType | Any, variables: list[FloatVariable]
+    ) -> ca.Function | None:
+        """
+        :param expression: What the method returned for the placeholders.
+        :param variables: The placeholders.
+        :return: The function computing `expression` from numbers for `variables`, or
+            None if `expression` is not a single one or depends on anything else.
+        """
+        if not isinstance(expression, SymbolicMathType) or not variables:
+            return None
+        function = ca.Function(
+            "numeric_function",
+            [to_sx(variables)],
+            [ca.densify(expression.casadi_sx)],
+            {"allow_free": True},
+        )
+        return None if function.has_free() else function
+
+    def _evaluate_numerically(
+        expression: SymbolicMathType,
+        numeric_function: ca.Function,
+        arguments: list[SymbolicMathType],
+    ) -> SymbolicMathType:
+        """
+        :return: `expression` with the constant `arguments` in place of its
+            placeholders, without building the graph that computes it.
+        """
+        values = np.concatenate(
+            [ca.DM(argument.casadi_sx).full().ravel() for argument in arguments]
+        )
+        result = copy.copy(expression)
+        result.casadi_sx = ca.SX(numeric_function(values))
+        return result
+
     @wraps(method)
     def wrapper(*args, **kwargs):
+        """
+        :return: What ``method`` returns for the arguments, from the expression it built
+            for the first arguments of the same kind.
+        """
         signature = inspect.signature(method)
         bound_arguments = signature.bind(*args, **kwargs)
         bound_arguments.apply_defaults()
@@ -2979,9 +3018,24 @@ def substitution_cache(method):
             result = method(**variable_kwargs)
 
             variables = _variables_from_kwargs(variable_kwargs)
-            cache[cache_key] = (result, variables)
+            cache[cache_key] = (
+                result,
+                variables,
+                _create_numeric_function(result, variables),
+            )
 
-        expression, variables = cache[cache_key]
+        expression, variables, numeric_function = cache[cache_key]
+        symbolic_arguments = [
+            argument
+            for argument in bound_arguments.arguments.values()
+            if isinstance(argument, SymbolicMathType)
+        ]
+        if numeric_function is not None and all(
+            argument.is_constant() for argument in symbolic_arguments
+        ):
+            return _evaluate_numerically(
+                expression, numeric_function, symbolic_arguments
+            )
         substitutions = _variables_from_kwargs(bound_arguments.arguments)
         if isinstance(expression, tuple):
             return (
