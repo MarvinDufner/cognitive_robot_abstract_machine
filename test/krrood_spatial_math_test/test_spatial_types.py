@@ -2755,3 +2755,22 @@ class TestTheReferenceFrameIsInheritedAsAField:
             declaration.name for declaration in dataclasses.fields(spatial_type)
         }
         assert declared <= inherited
+
+
+# %% yaw of a numeric rotation
+
+
+@pytest.mark.parametrize(
+    "roll, pitch, yaw",
+    [(0.0, 0.0, 0.0), (0.0, 0.0, 3.0), (0.4, -0.7, -2.5), (0.2, np.pi / 2, 1.0)],
+)
+def test_yaw_of_a_numeric_matrix_is_the_symbolic_one(roll, pitch, yaw):
+    """
+    The numeric yaw equals the one of :attr:`RotationMatrix.rpy`, also where the pitch
+    leaves it undetermined.
+    """
+    rotation = RotationMatrix.from_rpy(roll=roll, pitch=pitch, yaw=yaw)
+
+    assert HomogeneousTransformationMatrix3Dimensional.yaw_of_numeric_matrix(
+        matrix=rotation.to_np()
+    ) == pytest.approx(float(rotation.rpy[2]), abs=1e-12)
