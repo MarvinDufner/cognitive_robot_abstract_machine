@@ -227,6 +227,18 @@ def test_a_condition_set_outside_a_modification_closes_a_block_of_its_own(sender
     assert (change.owner, change.kind) == (second, TransitionKind.PAUSE)
 
 
+def test_compiling_records_no_change(sender):
+    """
+    Working out which conditions take effect changes none of them, so the other copies
+    of the statechart have nothing to repeat.
+    """
+    block_count = len(sender.structure_change_recorder.change_blocks)
+
+    sender.compiler.compile()
+
+    assert len(sender.structure_change_recorder.change_blocks) == block_count
+
+
 def test_a_condition_set_twice_in_one_modification_is_written_once(sender):
     """
     The block holds the condition once, with the value it has when the block closes.
