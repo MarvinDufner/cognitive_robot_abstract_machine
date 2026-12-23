@@ -1076,9 +1076,9 @@ def synchronized_attribute_modification(func):
         if not self._world._model_manager.has_open_modification:
             raise MissingWorldModificationContextError(function=func)
 
-        object_before_change = to_json(self)
+        object_before_change = self.to_json_with_references()
         result = func(self, *args, **kwargs)
-        object_after_change = to_json(self)
+        object_after_change = self.to_json_with_references()
 
         tracker = WorldEntityWithIDKwargsTracker.from_world(world=self._world)
         tracker_kwargs = tracker.create_kwargs()
