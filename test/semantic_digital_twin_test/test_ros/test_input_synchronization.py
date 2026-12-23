@@ -859,3 +859,55 @@ def test_tracking_a_connection_without_six_degrees_of_freedom_is_rejected(
         synchronizer.track(
             connection=connection, tf_parent_frame="map", tf_child_frame="odom"
         )
+
+
+# %% what joint state messages list
+
+
+def test_joints_listed_without_a_position_are_left_alone(
+    rclpy_node, world_with_two_connections
+):
+    """
+    A message may list more joints than it reports positions for, which leaves the
+    others where they are.
+    """
+    world, first_connection, second_connection = world_with_two_connections
+    second_connection.position = 0.3
+    synchronizer = LatestJointStateSynchronizer(
+        world=world, node=rclpy_node, topic_name="joint_states"
+    )
+    message = JointState()
+    message.name = [first_connection.name.name, second_connection.name.name]
+    message.position = [0.42]
+    synchronizer.latest_message = message
+
+    synchronizer.apply()
+
+    assert first_connection.position == pytest.approx(0.42)
+    assert second_connection.position == pytest.approx(0.3)
+
+
+def test_joints_reported_in_another_order_are_written_where_they_belong(
+    rclpy_node, world_with_two_connections
+):
+    """
+    The joints a message lists are looked up anew when they differ from the last one's.
+    """
+    world, first_connection, second_connection = world_with_two_connections
+    synchronizer = LatestJointStateSynchronizer(
+        world=world, node=rclpy_node, topic_name="joint_states"
+    )
+    reported = [
+        [(first_connection, 0.1), (second_connection, 0.2)],
+        [(second_connection, 0.3), (first_connection, 0.4)],
+    ]
+
+    for positions in reported:
+        message = JointState()
+        message.name = [connection.name.name for connection, _ in positions]
+        message.position = [position for _, position in positions]
+        synchronizer.latest_message = message
+        synchronizer.apply()
+
+    assert first_connection.position == pytest.approx(0.4)
+    assert second_connection.position == pytest.approx(0.3)

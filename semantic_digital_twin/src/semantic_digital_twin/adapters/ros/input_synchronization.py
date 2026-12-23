@@ -7,9 +7,11 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
+import numpy as np
 from nav_msgs.msg import Odometry
+from numpy.typing import NDArray
 from sensor_msgs.msg import JointState
-from typing_extensions import Union
+from typing_extensions import TYPE_CHECKING, Union
 
 from semantic_digital_twin.adapters.ros.latest_message_subscriber import (
     LatestMessageSubscriber,
@@ -35,6 +37,9 @@ from semantic_digital_twin.world_description.connections import (
     DifferentialDrive,
     OmniDrive,
 )
+
+if TYPE_CHECKING:
+    from semantic_digital_twin.world import ModelRevision
 
 # %% base classes
 
@@ -71,6 +76,44 @@ class TopicInputSynchronizer(
 
 
 @dataclass(kw_only=True)
+class ReportedJoints:
+    """
+    Where the positions of joint state messages listing the same joints go in the state
+    of a world.
+    """
+
+    names: list[str]
+    """
+    The names of the joints, as the messages list them.
+    """
+
+    revision: ModelRevision
+    """
+    The structure of the world the joints were looked up in.
+    """
+
+    message_indices: NDArray[np.intp]
+    """
+    Which positions of a message are written.
+    """
+
+    state_indices: NDArray[np.intp]
+    """
+    The column of the world state each of them is written to.
+    """
+
+    offsets: NDArray[np.float64]
+    """
+    The offset of the connection of each of them.
+    """
+
+    multipliers: NDArray[np.float64]
+    """
+    The multiplier of the connection of each of them.
+    """
+
+
+@dataclass(kw_only=True)
 class JointStateInputSynchronizer(TopicInputSynchronizer[JointState], ABC):
     """
     Writes the positions of a joint state message into the world state.
@@ -80,16 +123,60 @@ class JointStateInputSynchronizer(TopicInputSynchronizer[JointState], ABC):
     message put them.
     """
 
+    _latest_reported_joints: ReportedJoints | None = field(
+        init=False, default=None, repr=False
+    )
+    """
+    The joints of the message applied last, None before the first one.
+    """
+
     def apply_message(self, *, message: JointState) -> None:
-        for joint_name, position in zip(message.name, message.position):
-            connection: ActiveConnection1DOF = self.world.get_connection_by_name(
-                name=joint_name
+        # a message may list joints without reporting positions for them
+        joints = self._reported_joints(
+            joint_names=message.name[: len(message.position)]
+        )
+        positions = np.asarray(message.position)[joints.message_indices]
+        self.world.state.positions[joints.state_indices] = (
+            positions - joints.offsets
+        ) / joints.multipliers
+
+    def _reported_joints(self, *, joint_names: list[str]) -> ReportedJoints:
+        """
+        :param joint_names: The names a message lists.
+        :return: Where to write their positions, looked up anew only if the names or the
+            world model changed since the last message.
+        """
+        revision = self.world.get_world_model_manager().revision
+        joints = self._latest_reported_joints
+        if (
+            joints is not None
+            and joints.revision == revision
+            and joints.names == joint_names
+        ):
+            return joints
+        written = [
+            (message_index, connection)
+            for message_index, connection in enumerate(
+                self.world.get_connection_by_name(name=joint_name)
+                for joint_name in joint_names
             )
-            if not self.writes(connection=connection):
-                continue
-            self.world.state[connection.raw_dof.id].position = (
-                position - connection.offset
-            ) / connection.multiplier
+            if self.writes(connection=connection)
+        ]
+        self._latest_reported_joints = ReportedJoints(
+            names=list(joint_names),
+            revision=revision,
+            message_indices=np.array([index for index, _ in written], dtype=np.intp),
+            state_indices=np.array(
+                [
+                    self.world.state._index[connection.raw_dof.id]
+                    for _, connection in written
+                ],
+                dtype=np.intp,
+            ),
+            offsets=np.array([connection.offset for _, connection in written]),
+            multipliers=np.array([connection.multiplier for _, connection in written]),
+        )
+        return self._latest_reported_joints
 
     def writes(self, *, connection: ActiveConnection1DOF) -> bool:
         """
