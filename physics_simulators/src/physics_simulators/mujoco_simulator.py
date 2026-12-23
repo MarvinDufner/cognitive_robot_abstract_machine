@@ -843,7 +843,8 @@ class MujocoSimulator(BaseSimulator):
         ):
             return get_actuator
         actuator = get_actuator.result
-        if numpy.isclose(actuator.ctrl[0], value):
+        # numpy.isclose, without what it spends on supporting arrays
+        if abs(actuator.ctrl[0] - value) <= 1e-8 + 1e-5 * abs(value):
             return SimulatorCallbackResult(
                 type=SimulatorCallbackResult.ResultType.SUCCESS_WITHOUT_EXECUTION,
                 info=f"Actuator {actuator_name} is already controlled to {value}",
