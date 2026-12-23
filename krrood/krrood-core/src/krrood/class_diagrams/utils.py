@@ -9,6 +9,7 @@ import importlib
 import inspect
 import os
 import pkgutil
+import re
 import sys
 import types
 import typing
@@ -324,19 +325,71 @@ class TypeHintResolutionResult:
 
 
 def get_and_resolve_generic_type_hints_of_object_using_substitutions(
-    object_: Any, substitution: dict[TypeVar, type]
+    object_: type, substitution: dict[TypeVar, type]
 ) -> dict[str, TypeHintResolutionResult]:
     """
-    Resolve generic type hints of an object using a substitution dictionary.
+    Resolve the generic type hints of a class that a substitution dictionary changes.
 
-    :param object_: The object to resolve generic type hints of.
+    :param object_: The class to resolve generic type hints of.
     :param substitution: The substitution dictionary to use for resolving generic type
         hints.
-    :return: A dictionary mapping type variable names to TypeHintResolutionResult
-        objects.
+    :return: The resolution of every type hint that mentions a type variable of the
+        substitution, by the name of the annotated attribute. No other hint is
+        evaluated.
+    :raises CouldNotResolveType: If one of these type hints cannot be resolved.
     """
-    type_hints = get_type_hints_of_object(object_)
-    return {name: resolve_type(hint, substitution) for name, hint in type_hints.items()}
+    declaring_classes = {
+        name: base
+        for base in reversed(object_.__mro__)
+        for name in vars(base).get("__annotations__", {})
+    }
+    results = {}
+    for name, declaring_class in declaring_classes.items():
+        annotation = vars(declaring_class)["__annotations__"][name]
+        module = sys.modules.get(declaring_class.__module__)
+        if not is_changed_by_substitution(
+            annotation=annotation,
+            namespace={} if module is None else vars(module),
+            substitution=substitution,
+        ):
+            continue
+        declaration = type(
+            declaring_class.__name__,
+            (),
+            {
+                "__module__": declaring_class.__module__,
+                "__annotations__": {name: annotation},
+            },
+        )
+        type_hints = evaluate_type_hints(object_=declaration, name_resolver=object_)
+        results[name] = resolve_type(type_hints[name], substitution)
+    return results
+
+
+def is_changed_by_substitution(
+    *, annotation: Any, namespace: dict[str, Any], substitution: dict[TypeVar, type]
+) -> bool:
+    """
+    Tell, without evaluating an annotation, whether a substitution can change it.
+
+    .. note::
+        A generic alias imported only under ``TYPE_CHECKING`` or read from a module is
+        not recognized by its bare name.
+
+    :param annotation: The annotation, as written or already evaluated.
+    :param namespace: The names the module declaring the annotation binds.
+    :param substitution: The types that replace type variables.
+    :return: Whether the annotation may mention a type variable of the substitution.
+    """
+    if not isinstance(annotation, str):
+        return True
+    names_of_type_variables = {type_variable.__name__ for type_variable in substitution}
+    return any(
+        resolve_type(namespace[name], substitution).resolved
+        if name in namespace
+        else name in names_of_type_variables
+        for name in re.findall(r"\w+", annotation)
+    )
 
 
 def resolve_type(
@@ -415,19 +468,41 @@ def get_type_hints_of_object(
     :return: The type hints of the object as a dictionary.
     :raises CouldNotResolveType: If a type hint cannot be resolved.
     """
-    if namespace:
-        local_namespace = dict(namespace)
-    else:
-        local_namespace = {}
+    return evaluate_type_hints(
+        object_=object_,
+        name_resolver=object_,
+        namespace=dict(namespace),
+        wrapped_class=wrapped_class,
+    )
+
+
+def evaluate_type_hints(
+    *,
+    object_: Any,
+    name_resolver: Any,
+    namespace: dict[str, Any] | None = None,
+    wrapped_class: WrappedClass | None = None,
+) -> dict[str, Any]:
+    """
+    Evaluate the type hints of an object, looking up the names its module does not bind.
+
+    :param object_: The object whose type hints are evaluated.
+    :param name_resolver: The object :func:`resolve_name_in_hierarchy` starts from.
+    :param namespace: The names known before any is looked up.
+    :param wrapped_class: The class diagram node passed on to
+        :func:`resolve_name_in_hierarchy`.
+    :return: The type hints of the object as a dictionary.
+    :raises CouldNotResolveType: If a type hint cannot be resolved.
+    """
+    local_namespace = dict(namespace or {})
     while True:
         try:
-            type_hints = typing_extensions.get_type_hints(
+            return typing_extensions.get_type_hints(
                 object_, include_extras=True, localns=local_namespace
             )
-            break
         except NameError as name_error:
             object_from_name = resolve_name_in_hierarchy(
-                name_error.name, object_, wrapped_class=wrapped_class
+                name_error.name, name_resolver, wrapped_class=wrapped_class
             )
             local_namespace[name_error.name] = object_from_name
         except TypeError as type_error:
@@ -440,7 +515,6 @@ def get_type_hints_of_object(
                 extra_information=f"Could not get type hints for {object_} due to TypeError: {type_error}. This may be"
                 f" caused by a type hint that cannot be resolved.",
             ) from type_error
-    return type_hints
 
 
 @lru_cache(maxsize=None)

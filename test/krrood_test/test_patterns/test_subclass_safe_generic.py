@@ -50,6 +50,10 @@ from ..dataset.measurement_readings import (
     Reading,
     UnitType,
 )
+from ..dataset.generic_fields_next_to_unresolvable_annotation import (
+    LabelledContainer,
+    LabelledNumberContainer,
+)
 from ..dataset.classes_with_generic import (
     FirstGeneric,
     SubClassGenericThatUpdatesGenericTypeToBuiltInType,
@@ -288,6 +292,20 @@ def test_subclass_safe_generic_type_resolution_failure_does_not_kill_class_defin
     )
     instance = _IntStorage(required=1)
     assert instance.items == []
+
+
+def test_an_unresolvable_annotation_without_type_parameters_does_not_stop_narrowing():
+    """
+    A field whose type cannot be resolved keeps its annotation, and the fields that
+    mention the bound type parameter are narrowed nevertheless.
+    """
+    types_by_name = {f.name: f.type for f in fields(LabelledNumberContainer)}
+
+    assert types_by_name == {
+        "label": LabelledContainer.__annotations__["label"],
+        "content": int,
+        "shelf": list[int],
+    }
 
 
 def test_subclass_safe_generic_propagates_non_transient_resolution_errors():
