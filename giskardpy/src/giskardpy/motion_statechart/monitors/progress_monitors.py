@@ -295,25 +295,23 @@ class NoMonitoredTaskApproachingItsGoal(MotionStatechartNode, EndedByOwner):
         """
         :return: Per monitored task, whether it runs.
         """
-        return np.array(
-            [
-                task.life_cycle_state == LifeCycleValue.RUNNING
-                for task in self.monitored_tasks
-            ],
-            dtype=bool,
-        )
+        life_cycles = self.statechart.life_cycle_state.data
+        return life_cycles[self._task_indices()] == LifeCycleValue.RUNNING
+
+    def _task_indices(self) -> NDArray[np.intp]:
+        """
+        :return: Per monitored task, its index in the states of the statechart.
+        """
+        return np.array([task.index for task in self.monitored_tasks], dtype=np.intp)
 
     def _judged(self) -> NDArray[np.bool_]:
         """
         :return: Per monitored task, whether it runs and has not reached its goal, the
             only tasks whose progress is judged.
         """
-        return self._running() & np.array(
-            [
-                task.observation_state != ObservationStateValue.TRUE
-                for task in self.monitored_tasks
-            ],
-            dtype=bool,
+        observations = self.statechart.observation_state.data
+        return self._running() & (
+            observations[self._task_indices()] != ObservationStateValue.TRUE
         )
 
     def on_start(self) -> None:
