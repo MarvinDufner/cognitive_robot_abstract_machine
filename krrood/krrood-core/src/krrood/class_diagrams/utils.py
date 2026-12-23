@@ -4,6 +4,7 @@ Resolution of the type hints of a class from the source files it is defined in.
 
 from __future__ import annotations
 
+import ast
 import builtins
 import importlib
 import inspect
@@ -457,8 +458,23 @@ def _scope_from_imports_by_mtime(source_path: str, mtime: float) -> DeferredImpo
     :return: The import scope dictionary for *source_path*.
     """
     return get_scope_from_imports(
-        file_path=source_path, defers_type_checking_imports=True
+        file_path=source_path,
+        tree=_parsed_source(source_path, mtime),
+        defers_type_checking_imports=True,
     )
+
+
+@lru_cache(maxsize=None)
+def _parsed_source(source_path: str, mtime: float) -> ast.Module:
+    """
+    :param source_path: Path to a source file.
+    :param mtime: Last-modification time of *source_path*, which makes the cache forget
+        the file once it changes on disk.
+    :return: The syntax tree of the file, shared between callers, which must not change
+        it.
+    """
+    with open(source_path, "r") as source_file:
+        return ast.parse(source_file.read(), filename=source_path)
 
 
 def _cached_scope_from_imports(source_path: str) -> DeferredImportScope:
@@ -495,6 +511,16 @@ class ModulesThatFinishedInitializing(metaclass=SingletonMeta):
     Names of the modules seen finished so far.
     """
 
+    unfinished_module_names: set[str] = field(default_factory=set, init=False)
+    """
+    Names of the modules that were still executing when they were looked at last.
+    """
+
+    known_module_count: int = field(default=0, init=False)
+    """
+    How many modules ``sys.modules`` held when it was last searched for new ones.
+    """
+
     def count_finished_modules(self) -> int:
         """
         Count the modules that have finished executing.
@@ -503,9 +529,15 @@ class ModulesThatFinishedInitializing(metaclass=SingletonMeta):
         same value guarantee that nothing relevant to an in-progress circular import
         could have changed in between.
         """
-        for name in set(sys.modules).difference(self.finished_module_names):
+        if len(sys.modules) != self.known_module_count:
+            self.known_module_count = len(sys.modules)
+            self.unfinished_module_names = set(sys.modules).difference(
+                self.finished_module_names
+            )
+        for name in list(self.unfinished_module_names):
             specification = getattr(sys.modules.get(name), "__spec__", None)
             if not getattr(specification, "_initializing", False):
+                self.unfinished_module_names.remove(name)
                 self.finished_module_names.add(name)
         return len(self.finished_module_names)
 
@@ -526,7 +558,9 @@ def _fallback_scope_for_import_generation(
     :return: The freshly computed import scope for *source_path*.
     """
     return get_scope_from_imports(
-        file_path=source_path, defers_type_checking_imports=True
+        file_path=source_path,
+        tree=_parsed_source(source_path, os.path.getmtime(source_path)),
+        defers_type_checking_imports=True,
     )
 
 
