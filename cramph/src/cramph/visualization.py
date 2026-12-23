@@ -135,6 +135,13 @@ class RvizVisualization(WorldVisualization):
     publisher's own.
     """
 
+    minimum_period: float = field(default=1 / 30, kw_only=True)
+    """
+    The wall-clock seconds at least between two updates of the frames or of the
+    collision results, so a run faster than real time is not held up by drawing states
+    nobody sees.
+    """
+
     publisher: VizMarkerPublisher | None = field(default=None, init=False)
     """
     The marker publisher, while this visualization runs.
@@ -163,10 +170,13 @@ class RvizVisualization(WorldVisualization):
                 else self.marker_alpha
             ),
             tf_publisher=tf_publisher,
+            minimum_period=self.minimum_period,
         )
         cleanup.callback(self._stop_publisher, publisher=self.publisher)
         if self.collision_visualization:
-            self.publisher.with_collision_visualization()
+            self.publisher.with_collision_visualization(
+                minimum_period=self.minimum_period
+            )
 
     def _prefixed_tf_publisher(
         self, *, world: World, cleanup: ExitStack
@@ -183,6 +193,7 @@ class RvizVisualization(WorldVisualization):
             node=self.ros_node,
             _world=world,
             frame_names=TfFrameNames(prefix=self.frame_prefix),
+            minimum_period=self.minimum_period,
         )
         cleanup.callback(tf_publisher.stop)
         return tf_publisher

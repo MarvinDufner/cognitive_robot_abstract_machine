@@ -5,10 +5,11 @@ Publishes the kinematic structure of a world as tf frames.
 from __future__ import annotations
 
 import logging
+import math
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from enum import StrEnum
-from time import sleep
+from time import monotonic, sleep
 from uuid import UUID
 
 import numpy as np
@@ -289,6 +290,22 @@ class TFPublisher(StateChangeCallback, HasROS2Node):
     Only published every n-th state update.
     """
 
+    minimum_period: float = field(default=0.0, kw_only=True)
+    """
+    The wall-clock seconds between two published state updates at least; updates in
+    between are left out, except for the last one before :meth:`stop`.
+    """
+
+    _latest_publication: float = field(init=False, default=-math.inf, repr=False)
+    """
+    When a state update was published last, on the clock of :func:`time.monotonic`.
+    """
+
+    _left_out_an_update: bool = field(init=False, default=False, repr=False)
+    """
+    Whether the world changed since a state update was published last.
+    """
+
     frame_names: TfFrameNames = field(default_factory=TfFrameNames, kw_only=True)
     """
     The tf frame name of every entity this publisher publishes.
@@ -341,6 +358,8 @@ class TFPublisher(StateChangeCallback, HasROS2Node):
         The model callback registers itself on the world, so stopping only the state
         callback would leave it publishing on a node that may already be gone.
         """
+        if self._left_out_an_update:
+            self._publish_state()
         self.tf_model_callback.stop()
         if self.root_link_pub is not None:
             self.node.destroy_publisher(self.root_link_pub)
@@ -396,5 +415,16 @@ class TFPublisher(StateChangeCallback, HasROS2Node):
     def on_state_change(self, **kwargs):
         if self._world.state.version % self.throttle_state_updates != 0:
             return
+        if monotonic() - self._latest_publication < self.minimum_period:
+            self._left_out_an_update = True
+            return
+        self._publish_state()
+
+    def _publish_state(self) -> None:
+        """
+        Publish where every frame is now.
+        """
+        self._latest_publication = monotonic()
+        self._left_out_an_update = False
         self.tf_model_callback.update_tf_message()
         self.tf_pub.publish(self.tf_model_callback.tf_message)

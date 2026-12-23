@@ -4,6 +4,7 @@ Publishes the results of collision checks as RViz markers.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from enum import IntEnum, auto
@@ -142,6 +143,16 @@ class CollisionVisualizationMarkerPublisher(CollisionConsumer, HasROS2Node):
     Publish only on every nth collision check to reduce ROS traffic.
     """
 
+    minimum_period: float = field(kw_only=True, default=0.0)
+    """
+    The wall-clock seconds between two published markers at least.
+    """
+
+    _latest_publication: float = field(init=False, default=-math.inf)
+    """
+    When a marker was published last, on the clock of :func:`time.monotonic`.
+    """
+
     line_width: float = field(kw_only=True, default=0.005)
     """
     Width of the contact line segments in meters.
@@ -227,6 +238,10 @@ class CollisionVisualizationMarkerPublisher(CollisionConsumer, HasROS2Node):
         self._call_counter += 1
         if self._call_counter % self.throttle != 0:
             return
+        now = time.monotonic()
+        if now - self._latest_publication < self.minimum_period:
+            return
+        self._latest_publication = now
         classified_contacts = [
             ClassifiedContact(
                 contact=contact, proximity=self._classify_proximity(contact=contact)

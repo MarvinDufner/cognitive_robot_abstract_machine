@@ -175,6 +175,11 @@ class VizMarkerPublisher(ModelChangeCallback, HasROS2Node):
     started here while nothing does.
     """
 
+    minimum_period: float = field(default=0.0, kw_only=True)
+    """
+    The :attr:`TFPublisher.minimum_period` of a tf publisher started here.
+    """
+
     _collision_publisher: CollisionVisualizationMarkerPublisher | None = field(
         init=False, default=None
     )
@@ -233,7 +238,9 @@ class VizMarkerPublisher(ModelChangeCallback, HasROS2Node):
             )
         if publishers:
             return publishers[0]
-        self._started_tf_publisher = TFPublisher(_world=self._world, node=self.node)
+        self._started_tf_publisher = TFPublisher(
+            _world=self._world, node=self.node, minimum_period=self.minimum_period
+        )
         return self._started_tf_publisher
 
     def stop(self):
