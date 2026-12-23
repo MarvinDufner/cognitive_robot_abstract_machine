@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field, InitVar
+from functools import cached_property
 from typing_extensions import TYPE_CHECKING
 
 import numpy as np
@@ -60,12 +61,6 @@ class QPController:
     Solves the QP once every control cycle.
     """
 
-    debugger: QuadraticProgramDebugger = field(init=False)
-    """
-    Labels the rows and columns of the QP with the names of its constraints and degrees
-    of freedom, for debugging.
-    """
-
     active_world_state_indices: NDArray[np.intp] = field(init=False)
     """
     Positions in :attr:`world_state_symbols` of the variables the constraints depend on.
@@ -109,9 +104,14 @@ class QPController:
             life_cycle_symbols=self.life_cycle_variables,
             float_variables=self.float_variables,
         )
-        self.debugger = QuadraticProgramDebugger(
-            qp_data_symbolic=self.qp_data_factory.qp_data
-        )
+
+    @cached_property
+    def debugger(self) -> QuadraticProgramDebugger:
+        """
+        Labels the rows and columns of the QP with the names of its constraints and
+        degrees of freedom, for debugging.
+        """
+        return QuadraticProgramDebugger(qp_data_symbolic=self.qp_data_factory.qp_data)
 
     def _set_active_degrees_of_freedom(
         self, *, degrees_of_freedom: list[DegreeOfFreedom]
