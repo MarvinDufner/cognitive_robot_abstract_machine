@@ -361,6 +361,10 @@ class Giskard:
             node=background_node.get_node(),
             world=self.world,
             wait_for_existing_tf=self.existing_tf_waiting_time,
+            # A control cycle changes the world twice, by what it measured and by what
+            # it commands. Three quarters of a cycle let one of the two through.
+            minimum_period=0.75
+            * self.qp_controller_config.control_time_step.total_seconds(),
         )
         if not self.publishes_visualization_markers:
             return

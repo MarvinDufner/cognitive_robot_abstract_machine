@@ -388,6 +388,7 @@ class TFPublisher(StateChangeCallback, HasROS2Node):
         world: World,
         node: Node,
         wait_for_existing_tf: int = 5,
+        minimum_period: float = 0.0,
     ) -> Self:
         """
         Checks if any kinematic structure entity is already published in tf and ignores
@@ -396,6 +397,7 @@ class TFPublisher(StateChangeCallback, HasROS2Node):
         :param world: The world for which to create the TF publisher.
         :param node: The ROS2 node used to create the publisher.
         :param wait_for_existing_tf: The time to wait for existing tf to be published.
+        :param minimum_period: See :attr:`minimum_period`.
         """
         tf_wrapper = TFWrapper(node=node)
         sleep(wait_for_existing_tf)
@@ -409,6 +411,7 @@ class TFPublisher(StateChangeCallback, HasROS2Node):
         return cls(
             node=node,
             _world=world,
+            minimum_period=minimum_period,
             ignored_kinematic_structure_entities=ignored_bodies,
         )
 
