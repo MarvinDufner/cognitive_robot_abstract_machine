@@ -2235,3 +2235,58 @@ def test_a_visual_mesh_within_mujocos_face_limit_is_left_as_it_is(tmp_path):
     assert sorted(int(count) for count in model.mesh_facenum) == sorted(
         [len(trimesh.load(collision).faces), len(trimesh.load(visual).faces)]
     )
+
+
+# %% contacts within the environment
+
+
+@pytest.mark.parametrize("environment_touches_itself", [True, False])
+def test_only_furniture_stops_touching_furniture(environment_touches_itself):
+    """
+    A door that overlaps its cabinet touches it unless the environment is kept from
+    touching itself, while a box resting on the cabinet touches it either way.
+    """
+    world = World()
+    cabinet, door, box = [
+        Body(
+            name=PrefixedName(name=name),
+            collision=ShapeCollection(shapes=[Box(scale=Scale(x=1, y=1, z=1))]),
+        )
+        for name in ("cabinet", "door", "box")
+    ]
+    with world.modify_world():
+        world.add_connection(
+            connection=ScrewAxisConnection.create_with_dofs(
+                world=world,
+                parent=cabinet,
+                child=door,
+                screw_axis=ScrewAxisConnection.create_revolute_screw_axis(
+                    axis=Vector3Dimensional.Z(reference_frame=cabinet)
+                ),
+            )
+        )
+        world.add_connection(
+            connection=Connection6DoF.create_with_dofs(
+                world=world, parent=cabinet, child=box
+            )
+        )
+    box.parent_connection.origin = (
+        HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            z=0.99, reference_frame=cabinet
+        )
+    )
+    simulation = MujocoSim(
+        world=world,
+        headless=True,
+        builder=MujocoBuilder(environment_touches_itself=environment_touches_itself),
+    )
+    model, data = simulation.simulator._mj_model, simulation.simulator._mj_data
+
+    mujoco.mj_forward(model, data)
+
+    touching = {
+        frozenset(model.body(model.geom_bodyid[geom]).name for geom in contact.geom)
+        for contact in data.contact
+    }
+    assert frozenset(("cabinet", "box")) in touching
+    assert (frozenset(("cabinet", "door")) in touching) == environment_touches_itself
