@@ -673,3 +673,27 @@ def test_a_body_named_after_a_path_keeps_its_slashes_in_its_frame(
         time=Time(),
     )
     tf_wrapper.stop()
+
+
+# %% rate limit
+
+
+def test_updates_within_the_minimum_period_are_left_out_except_the_last(
+    rclpy_node, pr2_world_copy
+):
+    """
+    Within the minimum period only the first state update is published, and stopping
+    publishes the state the world was left in.
+    """
+    tf_publisher = TFPublisher(
+        node=rclpy_node, _world=pr2_world_copy, minimum_period=3600.0
+    )
+    tf_publisher.tf_pub = MagicMock()
+
+    for _ in range(3):
+        pr2_world_copy.notify_state_change()
+    published_while_running = tf_publisher.tf_pub.publish.call_count
+    tf_publisher.stop()
+
+    assert published_while_running == 0
+    assert tf_publisher.tf_pub.publish.call_count == 1
