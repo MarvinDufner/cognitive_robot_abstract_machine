@@ -12,6 +12,9 @@ from krrood.entity_query_language.verbalization import grammar as grammar_packag
 from krrood.entity_query_language.verbalization.grammar.framework.phrase_rule import (
     PhraseRule,
 )
+from krrood.entity_query_language.verbalization.grammar.framework.phrase_rule_module import (
+    PhraseRuleModule,
+)
 from krrood.patterns.specificity_ranking import concrete_subclasses
 
 # %% loading the grammar package's rules
@@ -46,9 +49,11 @@ class PhraseRuleRegistry:
         """
         :return: One instance of every concrete :class:`PhraseRule` subclass loaded when
             this is called whose :attr:`PhraseRule.joins_grammar` is ``True``: those of the
-            grammar package, and those of any other module, such as a krrood part's own
-            constructs.
+            grammar package, those of every :class:`PhraseRuleModule`, and those of any
+            other module.
         """
+        for phrase_rule_module in concrete_subclasses(PhraseRuleModule):
+            importlib.import_module(phrase_rule_module.module_name)
         return [
             rule_class()
             for rule_class in concrete_subclasses(PhraseRule)
