@@ -10,7 +10,6 @@ from http import HTTPStatus
 from pathlib import Path
 from uuid import UUID
 
-import mujoco
 from typing_extensions import TYPE_CHECKING, Callable, Any
 
 from krrood.adapters.exceptions import UntrackedObjectError
@@ -20,6 +19,7 @@ from semantic_digital_twin.datastructures.definitions import JointStateType
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 
 if TYPE_CHECKING:
+    import mujoco
     from krrood_spatial_math.spatial_types import ScrewAxis
     from semantic_digital_twin.semantic_annotations.semantic_relationship import (
         IsSemanticRelationship,
