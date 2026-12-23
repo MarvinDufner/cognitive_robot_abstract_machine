@@ -29,6 +29,7 @@ from krrood.adapters.json_field import JSONField
 from krrood.adapters.json_serializer import from_json, to_json
 from krrood.entity_query_language.factories import a, variable
 from krrood.entity_query_language.query.match import Match
+from krrood.utils import get_full_class_name
 from semantic_digital_twin.world import World
 
 # %% helpers
@@ -110,6 +111,24 @@ def statechart_with_a_perception_node_that_chose_its_child() -> Statechart:
     statechart.add_node(node=choosing)
     with statechart.modify():
         choosing.adopt_chosen_child(child=ConstTrueNode(name="look left"))
+    return statechart
+
+
+def statechart_with_a_perception_node_watching_a_later_motion_node() -> Statechart:
+    """
+    :return: A statechart whose perception node, written first, refers to the node the
+        motion framework ticks, written second.
+    """
+    statechart = empty_statechart()
+    reach = node_reaching()
+    statechart.add_node(
+        node=NodeObservingTheOppositeOfAnObservationPredicate(
+            name="watch",
+            watched_node=reach,
+            ticking_framework=Framework.ROBOKUDO,
+        )
+    )
+    statechart.add_node(node=reach)
     return statechart
 
 
@@ -303,6 +322,33 @@ def test_a_node_referring_to_a_node_another_framework_ticks_refers_to_its_stand_
     )
     read_watching, read_looking = read.nodes
     assert read_watching.watched_node is read_looking
+
+
+# %% nodes referring to other nodes
+
+
+def test_a_node_others_refer_to_is_written_once() -> None:
+    """
+    The document names the class of a node only where the node itself is written.
+    """
+    statechart = statechart_with_a_perception_node_watching_a_later_motion_node()
+    document = json.dumps(statechart.to_json())
+    assert document.count(get_full_class_name(NodeSucceedingOnObservingTrue)) == 1
+
+
+def test_a_reference_inside_a_node_read_as_a_stand_in_hides_no_node() -> None:
+    """
+    A framework that skips the node holding the reference still reads the node it refers
+    to as itself.
+    """
+    statechart = statechart_with_a_perception_node_watching_a_later_motion_node()
+    watch, reach = read_statechart(
+        statechart=statechart, framework=Framework.GISKARDPY
+    ).nodes
+    assert [type(watch), type(reach)] == [
+        StructureCopyNode,
+        NodeSucceedingOnObservingTrue,
+    ]
 
 
 # %% a node choosing its child

@@ -102,6 +102,12 @@ class NodeJSONKey(StrEnum):
     node deserializes to the same instance.
     """
 
+    IS_REFERENCE = "is_reference"
+    """
+    Present where a node is written as a reference to its document, which another place
+    of the same document holds, see :class:`NodesWrittenOnce`.
+    """
+
     TICKING_FRAMEWORK = "ticking_framework"
     """
     The key of :attr:`StatechartNode.ticking_framework`, which a reader looks at before
@@ -1321,6 +1327,29 @@ class StatechartNode(SubclassJSONSerializer, metaclass=ABCMeta):
 
     def to_json(self, **kwargs: Any) -> dict[str, Any]:
         """
+        :return: The document of this node, see :meth:`to_document`, or a reference to
+            it if the document being written holds it elsewhere, see
+            :class:`NodesWrittenOnce`.
+        """
+        if NodesWrittenOnce.is_written_elsewhere(node=self, to_json_kwargs=kwargs):
+            return {
+                JSONField.TYPE: get_full_class_name(self._document_type),
+                NodeJSONKey.NODE_ID: self._node_id,
+                NodeJSONKey.IS_REFERENCE: True,
+            }
+        return self.to_document(**kwargs)
+
+    @property
+    def _document_type(self) -> type[StatechartNode]:
+        """
+        :return: The class a reader of the document of this node reads it with.
+        """
+        if self.ticking_framework is None:
+            return self.deserialized_type
+        return self.stand_in_type
+
+    def to_document(self, **kwargs: Any) -> dict[str, Any]:
+        """
         A node that a framework ticks is written as the document of its stand-in, which
         carries the document of the node, see :class:`ReadingFramework`.
 
@@ -1359,6 +1388,8 @@ class StatechartNode(SubclassJSONSerializer, metaclass=ABCMeta):
         node_id = data[NodeJSONKey.NODE_ID]
         if tracker.has(key=node_id):
             return tracker.get(key=node_id)
+        if NodeJSONKey.IS_REFERENCE in data:
+            data = tracker.documents_by_node_id[node_id]
         serialized_ticked_node = data.get(NodeJSONKey.TICKED_NODE)
         if serialized_ticked_node is not None and ReadingFramework.is_ticked_by_reader(
             ticking_framework=from_json(data[NodeJSONKey.TICKING_FRAMEWORK]),
@@ -2678,6 +2709,14 @@ class DeserializedNodeTracker(DeserializedObjectTracker[str, StatechartNode]):
     :meth:`from_statechart`.
     """
 
+    documents_by_node_id: dict[str, dict[str, Any]] = field(
+        init=False, default_factory=dict
+    )
+    """
+    The documents of the nodes that every other place refers to by their id, see
+    :class:`NodesWrittenOnce`.
+    """
+
     _statechart: Statechart | None = field(init=False, default=None)
     """
     The statechart to look up the nodes in that were not deserialized from the document.
@@ -2712,6 +2751,34 @@ class DeserializedNodeTracker(DeserializedObjectTracker[str, StatechartNode]):
         if self._statechart is None:
             return None
         return self._statechart.find_node_by_id(node_id=node_id)
+
+
+@dataclass(kw_only=True)
+class NodesWrittenOnce(SerializationKeywordArgument):
+    """
+    The nodes whose documents a document of several nodes holds in one place each, so
+    that every node referring to one of them is written with a reference to it.
+
+    The reader finds them in :attr:`DeserializedNodeTracker.documents_by_node_id`.
+    """
+
+    node_ids: set[str]
+    """
+    The ids of the nodes.
+    """
+
+    @classmethod
+    def is_written_elsewhere(
+        cls, *, node: StatechartNode, to_json_kwargs: dict[str, Any]
+    ) -> bool:
+        """
+        :param node: The node about to be written.
+        :param to_json_kwargs: The keyword arguments of a ``to_json`` call.
+        :return: Whether the document being written holds the document of `node` in a
+            place of its own.
+        """
+        written_once = to_json_kwargs.get(cls._keyword())
+        return written_once is not None and node._node_id in written_once.node_ids
 
 
 @dataclass(kw_only=True)
