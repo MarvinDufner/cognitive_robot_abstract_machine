@@ -138,14 +138,14 @@ class WorldStateInputs:
 
     def synchronize(self) -> None:
         """
-        Write all inputs into the world state and announce the change.
+        Write all inputs into the world state and announce them as one change.
 
         Nothing is announced when no input wrote, because announcing recomputes the
         forward kinematics and reaches every observer of the world.
         """
-        if not self.apply_inputs():
-            return
-        self.announce_state()
+        with self.world.batch_state_changes():
+            if self.apply_inputs():
+                self.announce_state()
 
     def synchronize_and_announce(self) -> None:
         """
@@ -155,8 +155,9 @@ class WorldStateInputs:
         Use this where nothing else announces, so that the observers of the world do not
         go stale.
         """
-        self.apply_inputs()
-        self.announce_state()
+        with self.world.batch_state_changes():
+            self.apply_inputs()
+            self.announce_state()
 
     def announce_state(self) -> None:
         """

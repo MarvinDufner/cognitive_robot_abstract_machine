@@ -36,6 +36,8 @@ from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
     Vector3Dimensional,
 )
+from semantic_digital_twin.input_synchronization import WorldStateInputs
+from semantic_digital_twin.testing import StateChangeCounter
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     ActiveConnection1DOF,
@@ -859,3 +861,34 @@ def test_tracking_a_connection_without_six_degrees_of_freedom_is_rejected(
         synchronizer.track(
             connection=connection, tf_parent_frame="map", tf_child_frame="odom"
         )
+
+
+# %% what one cycle writes and announces
+
+
+def test_all_inputs_of_a_cycle_are_announced_as_one_change(
+    rclpy_node, omni_drive_world: World
+):
+    """
+    Writing a pose announces the world state, yet a cycle with several inputs announces
+    it once, with the kinematics up to date.
+    """
+    [drive] = omni_drive_world.get_connections_by_type(connection_type=OmniDrive)
+    synchronizers = [
+        OdometrySynchronizer(
+            world=omni_drive_world,
+            node=rclpy_node,
+            topic_name="odometry",
+            connection=drive,
+        )
+        for _ in range(2)
+    ]
+    pose = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(x=1.0, yaw=0.5)
+    for synchronizer in synchronizers:
+        synchronizer.latest_message = odometry_message(pose)
+    counter = StateChangeCounter(_world=omni_drive_world)
+
+    WorldStateInputs(world=omni_drive_world, synchronizers=synchronizers).synchronize()
+
+    assert counter.count == 1
+    assert_allclose(drive.child.global_transform, pose, atol=1e-9)
