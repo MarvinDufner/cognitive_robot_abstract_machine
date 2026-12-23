@@ -3904,3 +3904,61 @@ def test_computing_descendants_leaves_the_children_unchanged():
     assert world.compute_child_kinematic_structure_entities(
         kinematic_structure_entity=bodies[0]
     ) == [bodies[1]]
+
+
+# %% finding entities by their id
+
+
+def test_every_entity_is_found_by_its_id(world_setup):
+    world, l1, l2, bf, r1, r2 = world_setup
+    annotations = [Handle(root=l1), Handle(root=l1)]
+    with world.modify_world():
+        for annotation in annotations:
+            world._add_semantic_annotation(semantic_annotation=annotation)
+
+    for entity in [
+        *world.kinematic_structure_entities,
+        *world.connections,
+        *world.degrees_of_freedom,
+        *annotations,
+    ]:
+        assert world.find_world_entity_with_id(entity_id=entity.id) is entity
+
+
+def test_a_moved_connection_is_found_by_its_new_id_only(world_setup):
+    world, l1, l2, bf, r1, r2 = world_setup
+    connection = r2.parent_connection
+    id_before_moving = connection.id
+
+    with world.modify_world():
+        world.move_branch(branch_root=r2, new_parent=l1)
+
+    assert world.find_world_entity_with_id(entity_id=id_before_moving) is None
+    assert world.find_world_entity_with_id(entity_id=connection.id) is connection
+
+
+def test_a_removed_annotation_is_not_found_by_its_id(world_setup):
+    world, l1, l2, bf, r1, r2 = world_setup
+    annotation = Handle(root=l1)
+    with world.modify_world():
+        world.add_semantic_annotation(semantic_annotation=annotation)
+    with world.modify_world():
+        world.remove_semantic_annotation(semantic_annotation=annotation)
+
+    assert world.find_world_entity_with_id(entity_id=annotation.id) is None
+
+
+def test_merged_entities_are_found_inside_the_surrounding_modification(world_setup):
+    world, l1, l2, bf, r1, r2 = world_setup
+    other = World.create_with_root_body(root_body_name="other_root")
+    with other.modify_world():
+        other.add_semantic_annotation(semantic_annotation=Handle(root=other.root))
+    assert world.get_semantic_annotations_by_type(semantic_annotation_type=Handle) == []
+
+    with world.modify_world():
+        world.merge_world(other=other)
+        [handle] = world.get_semantic_annotations_by_type(
+            semantic_annotation_type=Handle
+        )
+
+    assert handle.root.name.name == "other_root"
