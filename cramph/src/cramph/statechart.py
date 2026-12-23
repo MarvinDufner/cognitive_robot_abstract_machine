@@ -51,6 +51,8 @@ from cramph.node import (
     DeserializedNodeTracker,
     EndStatechart,
     GenericStatechartNode,
+    NodeJSONKey,
+    NodesWrittenOnce,
     StatechartNode,
     TransitionCondition,
 )
@@ -1217,11 +1219,17 @@ class Statechart(SubclassJSONSerializer):
             :meth:`add_nodes_from_json` adds to a statechart holding the nodes before
             them.
         """
-        kwargs = {**kwargs, **WorldEntityReferenceWriter().create_kwargs()}
         written_nodes = self.nodes[first_node_index:stop_node_index]
+        kwargs = {
+            **kwargs,
+            **WorldEntityReferenceWriter().create_kwargs(),
+            **NodesWrittenOnce(
+                node_ids={node._node_id for node in written_nodes}
+            ).create_kwargs(),
+        }
         return {
             StatechartJSONKey.NODES: [
-                to_json(node, **kwargs) for node in written_nodes
+                node.to_document(**kwargs) for node in written_nodes
             ],
             StatechartJSONKey.CONDITIONS: [
                 condition.to_json(**kwargs)
@@ -1296,7 +1304,11 @@ class Statechart(SubclassJSONSerializer):
         Registers the written nodes, then their transition conditions, then hands every
         goal holding one of them its children in the order it was written with.
         """
-        DeserializedNodeTracker.from_kwargs(from_json_kwargs=kwargs)
+        tracker = DeserializedNodeTracker.from_kwargs(from_json_kwargs=kwargs)
+        tracker.documents_by_node_id = {
+            json_data[NodeJSONKey.NODE_ID]: json_data
+            for json_data in data[StatechartJSONKey.NODES]
+        }
         for json_data in data[StatechartJSONKey.NODES]:
             node = from_json(json_data, **kwargs)
             self._register_node(node=node)
