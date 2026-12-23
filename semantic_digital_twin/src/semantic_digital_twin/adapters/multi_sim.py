@@ -66,7 +66,7 @@ from krrood_spatial_math.spatial_types import (
 )
 from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Floor
-from semantic_digital_twin.world import World
+from semantic_digital_twin.world import ModelRevision, World
 from semantic_digital_twin.world_description.connections import (
     ScrewAxisConnection,
     ActiveConnection1DOF,
@@ -2040,14 +2040,14 @@ class MujocoConnectionJoints(Generic[ConnectionType], SubClassSafeGeneric, ABC):
         """
         return {}
 
-    def measured_positions(
-        self, *, simulator: MujocoSimulator
-    ) -> dict[DegreeOfFreedom, float]:
+    def measured_qpos_addresses(
+        self, *, model: mujoco.MjModel
+    ) -> dict[DegreeOfFreedom, int]:
         """
-        :param simulator: The simulator running the model.
-        :return: The position of each degree of freedom of the connection that the
-            simulation measures beyond its joints' own, such as a drive's odometry; none
-            by default.
+        :param model: The compiled model.
+        :return: Where ``qpos`` holds the position of each degree of freedom of the
+            connection that the simulation measures beyond its joints' own, such as a
+            drive's odometry; none by default.
         """
         return {}
 
@@ -2344,15 +2344,15 @@ class MujocoWheeledDriveJoints(MujocoConnectionJoints[DriveType], ABC):
             entity_type=mujoco.mjtObj.mjOBJ_JOINT,
         )
 
-    def measured_positions(
-        self, *, simulator: MujocoSimulator
-    ) -> dict[DegreeOfFreedom, float]:
+    def measured_qpos_addresses(
+        self, *, model: mujoco.MjModel
+    ) -> dict[DegreeOfFreedom, int]:
         """
-        :param simulator: The simulator running the model.
-        :return: The drive's odometry: the x, y and yaw its joints have reached.
+        :param model: The compiled model.
+        :return: Where ``qpos`` holds the drive's odometry: the x, y and yaw its joints
+            have reached.
         """
-        model = simulator._mj_model
-        measured_positions = {}
+        qpos_addresses = {}
         for axis in self.axes:
             joint_id = mujoco.mj_name2id(
                 model,
@@ -2361,10 +2361,8 @@ class MujocoWheeledDriveJoints(MujocoConnectionJoints[DriveType], ABC):
             )
             if joint_id == -1:
                 continue
-            measured_positions[axis.measured] = float(
-                simulator._mj_data.qpos[model.jnt_qposadr[joint_id]]
-            )
-        return measured_positions
+            qpos_addresses[axis.measured] = int(model.jnt_qposadr[joint_id])
+        return qpos_addresses
 
     def _in_odom(
         self, *, base_velocity: NDArray[numpy.float64]
@@ -4386,6 +4384,108 @@ class JointBackedConnection:
 
 
 @dataclass(kw_only=True)
+class QposBackedPositions:
+    """
+    Degrees of freedom whose positions ``_mj_data.qpos`` holds as they are.
+    """
+
+    state_indices: NDArray[numpy.intp]
+    """
+    The column of each degree of freedom in the world's state.
+    """
+
+    qpos_addresses: NDArray[numpy.intp]
+    """
+    Where ``_mj_data.qpos`` holds the position of each degree of freedom.
+    """
+
+    @classmethod
+    def from_qpos_addresses(
+        cls, *, qpos_addresses: dict[UUID, int], world: World
+    ) -> QposBackedPositions:
+        """
+        :param qpos_addresses: Where ``_mj_data.qpos`` holds the position of each degree
+            of freedom, by the degree of freedom's id.
+        :param world: The world the degrees of freedom belong to.
+        """
+        return cls(
+            state_indices=numpy.array(
+                [world.state._index[dof_id] for dof_id in qpos_addresses],
+                dtype=numpy.intp,
+            ),
+            qpos_addresses=numpy.array(list(qpos_addresses.values()), dtype=numpy.intp),
+        )
+
+
+@dataclass(kw_only=True)
+class ResolvedMujocoModel:
+    """
+    What syncing a world with a compiled MuJoCo model looks up in both, resolved once
+    for as long as neither changes.
+    """
+
+    model: mujoco.MjModel
+    """
+    The compiled model this was resolved in.
+    """
+
+    revision: ModelRevision
+    """
+    The structure of the world this was resolved in.
+    """
+
+    joint_backed_connections: list[JointBackedConnection]
+    """
+    Every connection that a joint of the model can be synced with.
+    """
+
+    joint_positions: QposBackedPositions
+    """
+    The degree of freedom of every joint with a single one, except of a joint that only
+    follows another one.
+    """
+
+    measured_positions: QposBackedPositions
+    """
+    The degrees of freedom measured beyond the joints' own, such as a drive's odometry.
+    """
+
+    robot_bodies: set[Body]
+    """
+    The bodies that belong to a robot.
+    """
+
+    actuator_names: dict[UUID, str]
+    """
+    The name of every actuator in the model, by the actuator's id.
+    """
+
+    actuated_degree_of_freedom_ids: set[UUID]
+    """
+    The id of every degree of freedom an actuator drives.
+    """
+
+    joints_by_degree_of_freedom: dict[UUID, MujocoConnectionJoints]
+    """
+    The realisation of the connection moving each degree of freedom, by the degree of
+    freedom's id.
+    """
+
+    drives: list[MujocoWheeledDriveJoints]
+    """
+    The realisation of every wheeled drive, which may have actuators of its own.
+    """
+
+    inverse_parent_T_connection: dict[
+        UUID, tuple[NDArray[numpy.float64], NDArray[numpy.float64]]
+    ] = field(default_factory=dict)
+    """
+    The position and the quaternion, scalar first, of the parent of a 6DoF connection
+    in the frame of the connection, by the connection's id, as far as asked for.
+    """
+
+
+@dataclass(kw_only=True)
 class MujocoServoCommands:
     """
     What a :class:`MujocoSynchronizer` has commanded its actuators to at one moment.
@@ -4449,6 +4549,13 @@ class MujocoSynchronizer(MultiSimSynchronizer):
 
     _last_sync_time: float = field(init=False, default=0.0, repr=False)
 
+    _latest_resolved_model: ResolvedMujocoModel | None = field(
+        init=False, default=None, repr=False
+    )
+    """
+    The look-ups :attr:`_resolved_model` resolved last.
+    """
+
     _sent_controls: dict[str, float] = field(
         init=False, default_factory=dict, repr=False
     )
@@ -4510,6 +4617,90 @@ class MujocoSynchronizer(MultiSimSynchronizer):
         quat_xyzw = Rotation.from_matrix(pose[:3, :3]).as_quat()
         return xyz, quat_xyzw
 
+    @property
+    def _resolved_model(self) -> ResolvedMujocoModel:
+        """
+        :return: The look-ups for the world's structure and the compiled model as they
+            are now, resolved anew only after either changed.
+        """
+        model = self.simulator._mj_model
+        revision = self._world.get_world_model_manager().revision
+        resolved = self._latest_resolved_model
+        if (
+            resolved is None
+            or resolved.model is not model
+            or resolved.revision != revision
+        ):
+            self._latest_resolved_model = self._resolve_model(
+                model=model, revision=revision
+            )
+        return self._latest_resolved_model
+
+    def _resolve_model(
+        self, *, model: mujoco.MjModel, revision: ModelRevision
+    ) -> ResolvedMujocoModel:
+        """
+        :param model: The compiled model.
+        :param revision: The current structure of the world.
+        :return: The look-ups for both.
+        """
+        joint_backed_connections = list(self._joint_backed_connections())
+        mimic_qpos_addresses = self._mimic_qpos_addresses(
+            joint_backed_connections=joint_backed_connections
+        )
+        all_joints = [
+            MujocoConnectionJoints.from_connection(
+                connection=connection,
+                world=self._world,
+                element_names=self.element_names,
+            )
+            for connection in self._world.connections
+        ]
+        return ResolvedMujocoModel(
+            model=model,
+            revision=revision,
+            joint_backed_connections=joint_backed_connections,
+            joint_positions=QposBackedPositions.from_qpos_addresses(
+                qpos_addresses={
+                    joint_backed.connection.raw_dof.id: joint_backed.qpos_address
+                    for joint_backed in joint_backed_connections
+                    if isinstance(joint_backed.connection, ActiveConnection1DOF)
+                    and joint_backed.qpos_address not in mimic_qpos_addresses
+                },
+                world=self._world,
+            ),
+            measured_positions=QposBackedPositions.from_qpos_addresses(
+                qpos_addresses={
+                    degree_of_freedom.id: qpos_address
+                    for joints in all_joints
+                    for degree_of_freedom, qpos_address in (
+                        joints.measured_qpos_addresses(model=model).items()
+                    )
+                },
+                world=self._world,
+            ),
+            robot_bodies=set(self._world.robot_body_to_robot_mapping),
+            actuator_names={
+                actuator.id: self.element_names.element_name(entity=actuator)
+                for actuator in self._world.actuators
+            },
+            actuated_degree_of_freedom_ids={
+                degree_of_freedom.id
+                for actuator in self._world.actuators
+                for degree_of_freedom in actuator.dofs
+            },
+            joints_by_degree_of_freedom={
+                degree_of_freedom.id: joints
+                for joints in all_joints
+                for degree_of_freedom in joints.connection.dofs
+            },
+            drives=[
+                joints
+                for joints in all_joints
+                if isinstance(joints, MujocoWheeledDriveJoints)
+            ],
+        )
+
     def _joint_backed_connections(self) -> Iterator[JointBackedConnection]:
         """
         Yield every connection that a MuJoCo joint can be synced with, paired
@@ -4555,10 +4746,9 @@ class MujocoSynchronizer(MultiSimSynchronizer):
 
         :return: Whether any connection was read.
         """
-        changed = False
         with self.simulator._model_lock:
-            mimic_qpos_addresses = self._mimic_qpos_addresses()
-            for joint_backed in self._joint_backed_connections():
+            resolved_model = self._resolved_model
+            for joint_backed in resolved_model.joint_backed_connections:
                 connection = joint_backed.connection
                 match connection:
                     case Connection6DoF():
@@ -4566,24 +4756,29 @@ class MujocoSynchronizer(MultiSimSynchronizer):
                             connection=connection,
                             qpos_address=joint_backed.qpos_address,
                         )
-                        changed = True
                     case ActiveConnection1DOF():
-                        if joint_backed.qpos_address in mimic_qpos_addresses:
-                            continue
-                        self._read_1dof_from_qpos(
-                            connection=connection,
-                            qpos_address=joint_backed.qpos_address,
-                        )
-                        changed = True
+                        continue
                     case _:
                         self._warn_unsupported_connection(
                             direction="sim→world", connection=connection
                         )
-            changed = self._read_measured_positions() or changed
-        return changed
+            for backed in (
+                resolved_model.joint_positions,
+                resolved_model.measured_positions,
+            ):
+                self._world.state.positions[backed.state_indices] = (
+                    self.simulator._mj_data.qpos[backed.qpos_addresses]
+                )
+        return bool(
+            resolved_model.joint_backed_connections
+            or len(resolved_model.measured_positions.state_indices)
+        )
 
-    def _mimic_qpos_addresses(self) -> set[int]:
+    def _mimic_qpos_addresses(
+        self, *, joint_backed_connections: list[JointBackedConnection]
+    ) -> set[int]:
         """
+        :param joint_backed_connections: Every connection a joint of the model backs.
         :return: The qpos address of every joint that a MuJoCo equality couples to
             another joint of the same degree of freedom. Such a joint only follows the
             other one, which measures the degree of freedom's position.
@@ -4591,7 +4786,7 @@ class MujocoSynchronizer(MultiSimSynchronizer):
         model = self.simulator._mj_model
         degree_of_freedom_id_by_qpos_address = {
             joint_backed.qpos_address: joint_backed.connection.raw_dof.id
-            for joint_backed in self._joint_backed_connections()
+            for joint_backed in joint_backed_connections
             if isinstance(joint_backed.connection, ActiveConnection1DOF)
         }
         mimic_qpos_addresses = set()
@@ -4613,26 +4808,6 @@ class MujocoSynchronizer(MultiSimSynchronizer):
                 mimic_qpos_addresses.add(int(mimic_address))
         return mimic_qpos_addresses
 
-    def _read_measured_positions(self) -> bool:
-        """
-        Copy into ``world.state`` the positions the simulation measures beyond those of
-        the joints named after their connections, such as a drive's odometry.
-
-        :return: Whether any position was read.
-        """
-        changed = False
-        state = self._world.state
-        for connection in self._world.connections:
-            measured_positions = MujocoConnectionJoints.from_connection(
-                connection=connection,
-                world=self._world,
-                element_names=self.element_names,
-            ).measured_positions(simulator=self.simulator)
-            for degree_of_freedom, position in measured_positions.items():
-                state[degree_of_freedom.id].position = position
-                changed = True
-        return changed
-
     def _write_connections_to_qpos(
         self,
         *,
@@ -4650,12 +4825,11 @@ class MujocoSynchronizer(MultiSimSynchronizer):
             used to find what changed. Must be the same length as ``positions``.
         """
         state_index = self._world.state._index
-        actuator_name_by_dof_id = self._actuator_names_by_degree_of_freedom()
-        robot_bodies = self._world.robot_body_to_robot_mapping
+        resolved_model = self._resolved_model
         # The integrator overwrites a qpos write that lands mid-step, so the write holds
         # the model lock, taken inside the world lock in the order modify_world uses.
         with self.simulator._model_lock:
-            for joint_backed in self._joint_backed_connections():
+            for joint_backed in resolved_model.joint_backed_connections:
                 connection = joint_backed.connection
                 match connection:
                     case Connection6DoF():
@@ -4669,9 +4843,12 @@ class MujocoSynchronizer(MultiSimSynchronizer):
                     case ActiveConnection1DOF():
                         # An actuated joint is commanded by
                         # :meth:`_command_actuators` instead.
-                        if connection.raw_dof.id in actuator_name_by_dof_id:
+                        if (
+                            connection.raw_dof.id
+                            in resolved_model.actuated_degree_of_freedom_ids
+                        ):
                             continue
-                        if connection.child not in robot_bodies:
+                        if connection.child not in resolved_model.robot_bodies:
                             continue
                         self._write_1dof_to_qpos(
                             connection=connection,
@@ -4715,17 +4892,6 @@ class MujocoSynchronizer(MultiSimSynchronizer):
                 set_point + positions[index] - previous_positions[index]
             )
 
-    def _actuator_names_by_degree_of_freedom(self) -> dict[Any, str]:
-        """
-        :return: The name of the actuator driving each actuated degree of freedom, by
-            the degree of freedom's id.
-        """
-        return {
-            degree_of_freedom.id: self.element_names.element_name(entity=actuator)
-            for actuator in self._world.actuators
-            for degree_of_freedom in actuator.dofs
-        }
-
     def _actuator_controls(self) -> dict[str, float]:
         """
         :return: The control input of every actuator, by its name, as the realisation
@@ -4733,37 +4899,24 @@ class MujocoSynchronizer(MultiSimSynchronizer):
             actuator's set point, and of every actuator a realisation builds itself. A
             position servo is controlled by :meth:`_position_servo_control`.
         """
-        connection_by_dof_id = {
-            degree_of_freedom.id: connection
-            for connection in self._world.connections
-            for degree_of_freedom in connection.dofs
-        }
+        resolved_model = self._resolved_model
         controls = {}
         for actuator in self._world.actuators:
             [degree_of_freedom] = actuator.dofs
+            actuator_name = resolved_model.actuator_names[actuator.id]
             if isinstance(actuator, PositionServo):
-                controls[self.element_names.element_name(entity=actuator)] = (
-                    self._position_servo_control(servo=actuator)
-                )
+                controls[actuator_name] = self._position_servo_control(servo=actuator)
                 continue
-            connection = connection_by_dof_id.get(degree_of_freedom.id)
-            controls[self.element_names.element_name(entity=actuator)] = (
+            joints = resolved_model.joints_by_degree_of_freedom.get(
+                degree_of_freedom.id
+            )
+            controls[actuator_name] = (
                 actuator.set_point
-                if connection is None
-                else MujocoConnectionJoints.from_connection(
-                    connection=connection,
-                    world=self._world,
-                    element_names=self.element_names,
-                ).control_of(actuator=actuator)
+                if joints is None
+                else joints.control_of(actuator=actuator)
             )
-        for connection in self._world.connections:
-            controls.update(
-                MujocoConnectionJoints.from_connection(
-                    connection=connection,
-                    world=self._world,
-                    element_names=self.element_names,
-                ).own_actuator_controls()
-            )
+        for drive in resolved_model.drives:
+            controls.update(drive.own_actuator_controls())
         return controls
 
     def _position_servo_control(self, *, servo: PositionServo) -> float:
@@ -4860,47 +5013,55 @@ class MujocoSynchronizer(MultiSimSynchronizer):
         :param connection: The 6DoF connection whose DoFs are written.
         :param qpos_address: Index of the free joint's 7-value qpos block.
         """
-        mj_data = self.simulator._mj_data
-        state = self._world.state
-
-        xyz = mj_data.qpos[qpos_address : qpos_address + 3]
-        qwxyz = mj_data.qpos[qpos_address + 3 : qpos_address + 7]
-
-        mj_T_world = self._make_pose_matrix(
-            xyz=xyz,
-            rotation_matrix=Rotation.from_quat(
-                qwxyz.tolist(), scalar_first=True
-            ).as_matrix(),
+        qpos = self.simulator._mj_data.qpos
+        positions = self._world.state.positions
+        position = numpy.empty(3)
+        quaternion = numpy.empty(4)
+        connection_T_world = self._inverse_parent_T_connection(connection=connection)
+        mujoco.mju_mulPose(
+            position,
+            quaternion,
+            *connection_T_world,
+            qpos[qpos_address : qpos_address + 3],
+            qpos[qpos_address + 3 : qpos_address + 7],
         )
-        parent_T_conn = connection.parent_T_connection_expression.to_np()
-        conn_T_child = (
-            HomogeneousTransformationMatrix3Dimensional.invert_numeric_matrix(
-                f1_T_f2=parent_T_conn
+        # Both signs stand for the same rotation; the one with a positive largest
+        # component is kept.
+        if quaternion[numpy.argmax(numpy.abs(quaternion))] < 0:
+            quaternion = -quaternion
+        for degree_of_freedom, value in (
+            (connection.x, position[0]),
+            (connection.y, position[1]),
+            (connection.z, position[2]),
+            (connection.qw, quaternion[0]),
+            (connection.qx, quaternion[1]),
+            (connection.qy, quaternion[2]),
+            (connection.qz, quaternion[3]),
+        ):
+            positions[self._world.state._index[degree_of_freedom.id]] = value
+
+    def _inverse_parent_T_connection(
+        self, *, connection: Connection6DoF
+    ) -> tuple[NDArray[numpy.float64], NDArray[numpy.float64]]:
+        """
+        :param connection: A 6DoF connection of the world.
+        :return: The position and the quaternion, scalar first, of the parent in the
+            frame of the connection.
+        """
+        inverse_poses = self._resolved_model.inverse_parent_T_connection
+        if connection.id not in inverse_poses:
+            parent_T_connection = connection.parent_T_connection_expression.to_np()
+            quaternion = numpy.empty(4)
+            mujoco.mju_mat2Quat(quaternion, parent_T_connection[:3, :3].flatten())
+            inverse_position, inverse_quaternion = numpy.empty(3), numpy.empty(4)
+            mujoco.mju_negPose(
+                inverse_position,
+                inverse_quaternion,
+                parent_T_connection[:3, 3],
+                quaternion,
             )
-            @ mj_T_world
-        )
-        dof_xyz, dof_quat_xyzw = self._decompose_pose_matrix(pose=conn_T_child)
-
-        state[connection.x.id].position = float(dof_xyz[0])
-        state[connection.y.id].position = float(dof_xyz[1])
-        state[connection.z.id].position = float(dof_xyz[2])
-        state[connection.qw.id].position = float(dof_quat_xyzw[3])
-        state[connection.qx.id].position = float(dof_quat_xyzw[0])
-        state[connection.qy.id].position = float(dof_quat_xyzw[1])
-        state[connection.qz.id].position = float(dof_quat_xyzw[2])
-
-    def _read_1dof_from_qpos(
-        self, *, connection: ActiveConnection1DOF, qpos_address: int
-    ) -> None:
-        """
-        Copy a single MuJoCo qpos slot into ``world.state`` for ``connection``.
-
-        :param connection: The 1DoF connection whose DoF is written.
-        :param qpos_address: Index of the joint's single qpos slot.
-        """
-        self._world.state[connection.raw_dof.id].position = float(
-            self.simulator._mj_data.qpos[qpos_address]
-        )
+            inverse_poses[connection.id] = (inverse_position, inverse_quaternion)
+        return inverse_poses[connection.id]
 
     def _sim_to_world(self) -> None:
         """
@@ -4967,12 +5128,10 @@ class MujocoSynchronizer(MultiSimSynchronizer):
         iqw = state_index[connection.qw.id]
 
         dof_indices = [ix, iy, iz, iqx, iqy, iqz, iqw]
-        if numpy.allclose(
-            positions[dof_indices],
-            previous_positions[dof_indices],
-            atol=1e-4,
-            rtol=1e-4,
-        ):
+        previous = previous_positions[dof_indices]
+        if (
+            abs(positions[dof_indices] - previous) <= 1e-4 + 1e-4 * abs(previous)
+        ).all():
             return
 
         conn_T_child = self._make_pose_matrix(
