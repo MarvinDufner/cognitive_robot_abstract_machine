@@ -2282,14 +2282,12 @@ class StatechartNode(SubclassJSONSerializer, metaclass=ABCMeta):
             :meth:`effective_condition`, in the order of :attr:`conditions`.
         """
         conditions = []
-        for transition_kind in [written.kind for written in self.conditions]:
-            condition = TransitionCondition(kind=transition_kind, owner=self)
-            condition.update_expression(
-                new_expression=self.effective_condition(
-                    transition_kind=transition_kind
-                ),
-                child=self,
+        for written in self.conditions:
+            expression = self.effective_condition(transition_kind=written.kind)
+            condition = TransitionCondition(
+                kind=written.kind, expression=expression, owner=self
             )
+            condition._sanity_check(new_expression=expression)
             conditions.append(condition)
         return conditions
 
