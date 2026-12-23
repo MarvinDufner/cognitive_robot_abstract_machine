@@ -180,6 +180,21 @@ class WorldEntityWithID(WorldEntity, SubclassJSONSerializer, HasID):
     def __hash__(self):
         return self._hash
 
+    def add_to_world(self, *, world: World) -> None:
+        """
+        Extends :meth:`WorldEntity.add_to_world` by registering this entity by its id.
+        """
+        super().add_to_world(world=world)
+        world._world_entities_by_id[self.id] = self
+
+    def remove_from_world(self) -> None:
+        """
+        Extends :meth:`WorldEntity.remove_from_world` by unregistering this entity by its
+        id.
+        """
+        self._world._world_entities_by_id.pop(self.id, None)
+        super().remove_from_world()
+
     def to_json(self, **kwargs) -> dict[str, Any]:
         """
         Like :meth:`SubclassJSONSerializer.to_json`, plus every dataclass field; a world

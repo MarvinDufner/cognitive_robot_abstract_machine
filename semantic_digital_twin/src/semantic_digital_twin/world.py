@@ -757,6 +757,16 @@ class World(HasSimulatorProperties, EuclideanSpace):
     Lookup table to get a world entity by its hash.
     """
 
+    _world_entities_by_id: dict[UUID, WorldEntityWithID] = field(
+        init=False, default_factory=dict, repr=False
+    )
+    """
+    The entities of this world that have an id, by that id.
+
+    Unlike :attr:`_world_entity_hash_table` it tells apart semantic annotations over the
+    same entities.
+    """
+
     _world_lock: threading.RLock = field(
         default_factory=threading.RLock, init=False, repr=False
     )
@@ -1339,6 +1349,7 @@ class World(HasSimulatorProperties, EuclideanSpace):
             ``new_parent``; it must be constant.
         """
         self._world_entity_hash_table.pop(hash(connection), None)
+        self._world_entities_by_id.pop(connection.id, None)
         self.kinematic_structure.remove_edge(
             connection.parent.index, connection.child.index
         )
@@ -1349,6 +1360,7 @@ class World(HasSimulatorProperties, EuclideanSpace):
             new_parent.index, connection.child.index, connection
         )
         self._world_entity_hash_table[hash(connection)] = connection
+        self._world_entities_by_id[connection.id] = connection
 
     def remove_kinematic_structure_entity(
         self, *, kinematic_structure_entity: KinematicStructureEntity
@@ -1948,27 +1960,10 @@ class World(HasSimulatorProperties, EuclideanSpace):
         """
         Find this world's entity with the given id, if it holds one.
 
-        .. note:: Most entities hash like their id and are found in the hash table
-            directly. Connections hash by their parent and child, and semantic
-            annotations by their content, so annotations over the same entities share
-            one table key; those are searched among all entities instead.
-
         :param entity_id: The id of the entity to find.
         :return: The entity of this world carrying that id, or None if it holds none.
         """
-        entity = self._world_entity_hash_table.get(hash(entity_id))
-        if isinstance(entity, WorldEntityWithID) and entity.id == entity_id:
-            return entity
-        return next(
-            (
-                entity
-                for entity in chain(
-                    self._world_entity_hash_table.values(), self.semantic_annotations
-                )
-                if isinstance(entity, WorldEntityWithID) and entity.id == entity_id
-            ),
-            None,
-        )
+        return self._world_entities_by_id.get(entity_id)
 
     def rebind_world_entities(self, *, obj: RelocatableType) -> RelocatableType:
         """
@@ -2195,6 +2190,8 @@ class World(HasSimulatorProperties, EuclideanSpace):
 
             other.simulator_additional_properties.clear()
             other.clear()
+            # a surrounding modification can already query the merged entities
+            clear_memoization_cache(self)
 
     def _replace_with(self, *, other: World) -> None:
         """
@@ -2926,6 +2923,7 @@ class World(HasSimulatorProperties, EuclideanSpace):
         self._clear_world_entities()
         self.state.clear()
         self._world_entity_hash_table.clear()
+        self._world_entities_by_id.clear()
         self._model_manager.model_modification_blocks.clear()
         self._model_manager.current_model_modification_block = (
             WorldModelModificationBlock()
