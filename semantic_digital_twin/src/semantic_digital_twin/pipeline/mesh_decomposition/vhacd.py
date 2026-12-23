@@ -4,16 +4,22 @@ Convex decomposition of meshes with V-HACD.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
+import json
+import tempfile
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
+from pathlib import Path
 
 import numpy as np
 import trimesh
+from typing_extensions import Any
 
 from semantic_digital_twin.pipeline.mesh_decomposition.base import MeshDecomposer
 from semantic_digital_twin.pipeline.mesh_decomposition.exceptions import (
     MeshWithoutConvexPartsError,
 )
+from semantic_digital_twin.utils import create_cache_dir
 from semantic_digital_twin.world_description.geometry import Mesh
 
 
@@ -39,6 +45,64 @@ class FillMode(StrEnum):
     Checks interior by shooting rays.
     Best for messy geometry with holes or overlapping parts.
     """
+
+
+@dataclass(kw_only=True)
+class ConvexPartsCache:
+    """
+    Keeps the convex parts of meshes on disk, since decomposing a mesh takes seconds.
+    """
+
+    directory: Path = field(
+        default_factory=lambda: create_cache_dir("vhacd_convex_parts")
+    )
+    """
+    The directory holding one file per decomposed mesh.
+    """
+
+    def file_for(self, *, mesh: trimesh.Trimesh, settings: dict[str, Any]) -> Path:
+        """
+        :param mesh: The mesh to decompose.
+        :param settings: Everything else the parts depend on.
+        :return: The file of the parts of `mesh`, whether or not it exists yet.
+        """
+        digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode())
+        for array in (mesh.vertices, mesh.faces):
+            digest.update(np.ascontiguousarray(array).tobytes())
+        return self.directory / f"{digest.hexdigest()}.npz"
+
+    def read(self, *, file: Path) -> list[trimesh.Trimesh]:
+        """
+        :param file: An existing file of this cache.
+        :return: The parts it holds.
+        """
+        with np.load(file) as arrays:
+            return [
+                trimesh.Trimesh(
+                    vertices=arrays[f"vertices_{index}"],
+                    faces=arrays[f"faces_{index}"],
+                    process=False,
+                )
+                for index in range(len(arrays.files) // 2)
+            ]
+
+    def write(self, *, file: Path, parts: list[trimesh.Trimesh]) -> None:
+        """
+        Write `parts` to `file`, which appears only once it is complete, so that no other
+        process reads half of it.
+
+        :param file: The file to write.
+        :param parts: The convex parts of a mesh.
+        """
+        arrays = {}
+        for index, part in enumerate(parts):
+            arrays[f"vertices_{index}"] = part.vertices
+            arrays[f"faces_{index}"] = part.faces
+        with tempfile.NamedTemporaryFile(
+            dir=self.directory, suffix=".unfinished", delete=False
+        ) as unfinished_file:
+            np.savez(unfinished_file, **arrays)
+        Path(unfinished_file.name).replace(file)
 
 
 @dataclass(kw_only=True)
@@ -118,11 +182,33 @@ class VHACDMeshDecomposer(MeshDecomposer):
     Originally referenced as findBestPlane.
     """
 
+    cache: ConvexPartsCache = field(default_factory=ConvexPartsCache)
+    """
+    Where the parts of the meshes decomposed so far are kept between runs.
+    """
+
     def apply_to_mesh(self, *, mesh: Mesh) -> list[Mesh]:
         """
         :meth:`MeshDecomposer.apply_to_mesh`, where a mesh in which V-HACD finds no convex
         parts, such as a flat one without volume, has its convex hull as its only part.
 
+        :raises MeshWithoutConvexPartsError: If V-HACD finds no convex parts and the
+            mesh's vertices span no plane.
+        """
+        settings = asdict(self)
+        settings.pop("cache")
+        cache_file = self.cache.file_for(mesh=mesh.mesh, settings=settings)
+        if not cache_file.exists():
+            self.cache.write(file=cache_file, parts=self._decompose(mesh=mesh))
+        return [
+            Mesh.from_trimesh(mesh=part, origin=mesh.origin)
+            for part in self.cache.read(file=cache_file)
+        ]
+
+    def _decompose(self, *, mesh: Mesh) -> list[trimesh.Trimesh]:
+        """
+        :param mesh: The mesh to decompose.
+        :return: Its convex parts, see :meth:`apply_to_mesh`.
         :raises MeshWithoutConvexPartsError: If V-HACD finds no convex parts and the
             mesh's vertices span no plane.
         """
@@ -148,11 +234,8 @@ class VHACDMeshDecomposer(MeshDecomposer):
             )
             if not vertices_span_a_plane:
                 raise MeshWithoutConvexPartsError(mesh=mesh)
-            decomposed = [trimesh_mesh.convex_hull]
-        return [
-            Mesh.from_trimesh(mesh=decomposed_part, origin=mesh.origin)
-            for decomposed_part in decomposed
-        ]
+            return [trimesh_mesh.convex_hull]
+        return decomposed
 
     def apply_to_mesh_and_save(self, *, mesh: Mesh, output_path: str) -> str:
         parts = self.apply_to_mesh(mesh=mesh)
