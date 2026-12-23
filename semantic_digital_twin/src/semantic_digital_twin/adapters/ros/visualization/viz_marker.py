@@ -25,7 +25,7 @@ from semantic_digital_twin.adapters.ros.visualization.collision_viz_marker impor
 )
 from semantic_digital_twin.callbacks.callback import ModelChangeCallback
 from semantic_digital_twin.exceptions import WorldHasMultipleTfPublishersError
-from semantic_digital_twin.world_description.geometry import Mesh, Shape
+from semantic_digital_twin.world_description.geometry import Mesh, MeshFileFormat, Shape
 
 if TYPE_CHECKING:
     from semantic_digital_twin.world_description.world_entity import Body
@@ -92,6 +92,29 @@ class RvizLoadableMeshes:
             loadable.extend(replace(shape, filename=part) for part in parts)
         return loadable
 
+    def _is_too_small_a_file_to_split(self, *, mesh: Mesh) -> bool:
+        """
+        :param mesh: The mesh to split.
+        :return: Whether the file of ``mesh`` is too small to hold more than
+            :attr:`largest_16_bit_count` faces, which spares loading it. A face takes at
+            least two bytes in the uncompressed formats this knows: the index a polygon
+            has more than the one with a face less.
+        """
+        file = mesh.local_file
+        uncompressed_suffixes = {
+            f".{file_format}"
+            for file_format in (
+                MeshFileFormat.STL,
+                MeshFileFormat.OBJ,
+                MeshFileFormat.DAE,
+                MeshFileFormat.PLY,
+            )
+        }
+        return (
+            file.suffix.lower() in uncompressed_suffixes
+            and file.stat().st_size < 2 * self.largest_16_bit_count
+        )
+
     def _part_filenames(self, *, mesh: Mesh) -> list[str]:
         """
         :param mesh: The mesh to split.
@@ -100,6 +123,9 @@ class RvizLoadableMeshes:
         """
         if mesh.filename in self.part_filenames:
             return self.part_filenames[mesh.filename]
+        if self._is_too_small_a_file_to_split(mesh=mesh):
+            self.part_filenames[mesh.filename] = []
+            return []
         # RViz reads the file itself, so the vertices are counted as the file stores
         # them rather than welded.
         stored_mesh = mesh.stored_mesh
