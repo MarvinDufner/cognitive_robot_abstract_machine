@@ -696,8 +696,8 @@ class Connection6DoF(Connection):
                 spatial_object=transformation, target_frame=self.parent
             )
         )
-        position = local_kinematics.position
-        orientation = local_kinematics.rotation_matrix.quaternion
+        position = local_kinematics[:3, 3]
+        orientation = Quaternion.convert_numeric_matrix(matrix=local_kinematics)
         with self._world._world_lock:
             self._world.state[self.x.id].position = position[0]
             self._world.state[self.y.id].position = position[1]
@@ -784,11 +784,12 @@ class WheeledDrive(ActiveConnection, HasUpdateState, ABC):
         local_kinematics = self._calculate_local_kinematics(
             transformation=transformation
         )
-        position = local_kinematics.position
-        roll, pitch, yaw = local_kinematics.rotation_matrix.rpy
+        yaw = HomogeneousTransformationMatrix3Dimensional.yaw_of_numeric_matrix(
+            matrix=local_kinematics
+        )
         with self._world._world_lock:
-            self._world.state[self.x.id].position = position.x
-            self._world.state[self.y.id].position = position.y
+            self._world.state[self.x.id].position = local_kinematics[0, 3]
+            self._world.state[self.y.id].position = local_kinematics[1, 3]
             self._world.state[self.yaw.id].position = yaw
             self._world.notify_state_change()
 

@@ -982,6 +982,19 @@ class HomogeneousTransformationMatrix3Dimensional(
         f2_T_f1[3] = [0, 0, 0, 1]
         return f2_T_f1
 
+    @staticmethod
+    def yaw_of_numeric_matrix(*, matrix: np.ndarray) -> float:
+        """
+        The yaw of :attr:`RotationMatrix.rpy` of a numeric transformation, without
+        building a symbolic expression.
+
+        :param matrix: A matrix whose upper left 3x3 block is a rotation.
+        """
+        cosine, sine = float(matrix[0, 0]), float(matrix[1, 0])
+        if math.sqrt(cosine * cosine + sine * sine) <= sm.EPS:
+            return 0.0
+        return math.atan2(sine, cosine)
+
     @property
     def position(self) -> Point3Dimensional:
         """

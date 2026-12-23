@@ -46,6 +46,7 @@ from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
 )
 from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
+from semantic_digital_twin.datastructures.types import NpMatrix4x4
 from semantic_digital_twin.exceptions import AlreadyBelongsToAWorldError
 from krrood_spatial_math.exceptions import ReferenceFrameMismatchError
 from semantic_digital_twin.mixin import HasSimulatorProperties, UniqueSimulatorProperty
@@ -1584,8 +1585,10 @@ class Connection(WorldEntityWithSimulatorProperties, ABC):
         self.parent_T_connection_expression.child_frame = self.child
 
     def _calculate_local_kinematics(
-        self, *, transformation: HomogeneousTransformationMatrix3Dimensional
-    ) -> HomogeneousTransformationMatrix3Dimensional:
+        self,
+        *,
+        transformation: NpMatrix4x4 | HomogeneousTransformationMatrix3Dimensional,
+    ) -> NpMatrix4x4:
         """
         Un-compose an origin with this connection's constant offsets, leaving the part a
         degree of freedom can carry.
@@ -1594,16 +1597,14 @@ class Connection(WorldEntityWithSimulatorProperties, ABC):
             frame. Callers accepting other frames convert first.
         :return: The local kinematics producing that origin.
         """
-        if isinstance(transformation, np.ndarray):
-            transformation = HomogeneousTransformationMatrix3Dimensional(
-                data=transformation
-            )
-        local_kinematics = (
-            self.parent_T_connection_expression.inverse()
+        if not isinstance(transformation, np.ndarray):
+            transformation = transformation.to_np()
+        invert = HomogeneousTransformationMatrix3Dimensional.invert_numeric_matrix
+        return (
+            invert(f1_T_f2=self.parent_T_connection_expression.to_np())
             @ transformation
-            @ self.connection_T_child_expression.inverse()
+            @ invert(f1_T_f2=self.connection_T_child_expression.to_np())
         )
-        return local_kinematics
 
 
 GenericConnection = TypeVar("GenericConnection", bound=Connection)
