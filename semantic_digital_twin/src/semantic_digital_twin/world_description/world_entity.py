@@ -199,6 +199,13 @@ class WorldEntityWithID(WorldEntity, SubclassJSONSerializer, HasID):
             result[field_.public_name] = current_result
         return result
 
+    def to_json_with_references(self) -> dict[str, Any]:
+        """
+        Like :meth:`to_json`, but every other world entity, however deep it is nested, is
+        written as a :class:`ReferencedWorldEntity`, for a reader that has this world.
+        """
+        return self.to_json(**WorldEntityReferenceWriter().create_kwargs())
+
     @classmethod
     def _item_to_json(cls, *, item: Any, **kwargs: Any) -> JSON_RETURN_TYPE:
         """

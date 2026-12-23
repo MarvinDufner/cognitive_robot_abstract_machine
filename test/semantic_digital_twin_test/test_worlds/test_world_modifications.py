@@ -12,6 +12,7 @@ from copy import deepcopy
 import numpy as np
 import pytest
 
+from krrood.adapters.json_field import JSONField
 from krrood.adapters.json_serializer import (
     from_json,
     to_json,
@@ -20,6 +21,9 @@ from krrood.adapters.json_serializer import (
 )
 from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
     WorldEntityWithIDKwargsTracker,
+)
+from semantic_digital_twin.collision_checking.collision_rules import (
+    AvoidCollisionBetweenGroups,
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.exceptions import (
@@ -45,7 +49,11 @@ from semantic_digital_twin.world_description.degree_of_freedom import DegreeOfFr
 from semantic_digital_twin.world_description.geometry import Box, Scale
 from semantic_digital_twin.world_description.inertial_properties import Inertial
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection
-from semantic_digital_twin.world_description.world_entity import Body, Actuator
+from semantic_digital_twin.world_description.world_entity import (
+    Actuator,
+    Body,
+    WorldEntityReferenceWriter,
+)
 from semantic_digital_twin.world_description.world_modification import (
     WorldModelModificationBlock,
     AddKinematicStructureEntityModification,
@@ -999,3 +1007,37 @@ def test_a_moved_branch_moves_in_a_world_that_follows_the_history_as_json(
         moved.parent_connection.parent_T_connection_expression.to_np(),
         r2.parent_connection.parent_T_connection_expression.to_np(),
     )
+
+
+def test_a_collision_rule_is_recorded_with_references_to_its_bodies():
+    """
+    Adding a collision rule records its bodies as references, and a copy of the world,
+    which replays the record, holds the rule for its own bodies.
+    """
+    world = World()
+    body_a, body_b = [
+        Body(
+            name=PrefixedName(name=name),
+            collision=ShapeCollection(shapes=[Box(scale=Scale(x=1, y=1, z=1))]),
+        )
+        for name in ("a", "b")
+    ]
+    with world.modify_world():
+        world.add_connection(connection=FixedConnection(parent=body_a, child=body_b))
+    rule = AvoidCollisionBetweenGroups(
+        body_group_a=[body_a], body_group_b=[body_b], buffer_zone_distance=0.3
+    )
+
+    with world.modify_world():
+        world.collision_manager.add_default_rule(rule=rule)
+    world_copy = deepcopy(world)
+
+    [modification] = _last_modification_block(world)
+    [difference] = modification.updated_kwargs_json_list
+    [recorded_rule] = difference.added_values
+    assert recorded_rule["body_group_a"][JSONField.ITEMS] == [
+        WorldEntityReferenceWriter().write_reference(obj=body_a)
+    ]
+    copied_rule = world_copy.collision_manager.default_rules[-1]
+    assert copied_rule == rule
+    assert [body._world for body in copied_rule.body_group_a] == [world_copy]
