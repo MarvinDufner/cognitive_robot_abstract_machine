@@ -4,6 +4,8 @@ Tests of the decomposers that split a mesh into convex parts.
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 import trimesh
@@ -17,7 +19,10 @@ from semantic_digital_twin.pipeline.mesh_decomposition.coacd import COACDMeshDec
 from semantic_digital_twin.pipeline.mesh_decomposition.exceptions import (
     MeshWithoutConvexPartsError,
 )
-from semantic_digital_twin.pipeline.mesh_decomposition.vhacd import VHACDMeshDecomposer
+from semantic_digital_twin.pipeline.mesh_decomposition.vhacd import (
+    ConvexPartsCache,
+    VHACDMeshDecomposer,
+)
 from semantic_digital_twin.pipeline.pipeline import Pipeline
 from semantic_digital_twin.world_description.geometry import Box, Mesh
 
@@ -99,3 +104,30 @@ def test_vhacd_raises_for_mesh_without_convex_parts(vertices: np.ndarray):
 
     with pytest.raises(MeshWithoutConvexPartsError):
         VHACDMeshDecomposer().apply_to_mesh(mesh=mesh)
+
+
+# %% keeping the parts between runs
+
+
+def test_a_mesh_is_decomposed_once(tmp_path):
+    """
+    The parts of a mesh decomposed before are read back unchanged, unless it is
+    decomposed with other settings.
+    """
+    mesh = Mesh.from_trimesh(
+        mesh=trimesh.creation.annulus(r_min=0.5, r_max=1.0, height=0.2)
+    )
+    cache = ConvexPartsCache(directory=tmp_path)
+    decomposer = VHACDMeshDecomposer(max_convex_hulls=8, cache=cache)
+
+    computed = decomposer.apply_to_mesh(mesh=mesh)
+    with patch.object(VHACDMeshDecomposer, "_decompose") as decompose:
+        read_back = decomposer.apply_to_mesh(mesh=mesh)
+    VHACDMeshDecomposer(max_convex_hulls=4, cache=cache).apply_to_mesh(mesh=mesh)
+
+    decompose.assert_not_called()
+    assert len(computed) == len(read_back)
+    for part, part_read_back in zip(computed, read_back):
+        assert part_read_back.mesh.vertices == pytest.approx(part.mesh.vertices)
+        assert part_read_back.mesh.faces.tolist() == part.mesh.faces.tolist()
+    assert len(list(tmp_path.iterdir())) == 2
