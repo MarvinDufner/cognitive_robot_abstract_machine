@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, fields, is_dataclass
 from dataclasses import field
+from functools import lru_cache
 from typing_extensions import Dict, Any, Self, Union, TypeVar, TypeAlias, TYPE_CHECKING
 
 import numpy as np
@@ -110,6 +111,22 @@ class JSONSerializableTypeRegistry(metaclass=SingletonMeta):
 
         :param clazz: The class to get the serializer for.
         :return: The serializer class.
+        """
+        return self._find_external_serializer(clazz=clazz)
+
+    @classmethod
+    def forget_found_serializers(cls) -> None:
+        """
+        Search the serializer of every class anew, since a new one may fit it better.
+        """
+        cls._find_external_serializer.cache_clear()
+
+    @staticmethod
+    @lru_cache(maxsize=1024)
+    def _find_external_serializer(*, clazz: type) -> type[ExternalClassJSONSerializer]:
+        """
+        :param clazz: The class to get the serializer for.
+        :return: The serializer :meth:`get_external_serializer` describes.
         """
         if issubclass(clazz, enum.Enum):
             return EnumJSONSerializer
@@ -462,6 +479,13 @@ class ExternalClassJSONSerializer(HasGeneric[T], ABC):
     Create a new subclass of this class pointing to your original class whenever you
     can't change its inheritance path to `SubclassJSONSerializer`.
     """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """
+        Make the new serializer known to the look-ups made before it was defined.
+        """
+        super().__init_subclass__(**kwargs)
+        JSONSerializableTypeRegistry.forget_found_serializers()
 
     @classmethod
     def to_json(cls, *, instance: Any, **kwargs) -> dict[str, Any]:
