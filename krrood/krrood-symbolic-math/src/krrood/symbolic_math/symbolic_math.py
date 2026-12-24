@@ -2095,6 +2095,14 @@ def copy_casadi_sx(casadi_sx: ca.SX) -> ca.SX:
     return casadi_sx[:, :]
 
 
+def are_numbers(*, values: Iterable[Any]) -> bool:
+    """
+    :param values: The values to check.
+    :return: Whether every value is a number rather than an expression.
+    """
+    return all(isinstance(value, NumericalScalar) for value in values)
+
+
 def to_sx(
     data: (
         NumericalScalar

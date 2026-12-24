@@ -35,7 +35,10 @@ from krrood_spatial_math.spatial_types_2_dimensional import (
     Pose2Dimensional,
     Vector2Dimensional,
 )
-from krrood_spatial_math.spatial_types import SymbolicSpatialType
+from krrood_spatial_math.spatial_types import (
+    SymbolicSpatialType,
+    rotation_matrix_to_quaternion,
+)
 from krrood_spatial_math.testing.orientation_comparison import (
     assert_same_axis_angle,
     assert_same_orientation,
@@ -2630,6 +2633,92 @@ class TestConstantEntriesAreNormalised:
             casadi_sx=sm.to_sx(self._matrix_with_wrong_constant_entries())
         )
         np.testing.assert_array_equal(rotation.to_np()[:3, 3], [0.0, 0.0, 0.0])
+
+
+# %% numbers skip the symbolic expressions
+
+
+def with_numbers_for_variables(
+    *, expression: SymbolicSpatialType, numbers_by_variable: dict
+) -> np.ndarray:
+    """
+    :return: The value of `expression` with its variables replaced by their numbers.
+    """
+    return expression.substitute(
+        old_variables=list(numbers_by_variable),
+        new_variables=list(numbers_by_variable.values()),
+    ).to_np()
+
+
+class TestNumbersGiveWhatTheSymbolicExpressionsGive:
+    """
+    Spatial types built from numbers are computed without symbolic expressions, and hold
+    the numbers that evaluating those expressions gives, to the last bit.
+    """
+
+    coordinates = [
+        (0.1, -2.3, 0.0, 0.3, -1.2, 2.9),
+        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        (1.0, 2.0, 3.0, np.pi, 0.0, -np.pi / 2),
+        (1e-9, 7.0, -4.0, 0.0, np.pi / 2, 0.0),
+        (-1.0, 0.5, 0.2, -3.0, 0.1, np.pi),
+        (0.3, 0.2, 0.1, 0.2, 3.0, -0.4),
+    ]
+
+    @pytest.mark.parametrize("numbers", coordinates)
+    def test_from_xyz_rpy(self, numbers: tuple[float, ...]) -> None:
+        names = ["x", "y", "z", "roll", "pitch", "yaw"]
+        variables = [sm.FloatVariable(name=name) for name in names]
+
+        np.testing.assert_array_equal(
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                **dict(zip(names, numbers))
+            ).to_np(),
+            with_numbers_for_variables(
+                expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                    **dict(zip(names, variables))
+                ),
+                numbers_by_variable=dict(zip(variables, numbers)),
+            ),
+        )
+
+    @pytest.mark.parametrize("numbers", coordinates)
+    def test_quaternion_of_a_rotation(self, numbers: tuple[float, ...]) -> None:
+        matrix = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            roll=numbers[3], pitch=numbers[4], yaw=numbers[5]
+        ).rotation_matrix
+        expected = rotation_matrix_to_quaternion(matrix.generic_matrix).to_np()
+
+        np.testing.assert_array_equal(
+            matrix.quaternion.to_np(), expected / np.linalg.norm(expected)
+        )
+
+    def test_a_transformation_reads_back_what_its_json_holds(self) -> None:
+        transformation = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            x=0.1, y=-2.3, roll=0.3, pitch=-1.2, yaw=2.9
+        )
+        json_data = transformation.to_json()
+
+        assert json_data["position"] == [0.1, -2.3, 0.0, 1.0]
+        assert json_data["rotation"] == transformation.quaternion.to_np().tolist()
+        np.testing.assert_allclose(
+            HomogeneousTransformationMatrix3Dimensional.from_json(
+                data=json_data
+            ).to_np(),
+            transformation.to_np(),
+            atol=1e-15,
+        )
+
+    def test_composing_with_the_identity_gives_an_independent_copy(self) -> None:
+        identity = HomogeneousTransformationMatrix3Dimensional()
+        transformation = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+            x=1.0, yaw=0.3
+        )
+        matrix = transformation.to_np()
+        for composed in (transformation @ identity, identity @ transformation):
+            np.testing.assert_array_equal(composed.to_np(), matrix)
+            composed[0, 3] = 5.0
+            np.testing.assert_array_equal(transformation.to_np(), matrix)
 
 
 # %% the reference frame every spatial type inherits
