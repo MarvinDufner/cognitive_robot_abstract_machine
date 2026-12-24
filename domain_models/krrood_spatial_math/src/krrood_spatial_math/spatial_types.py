@@ -8,7 +8,7 @@ in :mod:`krrood_spatial_math.spatial_types_2_dimensional`.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from copy import deepcopy, copy
+from copy import copy
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 
@@ -30,7 +30,7 @@ from krrood.symbolic_math.exceptions import (
     MathematicalOperation,
     UnsupportedOperationError,
 )
-from krrood.symbolic_math.symbolic_math import Matrix, to_sx
+from krrood.symbolic_math.symbolic_math import Matrix
 from krrood_spatial_math.cartesian_frame_3_dimensional import (
     CartesianFrame3Dimensional,
     CartesianFrame3DimensionalReference,
@@ -311,7 +311,7 @@ class SymbolicSpatialType(sm.SymbolicMathType, SubclassJSONSerializer, ABC):
         if id(self) in memo:
             return memo[id(self)]
         with sm.CasadiLock():
-            result = self._copy_with_data(data=deepcopy(self.casadi_sx))
+            result = self._copy_with_data(data=sm.copy_casadi_sx(self.casadi_sx))
         memo[id(self)] = result
         return result
 
@@ -442,9 +442,14 @@ class SymbolicSpatialChange(
             if isinstance(transformation, type(self))
             else type(transformation)
         )
-        result = composed_type.from_casadi_sx(
-            casadi_sx=ca.mtimes(transformation.casadi_sx, self.casadi_sx)
-        )
+        # casadi computes a product with the identity as slowly as any other
+        if self.casadi_sx.is_eye():
+            composed = sm.copy_casadi_sx(transformation.casadi_sx)
+        elif transformation.casadi_sx.is_eye():
+            composed = sm.copy_casadi_sx(self.casadi_sx)
+        else:
+            composed = ca.mtimes(transformation.casadi_sx, self.casadi_sx)
+        result = composed_type.from_casadi_sx(casadi_sx=composed)
         result.reference_frame = transformation.reference_frame
         result.child_frame = self.child_frame
         return result
@@ -611,7 +616,7 @@ class HomogeneousTransformationMatrix3Dimensional(
             self._casadi_sx = ca.SX.eye(4)
         elif isinstance(data, SymbolicSpatialType):
             # create a copy if data is a spatial type, because they are often still being used
-            self.casadi_sx = copy(data.casadi_sx)
+            self.casadi_sx = sm.copy_casadi_sx(data.casadi_sx)
         else:
             self.casadi_sx = sm.to_sx(data)
         super().__post_init__()
@@ -635,7 +640,30 @@ class HomogeneousTransformationMatrix3Dimensional(
             raise WrongDimensionsError(
                 expected_dimensions=(4, 4), actual_dimensions=self.shape
             )
+        # written dense, the row would keep casadi from recognizing the identity
+        if self._casadi_sx.is_eye():
+            return
         self[3, :] = _ConstantMatrixParts.HOMOGENEOUS_BOTTOM_ROW
+
+    @classmethod
+    def _from_numeric_matrix(
+        cls,
+        *,
+        matrix: np.ndarray,
+        reference_frame: CartesianFrame3Dimensional | None,
+        child_frame: CartesianFrame3Dimensional | None,
+    ) -> HomogeneousTransformationMatrix3Dimensional:
+        """
+        :param matrix: The numbers of a 4x4 rigid homogeneous transformation.
+        :param reference_frame: The frame the transformation changes coordinates into.
+        :param child_frame: The frame the transformation takes coordinates from.
+        :return: The transformation, which casadi recognizes as the identity if it is.
+        """
+        return HomogeneousTransformationMatrix3Dimensional(
+            data=None if np.array_equal(matrix, np.eye(4)) else matrix,
+            reference_frame=reference_frame,
+            child_frame=child_frame,
+        )
 
     @classmethod
     def _from_constant_json(cls, *, data: dict[str, Any], **kwargs: Any) -> Self:
@@ -685,9 +713,14 @@ class HomogeneousTransformationMatrix3Dimensional(
         return HomogeneousTransformationMatrix3Dimensional(transformation_matrix)
 
     def _constant_to_json(self) -> dict[str, Any]:
+        """
+        Like :meth:`SymbolicSpatialType._constant_to_json`, but the numbers are the
+        position and the quaternion.
+        """
+        matrix = self.to_np()
         return {
-            "position": self.position.to_np().tolist(),
-            "rotation": self.quaternion.to_np().tolist(),
+            "position": matrix[:, 3].tolist(),
+            "rotation": Quaternion.convert_numeric_matrix(matrix=matrix).tolist(),
         }
 
     @classmethod
@@ -764,6 +797,12 @@ class HomogeneousTransformationMatrix3Dimensional(
         :return: A TransformationMatrix object created using the provided position and
             orientation values
         """
+        if sm.are_numbers(values=[x, y, z, roll, pitch, yaw]):
+            matrix = RotationMatrix.convert_numeric_rpy(roll=roll, pitch=pitch, yaw=yaw)
+            matrix[:3, 3] = [x, y, z]
+            return cls._from_numeric_matrix(
+                matrix=matrix, reference_frame=reference_frame, child_frame=child_frame
+            )
         p = Point3Dimensional(x=x, y=y, z=z)
         r = RotationMatrix.from_rpy(roll=roll, pitch=pitch, yaw=yaw)
         return cls.from_point_rotation_matrix(
@@ -805,6 +844,18 @@ class HomogeneousTransformationMatrix3Dimensional(
         :param child_frame: Optional child frame for the transformation matrix.
         :return: A `TransformationMatrix` object constructed from the given parameters.
         """
+        position = [pos_x, pos_y, pos_z]
+        quaternion = [quat_x, quat_y, quat_z, quat_w]
+        if sm.are_numbers(values=[*position, *quaternion]):
+            matrix = RotationMatrix.convert_numeric_quaternion(
+                quaternion=Quaternion.normalize_numeric_quaternion(
+                    quaternion=np.array(quaternion, dtype=float)
+                )
+            )
+            matrix[:3, 3] = position
+            return cls._from_numeric_matrix(
+                matrix=matrix, reference_frame=reference_frame, child_frame=child_frame
+            )
         p = Point3Dimensional(x=pos_x, y=pos_y, z=pos_z)
         r = RotationMatrix.from_quaternion(
             quaternion=Quaternion(w=quat_w, x=quat_x, y=quat_y, z=quat_z)
@@ -1003,7 +1054,9 @@ class HomogeneousTransformationMatrix3Dimensional(
         """
         :return: The pose this transformation moves its reference frame to.
         """
-        result = Pose3Dimensional.from_casadi_sx(casadi_sx=copy(self.casadi_sx))
+        result = Pose3Dimensional.from_casadi_sx(
+            casadi_sx=sm.copy_casadi_sx(self.casadi_sx)
+        )
         result.reference_frame = self.reference_frame
         result.pinned_free_variables = list(self.pinned_free_variables)
         return result
@@ -1018,7 +1071,7 @@ class HomogeneousTransformationMatrix3Dimensional(
         Copies the transformation matrix and changes the reference and child frames.
         """
         return HomogeneousTransformationMatrix3Dimensional(
-            data=deepcopy(self.casadi_sx),
+            data=sm.copy_casadi_sx(self.casadi_sx),
             reference_frame=new_reference_frame,
             child_frame=new_child_frame,
         )
@@ -1059,7 +1112,7 @@ class RotationMatrix(
         if data is None:
             self._casadi_sx = ca.SX.eye(4)
         else:
-            empty_data = to_sx(Matrix.eye(size=4))
+            empty_data = ca.SX.eye(4)
             empty_data[:3, :3] = sm.to_sx(data)[:3, :3]
             self._casadi_sx = empty_data
         super().__post_init__()
@@ -1123,23 +1176,18 @@ class RotationMatrix(
         s[2, 2] = ct__m_vt__axis[2]
         return cls(s, reference_frame=axis_angle.reference_frame)
 
-    @classmethod
-    def _from_constant_quaternion(cls, *, quaternion: Quaternion) -> RotationMatrix:
+    @staticmethod
+    def convert_numeric_quaternion(*, quaternion: np.ndarray) -> np.ndarray:
         """
-        Build a rotation matrix from a constant (fully numeric) quaternion.
+        :meth:`from_quaternion` of a numeric quaternion, without building a symbolic
+        expression.
 
-        Uses numpy arithmetic instead of the symbolic CasADi path.  The symbolic path in
-        :meth:`from_quaternion` constructs ~36 CasADi sub-expressions even for constant
-        inputs; evaluating them in numpy is an order of magnitude faster and covers the
-        common case for values loaded from a database.
-
-        :param quaternion: Quaternion whose underlying CasADi expression satisfies
-            ``quaternion.is_constant()``.
-        :return: The corresponding rotation matrix.
+        :param quaternion: The x, y, z and w of a unit quaternion.
+        :return: The 4x4 matrix of the same rotation.
         """
-        x, y, z, w = quaternion.to_np().ravel()
+        x, y, z, w = quaternion.tolist()
         x2, y2, z2, w2 = x * x, y * y, z * z, w * w
-        data = np.array(
+        return np.array(
             [
                 [w2 + x2 - y2 - z2, 2 * x * y - 2 * w * z, 2 * x * z + 2 * w * y, 0],
                 [2 * x * y + 2 * w * z, w2 - x2 + y2 - z2, 2 * y * z - 2 * w * x, 0],
@@ -1147,7 +1195,6 @@ class RotationMatrix(
                 [0, 0, 0, 1],
             ]
         )
-        return cls(data=data, reference_frame=quaternion.reference_frame)
 
     @classmethod
     def from_quaternion(cls, *, quaternion: Quaternion) -> RotationMatrix:
@@ -1156,7 +1203,10 @@ class RotationMatrix(
         https://github.com/orocos/orocos_kinematics_dynamics/blob/master/orocos_kdl/src/frames.cpp#L167
         """
         if quaternion.is_constant():
-            return cls._from_constant_quaternion(quaternion=quaternion)
+            return cls(
+                data=cls.convert_numeric_quaternion(quaternion=quaternion.to_np()),
+                reference_frame=quaternion.reference_frame,
+            )
         x = quaternion[0]
         y = quaternion[1]
         z = quaternion[2]
@@ -1249,14 +1299,28 @@ class RotationMatrix(
         """
         :return: The angle of the rotation around its axis in radians, in [0, pi].
         """
-        return self.axis_angle.angle
+        cosine = self._cosine_of_angle
+        # the guards keep the derivative finite where acos has none
+        return sm.if_greater_eq(
+            cosine,
+            1,
+            sm.Scalar(0),
+            sm.if_less_eq(cosine, -1, sm.Scalar(np.pi), sm.acos(cosine)),
+        )
+
+    @property
+    def _cosine_of_angle(self) -> sm.Scalar:
+        """
+        :return: The cosine of :attr:`angle`.
+        """
+        return (self.generic_matrix[:3, :3].trace() - 1) / 2
 
     @property
     def generic_matrix(self) -> sm.Matrix:
         """
         :return: This rotation matrix as a matrix without spatial semantics.
         """
-        return sm.Matrix.from_casadi_sx(casadi_sx=copy(self.casadi_sx))
+        return sm.Matrix.from_casadi_sx(casadi_sx=sm.copy_casadi_sx(self.casadi_sx))
 
     @classmethod
     def from_vectors(
@@ -1334,6 +1398,38 @@ class RotationMatrix(
         )
         return cls.from_vectors(x=x_vector, y=y, reference_frame=reference_frame)
 
+    @staticmethod
+    def convert_numeric_rpy(*, roll: float, pitch: float, yaw: float) -> np.ndarray:
+        """
+        :meth:`from_rpy` of numeric angles, without building a symbolic expression.
+
+        :param roll: The angle around the x-axis.
+        :param pitch: The angle around the y-axis.
+        :param yaw: The angle around the z-axis.
+        :return: The 4x4 matrix of the rotation.
+        """
+        sin_roll, cos_roll = math.sin(roll), math.cos(roll)
+        sin_pitch, cos_pitch = math.sin(pitch), math.cos(pitch)
+        sin_yaw, cos_yaw = math.sin(yaw), math.cos(yaw)
+        return np.array(
+            [
+                [
+                    cos_yaw * cos_pitch,
+                    (cos_yaw * sin_pitch * sin_roll) - (sin_yaw * cos_roll),
+                    (sin_yaw * sin_roll) + (cos_yaw * sin_pitch * cos_roll),
+                    0,
+                ],
+                [
+                    sin_yaw * cos_pitch,
+                    (cos_yaw * cos_roll) + (sin_yaw * sin_pitch * sin_roll),
+                    (sin_yaw * sin_pitch * cos_roll) - (cos_yaw * sin_roll),
+                    0,
+                ],
+                [-sin_pitch, cos_pitch * sin_roll, cos_pitch * cos_roll, 0],
+                [0, 0, 0, 1],
+            ]
+        )
+
     @classmethod
     def from_rpy(
         cls,
@@ -1351,6 +1447,12 @@ class RotationMatrix(
         roll = 0 if roll is None else roll
         pitch = 0 if pitch is None else pitch
         yaw = 0 if yaw is None else yaw
+        if sm.are_numbers(values=[roll, pitch, yaw]):
+            result = cls(reference_frame=reference_frame)
+            result.casadi_sx = sm.to_sx(
+                cls.convert_numeric_rpy(roll=roll, pitch=pitch, yaw=yaw)
+            )
+            return result
         # Every sine and cosine is built once, and through ca.SX.unary, because casadi's
         # overloaded functions spend most of their time choosing the overload.
         sin_roll, cos_roll, sin_pitch, cos_pitch, sin_yaw, cos_yaw = (
@@ -1519,7 +1621,7 @@ class Vector3Dimensional(
             visualisation_frame = data.visualisation_frame
         else:
             visualisation_frame = None
-        result = cls.from_casadi_sx(casadi_sx=copy(sm.to_sx(data)))
+        result = cls.from_casadi_sx(casadi_sx=sm.copy_casadi_sx(sm.to_sx(data)))
         result.reference_frame = reference_frame
         result.visualisation_frame = visualisation_frame
         return result
@@ -1873,7 +1975,9 @@ class Vector3Dimensional(
         """
         :return: The point this vector reaches from the origin of the reference frame.
         """
-        result = Point3Dimensional.from_casadi_sx(casadi_sx=copy(self.casadi_sx))
+        result = Point3Dimensional.from_casadi_sx(
+            casadi_sx=sm.copy_casadi_sx(self.casadi_sx)
+        )
         result.reference_frame = self.reference_frame
         return result
 
@@ -1935,7 +2039,7 @@ class Point3Dimensional(
         """
         if isinstance(data, SymbolicSpatialType) and reference_frame is None:
             reference_frame = data.reference_frame
-        result = cls.from_casadi_sx(casadi_sx=copy(sm.to_sx(data)))
+        result = cls.from_casadi_sx(casadi_sx=sm.copy_casadi_sx(sm.to_sx(data)))
         result.reference_frame = reference_frame
         return result
 
@@ -2170,7 +2274,9 @@ class Point3Dimensional(
         """
         :return: The vector from the origin of the reference frame to this point.
         """
-        result = Vector3Dimensional.from_casadi_sx(casadi_sx=copy(self.casadi_sx))
+        result = Vector3Dimensional.from_casadi_sx(
+            casadi_sx=sm.copy_casadi_sx(self.casadi_sx)
+        )
         result.reference_frame = self.reference_frame
         return result
 
@@ -2431,8 +2537,47 @@ class Quaternion(
         :return: A new instance of `Quaternion` corresponding to the given rotation
             matrix `r`.
         """
+        if r.is_constant():
+            result = cls.from_casadi_sx(
+                casadi_sx=sm.to_sx(cls.convert_numeric_matrix(matrix=r.to_np()))
+            )
+            result.reference_frame = r.reference_frame
+            return result
         q = rotation_matrix_to_quaternion(r.generic_matrix)
         return cls.from_iterable(data=q, reference_frame=r.reference_frame)
+
+    @classmethod
+    def convert_numeric_matrix(cls, *, matrix: np.ndarray) -> np.ndarray:
+        """
+        :meth:`from_rotation_matrix` of a numeric matrix, without building a symbolic
+        expression.
+
+        :param matrix: A 4x4 matrix whose upper left 3x3 block is a rotation; any
+            translation it holds is ignored.
+        :return: The x, y, z and w of the unit quaternion of the same rotation.
+        """
+        r = matrix.tolist()
+        diagonal_sum = r[0][0] + r[1][1] + r[2][2]
+        if diagonal_sum > 0:
+            largest = diagonal_sum + r[3][3]
+            quaternion = [
+                r[2][1] - r[1][2],
+                r[0][2] - r[2][0],
+                r[1][0] - r[0][1],
+                largest,
+            ]
+        else:
+            i = 1 if r[1][1] - r[0][0] > 0 else 0
+            i = 2 if r[2][2] - r[i][i] > 0 else i
+            j, k = (i + 1) % 3, (i + 2) % 3
+            largest = r[i][i] - (r[j][j] + r[k][k]) + r[3][3]
+            quaternion = [0.0, 0.0, 0.0, r[k][j] - r[j][k]]
+            quaternion[i] = largest
+            quaternion[j] = r[i][j] + r[j][i]
+            quaternion[k] = r[k][i] + r[i][k]
+        return cls.normalize_numeric_quaternion(
+            quaternion=np.array(quaternion) * (0.5 / math.sqrt(largest * r[3][3]))
+        )
 
     def conjugate(self) -> Quaternion:
         return Quaternion(
@@ -2470,20 +2615,26 @@ class Quaternion(
         """
         return self.conjugate().multiply(q=q)
 
-    def _normalize_numerically(self) -> None:
+    @staticmethod
+    def normalize_numeric_quaternion(*, quaternion: np.ndarray) -> np.ndarray:
         """
-        Normalize this quaternion in-place using numpy arithmetic.
+        :meth:`normalize` of a numeric quaternion, without building a symbolic
+        expression.
 
-        Called by :meth:`normalize` when the quaternion is constant.  Using numpy avoids
-        constructing symbolic CasADi expressions, which is substantially faster for
-        values loaded from a database.
+        :param quaternion: The x, y, z and w of a quaternion.
+        :return: The entries scaled to the length of one, none of them a negative zero.
         """
-        values = self.to_np().ravel()
-        self._casadi_sx = ca.SX(ca.DM(values / np.linalg.norm(values)))
+        # adding zero turns a negative zero, which casadi has no constant for, positive
+        return quaternion / np.linalg.norm(quaternion) + 0.0
 
     def normalize(self) -> None:
+        """
+        Scale this quaternion to unit length in place.
+        """
         if self._casadi_sx.is_constant():
-            self._normalize_numerically()
+            self._casadi_sx = sm.to_sx(
+                self.normalize_numeric_quaternion(quaternion=self.to_np())
+            )
             return
         norm_ = self.generic_vector.norm()
         self.x /= norm_
@@ -2503,7 +2654,7 @@ class Quaternion(
         """
         :return: This quaternion as a vector without spatial semantics.
         """
-        return sm.Vector.from_casadi_sx(casadi_sx=copy(self.casadi_sx))
+        return sm.Vector.from_casadi_sx(casadi_sx=sm.copy_casadi_sx(self.casadi_sx))
 
     @property
     def rpy(self) -> tuple[sm.Scalar, sm.Scalar, sm.Scalar]:
@@ -2660,14 +2811,7 @@ class AxisAngle(
         :return: The rotation the matrix describes, with an angle in [0, pi].
         """
         rotation = rotation_matrix.generic_matrix[:3, :3]
-        cosine = (rotation.trace() - 1) / 2
-        # the guards keep the derivative finite where acos has none
-        angle = sm.if_greater_eq(
-            cosine,
-            1,
-            sm.Scalar(0),
-            sm.if_less_eq(cosine, -1, sm.Scalar(np.pi), sm.acos(cosine)),
-        )
+        cosine = rotation_matrix._cosine_of_angle
 
         # 2 sin(angle) times the axis, which vanishes at half a turn
         scaled_axis = Vector3Dimensional(
@@ -2706,7 +2850,9 @@ class AxisAngle(
             cosine, axis_within_quarter_turn, axis_beyond_quarter_turn
         )
         return cls(
-            axis=axis, angle=angle, reference_frame=rotation_matrix.reference_frame
+            axis=axis,
+            angle=rotation_matrix.angle,
+            reference_frame=rotation_matrix.reference_frame,
         )
 
     @property
@@ -3436,9 +3582,14 @@ class Pose3Dimensional(
         )
 
     def _constant_to_json(self) -> dict[str, Any]:
+        """
+        Like :meth:`SymbolicSpatialType._constant_to_json`, but the numbers are the
+        position and the quaternion.
+        """
+        matrix = self.to_np()
         return {
-            "position": self.position.to_np().tolist(),
-            "rotation": self.quaternion.to_np().tolist(),
+            "position": matrix[:, 3].tolist(),
+            "rotation": Quaternion.convert_numeric_matrix(matrix=matrix).tolist(),
         }
 
     @classmethod
