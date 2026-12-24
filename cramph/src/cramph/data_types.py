@@ -291,8 +291,9 @@ class LifeCyclePredicateDefinition:
         :param life_cycle: The life cycle state to evaluate the predicate in.
         :return: True if the predicate holds in that state, false otherwise.
         """
+        life_cycle = Scalar.from_casadi_sx(casadi_sx=life_cycle.casadi_sx)
         return logic_or(
-            *[Scalar(life_cycle) == float(state) for state in sorted(self.true_states)]
+            *[life_cycle == float(state) for state in sorted(self.true_states)]
         )
 
 
