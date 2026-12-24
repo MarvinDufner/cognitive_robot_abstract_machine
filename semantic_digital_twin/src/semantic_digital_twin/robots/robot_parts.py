@@ -31,7 +31,6 @@ from krrood.class_diagrams.collection_kind import CollectionKind
 from krrood.class_diagrams.attribute_introspector import (
     DataclassOnlyIntrospector,
 )
-from krrood.entity_query_language.factories import a, contains, entity, variable
 from krrood.patterns.classproperty import classproperty
 from krrood.patterns.subclass_safe_generic import SubClassSafeGeneric
 from krrood.utils import get_generic_type_parameters
@@ -411,17 +410,18 @@ class AbstractRobotPart(HasRootBody, HasRobotParts, ABC):
         """
         if self._world is None:
             return None
-        robot_variable = variable(AbstractRobot, self._world.semantic_annotations)
-        robot = (
-            a(entity(robot_variable))
-            .where(contains(robot_variable._robot_parts, self))
-            .tolist()
-        )
-        if len(robot) == 0:
+        robots = [
+            robot
+            for robot in self._world.get_semantic_annotations_by_type(
+                semantic_annotation_type=AbstractRobot
+            )
+            if self in robot._robot_parts
+        ]
+        if len(robots) == 0:
             return None
-        if len(robot) > 1:
-            raise DuplicateRobotAssignmentsError(robot_part=self, robots=robot)
-        return robot[0]
+        if len(robots) > 1:
+            raise DuplicateRobotAssignmentsError(robot_part=self, robots=robots)
+        return robots[0]
 
     def _setup_hardware_interfaces_for_active_connections(self):
         """
