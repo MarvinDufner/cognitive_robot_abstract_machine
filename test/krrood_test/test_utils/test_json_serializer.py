@@ -31,6 +31,7 @@ from krrood.adapters.json_serializer import (
     DataclassJSONSerializer,
     JSONSerializableTypeRegistry,
     WrappedFieldJSONSerializer,
+    ExternalClassJSONSerializer,
 )
 from krrood.class_diagrams.class_diagram import WrappedClass
 from krrood.class_diagrams.leaf_kind import LeafKind
@@ -765,3 +766,29 @@ def test_a_serializer_for_exactly_a_dataclass_comes_before_the_dataclass_seriali
         JSONSerializableTypeRegistry().get_external_serializer(clazz=WrappedField)
         is WrappedFieldJSONSerializer
     )
+
+
+# %% look-ups remembered between calls
+
+
+def test_a_serializer_defined_after_a_look_up_is_found():
+    """
+    A class serialized by the serializer for any dataclass is serialized by a more
+    specific one as soon as that is defined.
+    """
+
+    @dataclass
+    class Measured:
+        value: int
+
+    registry = JSONSerializableTypeRegistry()
+    before = registry.get_external_serializer(clazz=Measured)
+
+    @dataclass
+    class MeasuredSerializer(ExternalClassJSONSerializer[Measured]):
+        """
+        Serializes only what the test measured.
+        """
+
+    assert before is DataclassJSONSerializer
+    assert registry.get_external_serializer(clazz=Measured) is MeasuredSerializer
