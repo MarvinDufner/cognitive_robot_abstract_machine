@@ -208,21 +208,39 @@ class SimpleEvent(AbstractSimpleSet, VariableMap):
             + "\n}"
         )
 
-    def variables_to_json(self) -> list:
-        return [to_json(variable) for variable in self.keys()]
+    def variables_to_json(self, **kwargs: Any) -> list:
+        """
+        :param kwargs: Handed on to the serializer of each variable.
+        :return: The JSON of every variable, in the order of the assignments.
+        """
+        return [to_json(variable, **kwargs) for variable in self.keys()]
 
-    def assignments_to_json(self) -> list:
-        return [assignment.to_json() for assignment in self.values()]
+    def assignments_to_json(self, **kwargs: Any) -> list:
+        """
+        :param kwargs: Handed on to the serializer of each assignment.
+        :return: The JSON of what each variable is assigned.
+        """
+        return [assignment.to_json(**kwargs) for assignment in self.values()]
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self, **kwargs: Any) -> dict[str, Any]:
+        """
+        Like :meth:`SubclassJSONSerializer.to_json`, plus the variables and what each is
+        assigned.
+        """
         return {
-            **super().to_json(),
-            "variables": self.variables_to_json(),
-            "assignments": self.assignments_to_json(),
+            **super().to_json(**kwargs),
+            "variables": self.variables_to_json(**kwargs),
+            "assignments": self.assignments_to_json(**kwargs),
         }
 
-    def to_json_assignments_only(self) -> dict[str, Any]:
-        return {**super().to_json(), "assignments": self.assignments_to_json()}
+    def to_json_assignments_only(self, **kwargs: Any) -> dict[str, Any]:
+        """
+        Like :meth:`to_json` without the variables, for whoever writes them elsewhere.
+        """
+        return {
+            **super().to_json(**kwargs),
+            "assignments": self.assignments_to_json(**kwargs),
+        }
 
     @classmethod
     def _from_json(cls, *, data: dict[str, Any], **kwargs) -> Self:
@@ -549,13 +567,18 @@ class Event(AbstractCompositeSet):
         self._variables = None  # Invalidate cache; new simple set may add variables
         self.fill_missing_variables()
 
-    def to_json(self) -> dict[str, Any]:
-        variables = [to_json(variable) for variable in self.variables]
+    def to_json(self, **kwargs: Any) -> dict[str, Any]:
+        """
+        Like :meth:`SubclassJSONSerializer.to_json`, plus the variables, written once
+        for all simple events, and the simple events.
+        """
+        variables = [to_json(variable, **kwargs) for variable in self.variables]
         simple_sets = [
-            simple_set.to_json_assignments_only() for simple_set in self.simple_sets
+            simple_set.to_json_assignments_only(**kwargs)
+            for simple_set in self.simple_sets
         ]
         return {
-            **SubclassJSONSerializer.to_json(self),
+            **SubclassJSONSerializer.to_json(self, **kwargs),
             "variables": variables,
             "simple_sets": simple_sets,
         }

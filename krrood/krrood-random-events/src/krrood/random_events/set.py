@@ -135,11 +135,15 @@ class SetElement(AbstractSimpleSet):
     def __repr__(self):
         return self.non_empty_to_string()
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self, **kwargs: Any) -> dict[str, Any]:
+        """
+        Like :meth:`SubclassJSONSerializer.to_json`, plus the element and all elements
+        it is chosen from.
+        """
         return {
-            **super().to_json(),
-            "value": to_json(self.element),
-            "content": to_json(list(self.all_elements)),
+            **super().to_json(**kwargs),
+            "value": to_json(self.element, **kwargs),
+            "content": to_json(list(self.all_elements), **kwargs),
         }
 
     @classmethod
