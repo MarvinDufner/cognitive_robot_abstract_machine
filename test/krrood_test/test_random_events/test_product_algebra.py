@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import unittest
 
+import pytest
 from sortedcontainers import SortedSet
 
 from krrood.adapters.json_serializer import to_json, from_json
@@ -543,3 +544,27 @@ def test_an_event_finds_an_equal_event_in_a_dictionary():
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# %% keyword arguments for nested serializers
+
+
+@pytest.mark.parametrize(
+    "random_event",
+    [
+        SimpleInterval.from_data(lower=0, upper=1),
+        closed(0, 1),
+        SetElement.from_data(element="a", all_elements=["a", "b"]),
+        SimpleEvent.from_data({Continuous(name="x"): closed(0, 1)}),
+        SimpleEvent.from_data({Continuous(name="x"): closed(0, 1)}).as_composite_set(),
+    ],
+    ids=lambda random_event: type(random_event).__name__,
+)
+def test_to_json_accepts_the_keyword_arguments_of_what_holds_a_random_event(
+    random_event,
+):
+    """
+    An object hands the keyword arguments of its ``to_json`` on to everything it holds,
+    random events included.
+    """
+    assert to_json(random_event, unknown_to_random_events=True) == to_json(random_event)

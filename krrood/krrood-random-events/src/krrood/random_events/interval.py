@@ -185,9 +185,12 @@ class SimpleInterval(sigma_algebra.AbstractSimpleSet):
         right_bracket = "]" if self.right == Bound.CLOSED else ")"
         return f"{left_bracket}{self.lower}, {self.upper}{right_bracket}"
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self, **kwargs: Any) -> dict[str, Any]:
+        """
+        Like :meth:`SubclassJSONSerializer.to_json`, plus the bounds.
+        """
         return {
-            **super().to_json(),
+            **super().to_json(**kwargs),
             "lower": self.lower,
             "upper": self.upper,
             "left": self.left.name,

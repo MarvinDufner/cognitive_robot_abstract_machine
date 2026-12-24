@@ -365,10 +365,15 @@ class AbstractCompositeSet(CPPWrapper, SubclassJSONSerializer, ABC):
         """
         return self.cpp_object < other.cpp_object
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self, **kwargs: Any) -> dict[str, Any]:
+        """
+        Like :meth:`SubclassJSONSerializer.to_json`, plus the simple sets.
+        """
         return {
-            **super().to_json(),
-            "simple_sets": [simple_set.to_json() for simple_set in self.simple_sets],
+            **super().to_json(**kwargs),
+            "simple_sets": [
+                simple_set.to_json(**kwargs) for simple_set in self.simple_sets
+            ],
         }
 
     @classmethod
