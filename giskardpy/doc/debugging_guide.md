@@ -26,14 +26,14 @@ A node registers a debug expression by appending it to `artifacts.debug_expressi
 `build_artifacts()` method:
 
 ```python
-from semantic_digital_twin.world_description.geometry import Color
+from krrood_image.color import Color
 from giskardpy.motion_statechart.graph_node import DebugExpression
 
 artifacts.debug_expressions.append(
     DebugExpression(
         name=f"{self.name}/current_normal",
         expression=root_V_tip_normal,
-        color=Color.from_rgba(red=1, green=0, blue=0, opacity=1),
+        color=Color.from_red_green_blue(red=1, green=0, blue=0, opacity=1),
     )
 )
 ```
@@ -56,13 +56,14 @@ and disappear when it stops, and all markers are deleted once the run ends.
 
 ### With Giskard
 
-Giskard already has the extension, with markers switched off. Switch them on for a single goal
-through the `DebugOutput` you pass to `GiskardClientExecutor.execute`:
+Giskard already has the extension, with markers switched off. Switch them on for the runs
+of a peer through the `DebugOutput` it offers with them:
 
 ```python
-from giskardpy.middleware.ros2.motion_goal import DebugOutput
+from giskardpy.middleware.ros2.debug_output import DebugOutput
 
-client.execute(debug_output=DebugOutput(publishes_expression_markers=True))
+giskard.run_options = [DebugOutput(publishes_expression_markers=True).to_run_options()]
+giskard.execute()
 ```
 
 ### With your own executor

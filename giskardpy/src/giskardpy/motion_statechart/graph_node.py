@@ -15,7 +15,7 @@ import numpy as np
 from typing_extensions import Self
 
 import krrood.symbolic_math.symbolic_math as sm
-from giskardpy.ticked_node import GiskardTickedNode
+from giskardpy.ticked_node import GiskardTickedNode, GiskardTickedEnd
 from giskardpy.motion_statechart.binding_policy import GoalBindingPolicy
 from giskardpy.motion_statechart.forward_kinematics_binding import (
     ForwardKinematicsBinding,
@@ -46,12 +46,12 @@ from krrood_spatial_math.spatial_types import (
     Pose3Dimensional,
 )
 from semantic_digital_twin.world_description.degree_of_freedom import DegreeOfFreedom
-from semantic_digital_twin.world_description.geometry import Color
+from krrood_image.color import Color
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
 )
 
-from cramph.node import NodeArtifacts, EndStatechart
+from cramph.node import NodeArtifacts
 from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 from cramph.world_access import WorldAccess
 
@@ -83,7 +83,9 @@ class DebugExpression:
     """
 
     color: Color = field(
-        default_factory=lambda: Color.from_rgba(red=1, green=0, blue=0, opacity=1)
+        default_factory=lambda: Color.from_red_green_blue(
+            red=1, green=0, blue=0, opacity=1
+        )
     )
     """
     The color used when this expression is rendered in visualization tools.
@@ -530,7 +532,7 @@ class BindsGoalReferenceFrame(GiskardTickedNode, HasGoalBindingPolicyParameter, 
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class EndMotion(EndStatechart):
+class EndMotion(GiskardTickedEnd):
     """
     Ends the motion once the world has settled.
     """

@@ -9,11 +9,13 @@ from __future__ import annotations
 # Built before the imports below, which read a mapped datastructure: pytest imports every
 # conftest of a run before calling any hook, so a hook would fire too late. The build runs
 # once per process and never on an xdist worker.
-from cognitive_robot_abstract_machine.orm_interfaces import OrmPackage
+from cognitive_robot_abstract_machine.orm_interfaces import (
+    ObjectRelationalMappingPackage,
+)
 
 from ..orm_interface_build import regenerate_orm_interfaces
 
-regenerate_orm_interfaces(OrmPackage.GISKARDPY)
+regenerate_orm_interfaces(ObjectRelationalMappingPackage.GISKARDPY)
 
 
 # Below the ORM build at the top of this module, which has to run first.
@@ -211,7 +213,7 @@ def pr2_with_box(pr2_world_copy) -> World:
 def giskard_factory(init_background_node, robot: GiskardTester):
     def _create_giskard(seed_joint_state: dict[str, float]) -> GiskardTester:
         parse_seed_joint_state = {
-            robot.api.world.get_connection_by_name(name=name): target
+            robot.client_world.get_connection_by_name(name=name): target
             for name, target in seed_joint_state.items()
         }
         statechart = Statechart(context=robot.api.context)
@@ -224,7 +226,7 @@ def giskard_factory(init_background_node, robot: GiskardTester):
 
         if robot.has_odometry_joint():
             base_goal = HomogeneousTransformationMatrix3Dimensional(
-                reference_frame=robot.api.world.root
+                reference_frame=robot.client_world.root
             )
             base_pose_reached = SetOdometry(name="initial pose", base_pose=base_goal)
             statechart.add_node(node=base_pose_reached)

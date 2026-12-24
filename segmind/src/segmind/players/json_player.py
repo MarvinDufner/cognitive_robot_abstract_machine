@@ -16,15 +16,18 @@ from trimesh import Geometry
 
 
 from segmind.players.data_player import FilePlayer, FrameData
-from krrood_spatial_math.spatial_types import RotationMatrix
-from krrood_spatial_math.spatial_types import Pose3Dimensional
+from krrood_spatial_math.spatial_types import (
+    Point3Dimensional,
+    Pose3Dimensional,
+    RotationMatrix,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.world_entity import Body
 
 logger = logging.getLogger(__name__)
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, kw_only=True)
 class JSONPlayer(FilePlayer):
     """
     Plays the episode from a JSON file.
@@ -92,7 +95,9 @@ class JSONPlayer(FilePlayer):
         self.data_frames = dict(sorted(self.data_frames.items(), key=lambda x: x[0]))
         for i, (frame_id, objects_data) in enumerate(self.data_frames.items()):
             yield FrameData(
-                i * self.time_between_frames.total_seconds(), objects_data, frame_idx=i
+                time=i * self.time_between_frames.total_seconds(),
+                objects_data=objects_data,
+                frame_idx=i,
             )
 
     def _pause(self): ...
@@ -118,31 +123,29 @@ class JSONPlayer(FilePlayer):
                     f"Skipping object {obj_name}, it has no entry in obj_id_to_name."
                 )
                 continue
-            for det in obj_data:
-                R = det["R"]
-                t = det["t"]
-                r = np.array(R).reshape(3, 3)
-                R_mat = RotationMatrix(data=r)
-                orientation = R_mat.quaternion.to_np()  # [x, y, z, w]
-                obj_pose = Pose3Dimensional.from_xyz_quaternion(
-                    pos_x=t[0],
-                    pos_y=t[1],
-                    pos_z=t[2],
-                    quat_x=orientation[0],
-                    quat_y=orientation[1],
-                    quat_z=orientation[2],
-                    quat_w=orientation[3],
+            for detection in obj_data:
+                rotation_matrix = RotationMatrix(
+                    data=np.reshape(detection["R"], (3, 3))
                 )
-                obj_pose.timestamp = det["time"]
+                obj_pose = Pose3Dimensional(
+                    position=Point3Dimensional.from_iterable(data=detection["t"]),
+                    orientation=rotation_matrix.quaternion,
+                    reference_frame=self.world.root,
+                )
+                obj_pose.timestamp = detection["time"]
                 body = self.world.get_body_by_name(name=body_name)
                 objects_poses[body] = obj_pose
 
         return objects_poses
 
-    def get_joint_states(self, frame_data: FrameData) -> dict[str, float]:
-        pass
+    def get_joint_states(self, *, frame_data: FrameData) -> dict[str, float]:
+        """
+        Read no joint states yet: the method returns nothing.
 
-    def transform_to_stl(self, path: str):
+        :param frame_data: The frame to read from.
+        """
+
+    def transform_to_stl(self, *, path: str) -> None:
         """
         Transform ply files to stl files.
 

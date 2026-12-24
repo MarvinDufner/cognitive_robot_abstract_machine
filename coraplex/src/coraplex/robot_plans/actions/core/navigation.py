@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from coraplex.exceptions import NoFloorBelowRobot, NotOnASingleLevelException
+from coraplex.robot_plans.actions.core.exceptions import NavigationGoalOutsideFreeSpace
 from cramph.node import StatechartNode
 from coraplex.robot_plans.actions.base import (
     Action,
@@ -30,7 +31,10 @@ from giskardpy.motion_statechart.tasks.drive_tasks import (
     DifferentialDriveBaseGoal,
     HolonomicBaseGoal,
 )
-from giskardpy.motion_statechart.mixins import HasThresholdParameter
+from giskardpy.motion_statechart.mixins import (
+    HasOrientationThresholdParameter,
+    HasPositionThresholdParameter,
+)
 from giskardpy.motion_statechart.monitors.joint_monitors import (
     JointPositionReached,
 )
@@ -57,15 +61,23 @@ from semantic_digital_twin.world_description.kinematic_chain import KinematicCha
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class DrivesBase(Action, HasThresholdParameter, ABC):
+class DrivesBase(
+    Action, HasPositionThresholdParameter, HasOrientationThresholdParameter, ABC
+):
     """
     Base class for the actions that move the robot's base to a pose.
     """
 
-    threshold: float = DifferentialDriveBaseGoal.threshold
+    position_threshold: float = DifferentialDriveBaseGoal.position_threshold
     """
-    How far the base may be from a pose it drives to, in meters and in radians, to count
-    as arrived.
+    How far the base may be from the position of a pose it drives to, in meters, to
+    count as arrived.
+    """
+
+    orientation_threshold: float = DifferentialDriveBaseGoal.orientation_threshold
+    """
+    How far the base may be turned from the orientation of a pose it drives to, in
+    radians, to count as arrived.
     """
 
     base_goal_type: type[MobileBasePoseGoal] = field(
@@ -87,7 +99,8 @@ class NavigateAction(DrivesBase, GoalAction, HasPlanarGoalPoseParameter):
         return self.base_goal_type.moving_base_of(
             robot=self.robot,
             goal_pose=self.robot.mobile_base.pose_facing(heading=self.planar_goal_pose),
-            threshold=self.threshold,
+            position_threshold=self.position_threshold,
+            orientation_threshold=self.orientation_threshold,
         )
 
 
@@ -193,7 +206,10 @@ class PathPlanningNavigateAction(
     def create_steps(self) -> list[StatechartNode]:
         return [
             self.base_goal_type.moving_base_of(
-                robot=self.robot, goal_pose=waypoint.pose, threshold=self.threshold
+                robot=self.robot,
+                goal_pose=waypoint.pose,
+                position_threshold=self.position_threshold,
+                orientation_threshold=self.orientation_threshold,
             )
             for waypoint in self._path()
         ]
@@ -281,10 +297,13 @@ class PathPlanningNavigateAction(
         :return: The path through the space the base keeps :attr:`obstacle_clearance`
             in, beginning at the free point of it nearest the robot's own position, which
             is that position where it is free, and ending at the target's.
+        :raises NavigationGoalOutsideFreeSpace: If the base cannot stand at the target.
         """
         navigable_space = self._floor.navigable_space(
             robot=self.robot, margin=self.obstacle_clearance
         )
+        if not navigable_space.is_free(point=self.planar_goal_pose.position):
+            raise NavigationGoalOutsideFreeSpace(goal=self.planar_goal_pose)
         return navigable_space.path_from_to(
             start=navigable_space.nearest_free_point(
                 point=Point2Dimensional.from_pose(pose=self.robot.root.global_pose)
