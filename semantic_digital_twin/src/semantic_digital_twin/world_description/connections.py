@@ -37,7 +37,6 @@ from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
     Point3Dimensional,
     Quaternion,
-    RotationMatrix,
     ScrewAxis,
     Vector3Dimensional,
 )
@@ -365,34 +364,29 @@ class ScrewAxisConnection(ActiveConnection1DOF):
         super().add_to_world(world=world)
 
         position = self.dof.variables.position
-        rotation = self.screw_axis.rotation_per_unit_position
-        translation = self.screw_axis.translation_per_unit_position
         sine = sm.sin(position)
         one_minus_cosine = 1 - sm.cos(position)
-        turned_axes = [
-            axis
-            + rotation.cross(other=axis) * sine
-            + rotation.cross(other=rotation.cross(other=axis)) * one_minus_cosine
-            for axis in (
-                Vector3Dimensional.X(),
-                Vector3Dimensional.Y(),
-                Vector3Dimensional.Z(),
-            )
-        ]
-        rotation_cross_translation = rotation.cross(other=translation)
-        connection_V_child = (
-            translation * position
-            + rotation_cross_translation * one_minus_cosine
-            + rotation.cross(other=rotation_cross_translation) * (position - sine)
+        rotation = self.screw_axis.rotation_per_unit_position.to_np()[:3]
+        translation = self.screw_axis.translation_per_unit_position.to_np()[:3]
+        # the crossed axes are constant, so only what depends on the position is symbolic
+        axes_and_translation = np.vstack([np.eye(3), translation])
+        crossed_once = np.cross(rotation, axes_and_translation)
+        crossed_twice = np.cross(rotation, crossed_once)
+        connection_T_child = sm.Matrix.eye(size=4)
+        connection_T_child[:3, :3] = (
+            sm.Matrix(np.eye(3))
+            + sm.Matrix(crossed_once[:3].T) * sine
+            + sm.Matrix(crossed_twice[:3].T) * one_minus_cosine
         )
-        self._kinematics = (
-            HomogeneousTransformationMatrix3Dimensional.from_point_rotation_matrix(
-                point=connection_V_child.point_3_dimensional,
-                rotation_matrix=RotationMatrix(
-                    data=sm.hstack([*turned_axes, Point3Dimensional(0, 0, 0)])
-                ),
-                child_frame=self.child,
-            )
+        connection_T_child[:3, 3] = (
+            sm.Vector(translation) * position
+            + sm.Vector(crossed_once[3]) * one_minus_cosine
+            + sm.Vector(crossed_twice[3]) * (position - sine)
+        )
+        self._kinematics = HomogeneousTransformationMatrix3Dimensional(
+            data=connection_T_child,
+            reference_frame=self.screw_axis.reference_frame,
+            child_frame=self.child,
         )
 
     def position_for_translation(self, *, distance: float) -> float:
