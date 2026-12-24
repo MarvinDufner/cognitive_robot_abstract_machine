@@ -181,7 +181,10 @@ class _DenseLayout(_Layout):
             self.compiled.expression.casadi_sx
         )
         self.compiled._compiled_casadi_function = ca.Function(
-            "f", casadi_parameters, [self.compiled.expression.casadi_sx]
+            "f",
+            casadi_parameters,
+            [self.compiled.expression.casadi_sx],
+            {"allow_free": True},
         )
         self.compiled._function_buffer, self.compiled._function_evaluator = (
             self.compiled._compiled_casadi_function.buffer()
@@ -208,7 +211,10 @@ class _SparseLayout(_Layout):
             self.compiled.expression.casadi_sx
         )
         self.compiled._compiled_casadi_function = ca.Function(
-            "f", casadi_parameters, [self.compiled.expression.casadi_sx]
+            "f",
+            casadi_parameters,
+            [self.compiled.expression.casadi_sx],
+            {"allow_free": True},
         )
         self.compiled._function_buffer, self.compiled._function_evaluator = (
             self.compiled._compiled_casadi_function.buffer()
@@ -295,6 +301,14 @@ class CompiledFunction:
     """
 
     def __post_init__(self):
+        """
+        Compile :attr:`expression` for :attr:`variable_parameters`, which default to its
+        free variables.
+
+        :raises DuplicateVariablesError: If a variable is a parameter more than once.
+        :raises HasFreeVariablesError: If the expression has a variable that is no
+            parameter.
+        """
         # Normalize variable_parameters to VariableParameters
         if self.variable_parameters is None:
             free_vars = self.expression.free_variables()
@@ -306,42 +320,45 @@ class CompiledFunction:
                 )
             self.variable_parameters = vp
 
-        # Validate variables
-        self._validate_variables()
+        self._validate_no_duplicate_variables()
 
         if len(self.expression) == 0:
             self._setup_empty_result()
             return
 
         self._setup_compiled_function()
+        self._validate_no_missing_variables()
         self._layout.setup_output()
         if len(self.variable_parameters.flatten()) == 0:
             self._setup_constant_result()
 
-    def _validate_variables(self):
+    def _validate_no_missing_variables(self) -> None:
         """
-        Validates variables for both missing and duplicate issues.
+        :raises HasFreeVariablesError: If :attr:`expression` has a variable that is no
+            parameter of the compiled function.
+        """
+        if not self._compiled_casadi_function.has_free():
+            return
+        missing_variables = set(self.expression.free_variables()).difference(
+            self.variable_parameters.flatten()
+        )
+        raise HasFreeVariablesError(variables=list(missing_variables))
+
+    def _validate_no_duplicate_variables(self) -> None:
+        """
+        :raises DuplicateVariablesError: If a variable is a parameter more than once.
         """
         variables = list(self.variable_parameters.flatten())
-        variables_set = set(variables)
-
-        # Check for missing variables
-        missing_variables = set(self.expression.free_variables()).difference(
-            variables_set
-        )
-        if missing_variables:
-            raise HasFreeVariablesError(variables=list(missing_variables))
-
-        # Check for duplicate variables
-        if len(variables_set) != len(variables):
-            variable_counts = Counter(variables)
-            all_duplicates = [
-                variable
-                for variable, count in variable_counts.items()
-                if count > 1
-                for _ in range(count)
-            ]
-            raise DuplicateVariablesError(variables=all_duplicates)
+        if len(set(variables)) == len(variables):
+            return
+        variable_counts = Counter(variables)
+        all_duplicates = [
+            variable
+            for variable, count in variable_counts.items()
+            if count > 1
+            for _ in range(count)
+        ]
+        raise DuplicateVariablesError(variables=all_duplicates)
 
     def _setup_empty_result(self) -> None:
         """
@@ -545,8 +562,10 @@ class SymbolicMathType(ABC):
     """
 
     def __post_init__(self):
-        # constants have no free variables, so skip the casadi graph scan for them.
-        self.pinned_free_variables = [] if self.is_constant() else self.free_variables()
+        """
+        Keep the free variables of this expression alive.
+        """
+        self.pinned_free_variables = self.free_variables()
 
     @classmethod
     def from_casadi_sx(cls, *, casadi_sx: ca.SX) -> Self:
@@ -656,10 +675,18 @@ class SymbolicMathType(ABC):
         return self.shape[0]
 
     def free_variables(self) -> list[FloatVariable]:
-        return [
-            FloatVariable._registry[symbol.element_hash()]
-            for symbol in ca.symvar(self.casadi_sx)
-        ]
+        """
+        :return: Every variable this expression depends on, once each.
+        """
+        # ca.symvar builds a casadi function, which a constant or a variable can spare
+        if self.is_constant():
+            return []
+        symbols = (
+            [self.casadi_sx]
+            if self.is_scalar() and self.casadi_sx.is_symbolic()
+            else ca.symvar(self.casadi_sx)
+        )
+        return [FloatVariable._registry[symbol.element_hash()] for symbol in symbols]
 
     def is_constant(self) -> bool:
         return self.casadi_sx.is_constant()
@@ -677,14 +704,19 @@ class SymbolicMathType(ABC):
         if not self.is_constant():
             raise HasFreeVariablesError(variables=self.free_variables())
 
-        dm = ca.DM(self.casadi_sx)
-        out = dm.full()  # numpy.ndarray (2-D)
+        out = self._constant_elements()
+        rows, columns = self.shape
+        if rows == 1 or columns == 1:
+            return out
 
-        if out.shape[0] == 1 or out.shape[1] == 1:
-            # CasADi uses column-major internally; preserve that on flatten
-            return out.ravel(order="F")
+        return np.ascontiguousarray(out.reshape((columns, rows)).T)
 
-        return out
+    def _constant_elements(self) -> np.ndarray:
+        """
+        :return: The numbers of this constant expression as a one-dimensional array, in
+            the column-major order of CasADi.
+        """
+        return np.array(ca.DM(self.casadi_sx).elements(), dtype=float)
 
     def to_list(self) -> list:
         """
@@ -745,6 +777,10 @@ class SymbolicMathType(ABC):
 
         :return: The evaluated value of this expression.
         """
+        if self.is_constant() and not self.casadi_sx.is_empty():
+            rows, columns = self.shape
+            shape = rows if columns <= 1 else (rows, columns)
+            return self._constant_elements().reshape(shape, order="F")
         f = self.compile(
             parameters=VariableParameters.from_lists(self.free_variables()),
             sparse=False,
@@ -799,7 +835,7 @@ class SymbolicMathType(ABC):
         """
         result = type(self).__new__(type(self))
         result.__dict__.update(self.__dict__)
-        result._casadi_sx = copy.copy(self.casadi_sx)
+        result._casadi_sx = copy_casadi_sx(self.casadi_sx)
         return result
 
     def __neg__(self) -> Self:
@@ -1465,7 +1501,7 @@ class FloatVariable(Scalar):
 
         :return: An expression over the same symbol.
         """
-        return Scalar.from_casadi_sx(casadi_sx=copy.copy(self.casadi_sx))
+        return Scalar.from_casadi_sx(casadi_sx=copy_casadi_sx(self.casadi_sx))
 
     @classmethod
     def create_with_resolver(cls, *, name: str, resolver: Callable[[], float]) -> Self:
@@ -2050,6 +2086,15 @@ def _create_return_type(input_type: SymbolicMathType) -> type[SymbolicMathType]:
         return type(input_type)
 
 
+def copy_casadi_sx(casadi_sx: ca.SX) -> ca.SX:
+    """
+    :param casadi_sx: The casadi matrix to copy.
+    :return: A matrix of the same entries that can be changed independently, made faster
+        than by casadi's copy constructor, which spends its time choosing the overload.
+    """
+    return casadi_sx[:, :]
+
+
 def to_sx(
     data: (
         NumericalScalar
@@ -2108,8 +2153,7 @@ def array_like_to_casadi_sx(data: VectorData | SparseData) -> ca.SX:
         # Verify that conversion did not introduce non-finite values (e.g., from symbolic SX)
         if not np.isfinite(arr).all():
             raise ValueError
-        # CasADi fast conversion: DM -> SX
-        return ca.SX(ca.DM(arr))
+        return ca.SX(arr.tolist())
     except Exception:
         # Mixed/symbolic path
         pass
