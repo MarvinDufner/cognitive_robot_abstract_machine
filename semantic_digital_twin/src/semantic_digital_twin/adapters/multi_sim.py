@@ -2930,13 +2930,10 @@ class MujocoBuilder(MultiSimBuilder):
     with more is drawn from a decimated copy, see :meth:`_within_face_limit`.
     """
 
-    environment_touches_itself: bool = True
+    environment_contact_tolerance: float = 1e-3
     """
-    Whether the bodies of the environment, which neither belong to a robot nor move
-    freely, collide with each other.
-
-    Without it, a drawer never touches the cabinet it slides in, which spares the
-    physics the contacts of a whole kitchen at rest; its joint limits still hold.
+    The gap, in meters, up to which two bodies of the environment count as touching for
+    :meth:`_exclude_contacts_within_environment`.
     """
 
     planar_thickness_epsilon: float = 1e-4
@@ -2976,8 +2973,7 @@ class MujocoBuilder(MultiSimBuilder):
 
     def _end_build(self, *, file_path: str) -> None:
         self._build_contact_exclusions()
-        if not self.environment_touches_itself:
-            self._keep_environment_from_touching_itself()
+        self._exclude_contacts_within_environment()
         self._build_equalities()
         self._build_tendons()
         self.spec.compile()
@@ -3601,23 +3597,47 @@ class MujocoBuilder(MultiSimBuilder):
                         excluded=excluded,
                     )
 
-    def _keep_environment_from_touching_itself(self) -> None:
+    @property
+    def _environment_bodies(self) -> list[Body]:
         """
-        Clear the contact type of every body of the environment, so that such a body
-        collides only with what still has one, the robots and whatever moves freely.
+        :return: The bodies with a collision shape that neither belong to a robot nor
+            move freely, such as furniture.
         """
         robot_bodies = self.world.robot_body_to_robot_mapping
-        for body in self.world.bodies_with_collision:
-            moves_freely = any(
+        return [
+            body
+            for body in self.world.bodies_with_collision
+            if body not in robot_bodies
+            and not any(
                 isinstance(connection, Connection6DoF)
                 for connection in self.world.compute_chain_of_connections(
                     root=self.world.root, tip=body
                 )
             )
-            if body in robot_bodies or moves_freely:
-                continue
-            for geom in self.body_spec_of(entity=body).geoms:
-                geom.contype = 0
+        ]
+
+    def _exclude_contacts_within_environment(self) -> None:
+        """
+        Tell MuJoCo never to check two bodies of the environment for contact with each
+        other that touch while every joint is at zero, such as a drawer and the cabinet
+        it slides in.
+        """
+        body_by_name = {
+            self.body_spec_of(entity=body).name: body
+            for body in self._environment_bodies
+        }
+        model = self.spec.compile()
+        model.geom_margin[:] = self.environment_contact_tolerance
+        data = mujoco.MjData(model)
+        mujoco.mj_fwdPosition(model, data)
+        touching = {
+            frozenset(model.body(model.geom_bodyid[geom]).name for geom in contact.geom)
+            for contact in data.contact
+        }
+        for pair in touching:
+            if pair <= body_by_name.keys():
+                body_a, body_b = (body_by_name[name] for name in pair)
+                self.exclude_contact(body_a=body_a, body_b=body_b)
 
     def _exclude_robot_contact(
         self,
@@ -5135,7 +5155,6 @@ class MultiSim(ABC):
         headless: bool = False,
         step_size: float = 1e-3,
         file_path: Path | None = None,
-        builder: MultiSimBuilder | None = None,
         **kwargs,
     ):
         """
@@ -5148,8 +5167,6 @@ class MultiSim(ABC):
             saves its world to its own temporary directory, so that simulations built at
             the same time, e.g. by parallel test workers, never overwrite each other's
             scene.
-        :param builder: Builds the simulator's model of the world; one of
-            :attr:`builder_class` with its defaults if not given.
         """
         self.world = world
         if file_path is None:
@@ -5160,7 +5177,7 @@ class MultiSim(ABC):
         else:
             self._scene_directory = None
         self.file_path = Path(file_path)
-        builder = builder or self.builder_class()
+        builder = self.builder_class()
         builder.build_world(world=world, file_path=str(self.file_path))
         self.simulator = self.simulator_class(
             file_path=str(self.file_path),

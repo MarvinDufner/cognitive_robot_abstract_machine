@@ -2240,53 +2240,96 @@ def test_a_visual_mesh_within_mujocos_face_limit_is_left_as_it_is(tmp_path):
 # %% contacts within the environment
 
 
-@pytest.mark.parametrize("environment_touches_itself", [True, False])
-def test_only_furniture_stops_touching_furniture(environment_touches_itself):
+def _touching_bodies(simulation: MujocoSim) -> set[frozenset[str]]:
     """
-    A door that overlaps its cabinet touches it unless the environment is kept from
-    touching itself, while a box resting on the cabinet touches it either way.
+    :param simulation: The simulation to look for contacts in, as it stands.
+    :return: The names of every two bodies that touch.
+    """
+    model, data = simulation.simulator._mj_model, simulation.simulator._mj_data
+    mujoco.mj_forward(model, data)
+    return {
+        frozenset(model.body(model.geom_bodyid[geom]).name for geom in contact.geom)
+        for contact in data.contact
+    }
+
+
+def _unit_cube(name: str) -> Body:
+    """
+    :param name: The name of the body.
+    :return: A body shaped as a cube with edges of one meter.
+    """
+    return Body(
+        name=PrefixedName(name=name),
+        collision=ShapeCollection(shapes=[Box(scale=Scale(x=1, y=1, z=1))]),
+    )
+
+
+@pytest.mark.parametrize("door_position", [0.0, 0.5])
+def test_only_loose_objects_touch_furniture_that_overlaps(door_position: float) -> None:
+    """
+    A door that overlaps its cabinet does not touch it, however far it is open when the
+    simulation starts, while a box resting on the cabinet does.
     """
     world = World()
-    cabinet, door, box = [
-        Body(
-            name=PrefixedName(name=name),
-            collision=ShapeCollection(shapes=[Box(scale=Scale(x=1, y=1, z=1))]),
-        )
-        for name in ("cabinet", "door", "box")
-    ]
+    cabinet, door, box = [_unit_cube(name) for name in ("cabinet", "door", "box")]
     with world.modify_world():
-        world.add_connection(
-            connection=ScrewAxisConnection.create_with_dofs(
-                world=world,
-                parent=cabinet,
-                child=door,
-                screw_axis=ScrewAxisConnection.create_revolute_screw_axis(
-                    axis=Vector3Dimensional.Z(reference_frame=cabinet)
-                ),
-            )
+        hinge = ScrewAxisConnection.create_with_dofs(
+            world=world,
+            parent=cabinet,
+            child=door,
+            screw_axis=ScrewAxisConnection.create_revolute_screw_axis(
+                axis=Vector3Dimensional.Z(reference_frame=cabinet)
+            ),
         )
+        world.add_connection(connection=hinge)
         world.add_connection(
             connection=Connection6DoF.create_with_dofs(
                 world=world, parent=cabinet, child=box
             )
         )
+    hinge.position = door_position
     box.parent_connection.origin = (
         HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             z=0.99, reference_frame=cabinet
         )
     )
-    simulation = MujocoSim(
-        world=world,
-        headless=True,
-        builder=MujocoBuilder(environment_touches_itself=environment_touches_itself),
-    )
-    model, data = simulation.simulator._mj_model, simulation.simulator._mj_data
 
-    mujoco.mj_forward(model, data)
+    touching = _touching_bodies(MujocoSim(world=world, headless=True))
 
-    touching = {
-        frozenset(model.body(model.geom_bodyid[geom]).name for geom in contact.geom)
-        for contact in data.contact
-    }
     assert frozenset(("cabinet", "box")) in touching
-    assert (frozenset(("cabinet", "door")) in touching) == environment_touches_itself
+    assert frozenset(("cabinet", "door")) not in touching
+
+
+@pytest.mark.parametrize(
+    "gap_to_tolerance_ratio, touches", [(0.5, False), (10.0, True)]
+)
+def test_furniture_touches_only_furniture_it_is_apart_from_at_zero(
+    gap_to_tolerance_ratio: float, touches: bool
+) -> None:
+    """
+    A drawer pushed into a cabinet touches it if a gap separates the two while the
+    drawer's joint is at zero, but not if they are flush up to the tolerance.
+    """
+    gap = gap_to_tolerance_ratio * MujocoBuilder().environment_contact_tolerance
+    world = World()
+    cabinet, drawer = _unit_cube("cabinet"), _unit_cube("drawer")
+    with world.modify_world():
+        slide = ScrewAxisConnection.create_with_dofs(
+            world=world,
+            parent=cabinet,
+            child=drawer,
+            screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                axis=Vector3Dimensional.X(reference_frame=cabinet)
+            ),
+            parent_T_connection_expression=(
+                HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                    x=1.0 + gap, reference_frame=cabinet
+                )
+            ),
+        )
+        world.add_connection(connection=slide)
+    slide.position = -2 * gap
+
+    touching = _touching_bodies(MujocoSim(world=world, headless=True))
+
+    assert (frozenset(("cabinet", "drawer")) in touching) == touches
